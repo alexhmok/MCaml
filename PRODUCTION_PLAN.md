@@ -134,7 +134,7 @@ this file tracks the larger program of work.
   from alpha (`x_3` → `x`); thread the vreg→slot assignment out of
   `regalloc_cfg.ml` with the IMark positions. Must not change output
   (debug-info invariant).
-- **6b. Step debugger in `sim.py`.** `python3 sim/debug.py <outdir> <fn>`:
+- **6b. Step debugger in `sim.py`.** DONE (`sim/debug.py`, `tools/test_debugger.py`). `python3 sim/debug.py <outdir> <fn>`:
   break at `file:line` (markers), step / next / finish across
   `function mcaml:` calls, backtrace from the call chain + `mcaml:stk
   frames`, print variables by source name via 6a, print raw scores.

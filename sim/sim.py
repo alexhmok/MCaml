@@ -14,6 +14,15 @@ sys.setrecursionlimit(200000)
 
 DIR: str = ""
 
+# Optional execution tracer (sim/debug.py). None for ordinary runs, which
+# then take exactly the untraced path. When set, run_function calls
+#   TRACE.enter(world, name, depth)            before a file's first line
+#   TRACE.line(world, name, idx, line, marker, depth)  before each line
+#   TRACE.exit(world, name, depth)             when the file returns
+# where [marker] is the `# file:line` source marker (MCAML_DEBUG_INFO)
+# that immediately precedes the line, as (file, line), or None.
+TRACE = None
+
 
 class _ReturnFromFunction(Exception):
     def __init__(self, value: int = 0):
@@ -34,6 +43,10 @@ class World:
         # executed ones are logged here so tests can assert on the
         # visualization command stream.
         self.viz: list[str] = []
+        # `schedule function mcaml:<f> ...` targets, in execution order.
+        # The sim does not run them (schedule is a no-op); drivers that
+        # emulate ticks (sim/debug.py) may.
+        self.scheduled: list[str] = []
 
 
 def load(name: str) -> list[str]:
@@ -238,8 +251,11 @@ def _exec_plain(world: World, cmd: str, depth: int, macros: dict | None = None) 
         world.say.append(cmd[4:])
         return None
 
-    # schedule — no-op in sim
+    # schedule — no-op in sim (recorded for tick-emulating drivers)
     if cmd.startswith('schedule '):
+        m = re.match(r'schedule function mcaml:(\S+)', cmd)
+        if m:
+            world.scheduled.append(m.group(1))
         return None
 
     # scoreboard players set X obj N
@@ -564,8 +580,53 @@ def _eval_condition(world: World, cond_str: str) -> bool:
     return False
 
 
+_MARKER_RE = re.compile(r'#\s*(.+):(\d+)$')
+
+
+def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
+    """Like load(), but pairs each command with the `# file:line` marker
+    directly above it (None when the previous kept line was a command)."""
+    path = os.path.join(DIR, f"{name}.mcfunction")
+    with open(path) as f:
+        raw = f.read().splitlines()
+    out = []
+    pending = None
+    for l in raw:
+        l = l.strip()
+        if not l:
+            continue
+        if l.startswith('#'):
+            m = _MARKER_RE.match(l)
+            if m:
+                pending = (m.group(1), int(m.group(2)))
+            continue
+        out.append((l, pending))
+        pending = None
+    return out
+
+
+def _run_traced(world: World, name: str, depth: int,
+                macros: dict | None) -> None:
+    tr = TRACE
+    lines = load_annotated(name)
+    tr.enter(world, name, depth)
+    try:
+        for idx, (line, marker) in enumerate(lines):
+            if macros and line.startswith('$'):
+                line = _apply_macros(line, macros)
+            tr.line(world, name, idx, line, marker, depth)
+            _exec_line(world, line, depth, macros)
+    except _ReturnFromFunction:
+        pass
+    finally:
+        tr.exit(world, name, depth)
+
+
 def run_function(world: World, name: str, depth: int = 0,
                  macros: dict | None = None) -> None:
+    if TRACE is not None:
+        _run_traced(world, name, depth, macros)
+        return
     lines = load(name)
     try:
         for line in lines:

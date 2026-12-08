@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Scripted test for sim/debug.py (6b) and debuginfo.json (6a).
+
+Compiles test programs with MCAML_DEBUG_INFO=1, drives the debugger
+non-interactively through stdin, and checks that the expected lines
+appear in the transcript in order. Run from anywhere:
+
+    python3 tools/test_debugger.py
+
+Exit 0 iff every scenario passes. Also run by tools/verify_canary.py.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MCAML = os.path.join(REPO, "mcaml")
+DEBUG = os.path.join(REPO, "sim", "debug.py")
+TEST_ALL = "scripts/tests/test_all.mcaml"
+NESTED_REF = "scripts/tests/test_nested_ref.mcaml"
+
+
+def compile_(src, outdir, **env):
+    e = dict(os.environ, MCAML_DEBUG_INFO="1", **env)
+    r = subprocess.run([MCAML, src, "-o", outdir], cwd=REPO, env=e,
+                       capture_output=True)
+    if r.returncode != 0:
+        raise SystemExit(f"compile failed: {src}\n{r.stderr.decode()}")
+
+
+def drive(outdir, args, cmds):
+    r = subprocess.run([sys.executable, DEBUG, outdir] + args,
+                       input="\n".join(cmds) + "\n", capture_output=True,
+                       text=True, timeout=120)
+    return r.stdout + r.stderr
+
+
+def expect_in_order(label, out, wants):
+    pos = 0
+    for w in wants:
+        i = out.find(w, pos)
+        if i < 0:
+            print(f"FAIL {label}: missing (in order) {w!r}\n"
+                  f"--- transcript ---\n{out}")
+            return False
+        pos = i + len(w)
+    return True
+
+
+def main() -> int:
+    work = tempfile.mkdtemp(prefix="mcaml_dbg_")
+    ok = True
+    try:
+        ta = os.path.join(work, "ta")
+        compile_(TEST_ALL, ta)
+
+        # 6a: the variable map names driver's locals and fib's parameter.
+        info = json.load(open(os.path.join(ta, "debuginfo.json")))
+        names = {e["name"] for es in info["functions"]["driver"]["slots"]
+                 .values() for e in es}
+        if not {"seed", "s", "f"} <= names:
+            print(f"FAIL debuginfo.json: driver names {sorted(names)}")
+            ok = False
+
+        # Breakpoint, locals, step into a call, backtrace, finish, next.
+        out = drive(ta, ["driver", "5"], [
+            "break test_all.mcaml:47", "run", "info locals", "print s",
+            "step", "step", "bt", "print n", "finish", "next", "quit"])
+        ok &= expect_in_order("break/step/finish", out, [
+            "Breakpoint 1, driver at test_all.mcaml:47",
+            "s = 15  ($r1)", "seed = 5  ($r0)",
+            "(mdb) print s", "s = 15",
+            "fib at test_all.mcaml:32", "fib at test_all.mcaml:35",
+            "#0  fib at test_all.mcaml:35", "#1  driver at test_all.mcaml:47",
+            "n = 5",
+            "Run till exit from #0  fib", "Value returned: $ret = 5",
+            "driver at test_all.mcaml:48",
+            "[program killed]"])
+
+        # Non-tail recursion: caller frames read slots saved on the stack.
+        out = drive(ta, ["driver", "5"], [
+            "break 35", "run", "c", "c", "bt", "print n", "up", "print n",
+            "up", "print n", "print nosuch", "delete", "c"])
+        ok &= expect_in_order("recursion frames", out, [
+            "#0  fib at test_all.mcaml:35", "#1  fib", "#2  fib",
+            "#3  driver at test_all.mcaml:47",
+            "n = 3", "#1  fib", "n = 4", "#2  fib", "n = 5",
+            'No symbol "nosuch" in fib.',
+            "[say] all checks passed",
+            "[program exited] driver returned $ret = 1"])
+
+        # Tail recursion is a loop: frames don't pile up; function break.
+        out = drive(ta, ["driver", "5"], [
+            "break sum_to", "run", "next", "next", "next", "bt",
+            "info locals", "quit"])
+        ok &= expect_in_order("tail loop", out, [
+            "Breakpoint 1, sum_to at test_all.mcaml:39",
+            "sum_to at test_all.mcaml:42", "sum_to at test_all.mcaml:39",
+            "sum_to at test_all.mcaml:42",
+            "#0  sum_to at test_all.mcaml:42\n#1  driver at test_all.mcaml:46\n(mdb)",
+            "acc = 5", "n = 4"])
+
+        # Lines without a marker are flagged; stepi shows raw commands.
+        out = drive(ta, ["driver", "5"], [
+            "break 33", "start", "stepi", "quit"])
+        ok &= expect_in_order("no-marker/start/stepi", out, [
+            "Note: no code is marked for line 33",
+            "driver at test_all.mcaml:46",
+            "driver: function mcaml:driver_call1"])
+
+        # Location-only: no debuginfo, breakpoints and raw scores still work.
+        out = drive(ta, ["driver", "5", "--no-debuginfo"], [
+            "break test_all.mcaml:35", "run", "bt", "print n",
+            "print $r0", "quit"])
+        ok &= expect_in_order("location-only", out, [
+            "location-only debugging",
+            "Breakpoint 1, fib at test_all.mcaml:35",
+            "#1  driver at test_all.mcaml:47",
+            "No debuginfo.json", "$r0 = 5"])
+
+        # tick_guard yields are resumed as scheduled ticks.
+        tk = os.path.join(work, "tk")
+        compile_(TEST_ALL, tk, MCAML_LOOP_ITER_LIMIT="2")
+        out = drive(tk, ["sum_to", "4", "0"], [
+            "break 42", "run", "c", "print n", "delete", "c"])
+        ok &= expect_in_order("ticks", out, [
+            "Breakpoint 1, sum_to", "[tick 1] scheduled mcaml:sum_to",
+            "Breakpoint 1, sum_to", "n = 3",
+            "[program exited] sum_to returned $ret = 10"])
+
+        # Refs print by source name from their reserved scores.
+        nr = os.path.join(work, "nr")
+        compile_(NESTED_REF, nr)
+        out = drive(nr, ["nested_sum"], [
+            "break test_nested_ref.mcaml:20", "run", "print !r", "print !s",
+            "c", "print !r", "delete", "c"])
+        ok &= expect_in_order("refs", out, [
+            "!r = 0", "!s = 3", "!r = 3",
+            "[program exited] nested_sum returned $ret = 9"])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS debugger scripted sessions" if ok else "FAIL debugger")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

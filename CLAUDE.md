@@ -206,6 +206,10 @@ the project root to keep generated files out of the source tree.
 
 Canonical location: `sim/sim.py` (checked into this repo). Copied to `/tmp/mcaml_out/sim.py` at test time by MineTorch's `validation/_harness.py` (`ensure_sim()`). A Python model of the Minecraft command subset that MCaml emits: `scoreboard players set/operation`, `execute if/unless score … matches N`, `execute store success/result`, `function mcaml:<name> [with storage …]`, `data modify storage …`, macro substitution (`$(key)`), `return 0` (tick_guard exit), `return run <cmd>` (TTail dispatch). Used by every test suite to verify `$ret` values and `say` outputs without running actual Minecraft.
 
+`sim.TRACE` is an optional tracer hook (None by default — ordinary runs take the untraced path); `sim.load_annotated` pairs each command with the `# file:line` marker above it; `World.scheduled` records `schedule` targets (still not run by the sim itself).
+
+**Step debugger** — `python3 sim/debug.py <outdir> <fn> [ARG…] [--no-debuginfo]` (6b): gdb-style `break FILE:LINE|LINE|FN`, `run`/`start`, `continue`/`step`/`next`/`finish`/`stepi`, `bt`/`frame`/`up`/`down`, `print NAME|$rN|!ref`, `info locals`, `list`, `scores`. Reads commands from stdin (scriptable). Needs a `MCAML_DEBUG_INFO=1` build; source names come from `debuginfo.json`. A stop point is the first command after a marker whose `execute if/unless` guards pass. Frames are logical: `f_callN`/`f__body`/`f__contN` fold into `f`, and a `return run function` tail call replaces its frame. Caller-frame variables come from the slots the `f_callN` helper saved on `mcaml:stk frames`. `schedule … 1t` is replayed as later ticks. Lines holding only a value atom have no marker and can't take a breakpoint (see PRODUCTION_PLAN 1a). Tested by `tools/test_debugger.py` (run from `verify_canary.py`).
+
 ## Datapack packaging
 
 Host-side tooling that wraps a flat `-o build/` directory into a loadable Minecraft datapack. Lives in `tools/`, not OCaml — packaging is pure file shuffling and a separate script keeps the simulator path (which consumes raw `.mcfunction` files) untouched.

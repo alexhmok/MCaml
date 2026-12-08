@@ -147,6 +147,12 @@ def main() -> int:
         status = "PASS" if c.returncode == 0 else "FAIL"
         print(f"{status} {outdir}  ({tail[0]})")
         print(f"  hash {canary_hash(outdir)}")
+    # 6a/6b: debuginfo.json + sim/debug.py driven by scripted sessions.
+    d = subprocess.run(["python3", "tools/test_debugger.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     return 0 if ok else 1
 
 
