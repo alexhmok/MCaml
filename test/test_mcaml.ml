@@ -8,4 +8,4 @@ let () =
     @ Test_regalloc.suite @ Test_m3a.suite @ Test_unroll.suite
     @ Test_sroa.suite @ Test_strength_reduce.suite
     @ Test_closure_spec.suite @ Test_fmt.suite @ Test_cli.suite
-    @ Test_tick_guard.suite @ Test_call_windows.suite)
+    @ Test_tick_guard.suite @ Test_call_windows.suite @ Test_yield_unwind.suite)

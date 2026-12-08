@@ -561,6 +561,15 @@ chat. Loops that stay comfortably under the per-tick budget
 (`MCAML_TICK_COMMANDS / body cost` iterations) never yield and are
 safe to call from wrappers.
 
+`MCAML_YIELD_UNWIND=1` (prototype, opt-in) removes this hazard: a
+loop that runs out of budget pauses the whole call chain, not just
+itself, and the scheduler resumes every caller after the call it was
+in on a later tick, so a wrapper's code after the loop runs with the
+loop's real result. One global per-tick budget also covers nested
+loops. Results then arrive asynchronously (the entry point finishes on
+a later tick), and only one paused program can be in flight at a time.
+See `src/yield_unwind.ml`.
+
 ## Compiler architecture
 
 ```
