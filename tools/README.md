@@ -108,6 +108,34 @@ wrapper file that writes the input to `storage mcaml:heap <aid>`,
 calls the function, and reads back from the result aid. Out of scope
 for v1.
 
+## REPL (sim backend)
+
+`python3 tools/repl.py [--include lib/math.mcaml]` evaluates MCaml
+expressions without leaving the terminal: definitions (`fun`, `val`,
+`type`, `include`) accumulate, every other input is compiled as the body
+of a temporary entry function and run in `sim/sim.py`.
+
+```
+mcaml> fun sq(x: int): int = x * x
+defined fun sq
+mcaml> sq(7) + 1
+- : int = 50
+mcaml> cmd! "say hi"; sq(3) > 5
+[say] hi
+- : bool = true
+mcaml> sq(true)
+<input 4>:1:1: Type Error: App sq: arg type mismatch (cannot unify bool with int)
+```
+
+`:load FILE`, `:defs`, `:reset`, `:type EXPR`, `:help`, `:quit`.
+int/bool/float results print as values, unit prints nothing, heap values
+(lists, tuples, records, ADTs) print their type only. Runaway
+expressions stop at the chain limit (`--chain-limit N`, default the
+packer's 10,000,000) or after `--max-ticks` (default 100) replayed
+`schedule` ticks. Each evaluation starts from a fresh world. Scripted
+use: `python3 tools/repl.py < session.txt` (no prompts when stdin is not
+a terminal).
+
 ## Graph algorithm visualization demo
 
 An animated in-world demo of six graph algorithms (BFS, DFS, Dijkstra,

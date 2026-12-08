@@ -1,22 +1,138 @@
 {
   "name": "vscode-mcaml",
   "displayName": "MCaml",
-  "description": "Syntax highlighting for MCaml, a small ML-like language that compiles to Minecraft .mcfunction files.",
-  "version": "0.2.0",
+  "description": "Syntax highlighting and a simulator debugger for MCaml, a small ML-like language that compiles to Minecraft .mcfunction files.",
+  "version": "0.3.0",
   "publisher": "mcaml",
-  "engines": { "vscode": "^1.60.0" },
-  "categories": ["Programming Languages"],
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
   "contributes": {
-    "languages": [{
-      "id": "mcaml",
-      "aliases": ["MCaml", "mcaml"],
-      "extensions": [".mcaml"],
-      "configuration": "./language-configuration.json"
-    }],
-    "grammars": [{
-      "language": "mcaml",
-      "scopeName": "source.mcaml",
-      "path": "./syntaxes/mcaml.tmLanguage.json"
-    }]
-  }
+    "languages": [
+      {
+        "id": "mcaml",
+        "aliases": [
+          "MCaml",
+          "mcaml"
+        ],
+        "extensions": [
+          ".mcaml"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "mcaml",
+        "scopeName": "source.mcaml",
+        "path": "./syntaxes/mcaml.tmLanguage.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "mcaml"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "mcaml",
+        "label": "MCaml (simulator)",
+        "languages": [
+          "mcaml"
+        ],
+        "runtime": "python3",
+        "program": "../../sim/dap.py",
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "function"
+            ],
+            "properties": {
+              "function": {
+                "type": "string",
+                "description": "Entry function to run (its arguments go in param_0..)."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "default": [],
+                "description": "Integer arguments of the entry function."
+              },
+              "program": {
+                "type": "string",
+                "description": "A .mcaml file to compile with MCAML_DEBUG_INFO=1 before running (into outDir, or a temporary directory)."
+              },
+              "outDir": {
+                "type": "string",
+                "description": "Build directory to run (an MCAML_DEBUG_INFO=1 build), or where to compile `program`."
+              },
+              "compiler": {
+                "type": "string",
+                "description": "The mcaml compiler binary (default: <repo>/mcaml)."
+              },
+              "env": {
+                "type": "object",
+                "default": {},
+                "description": "Extra environment for the compile, e.g. {\"MCAML_LOOP_ITER_LIMIT\": \"2\"}."
+              },
+              "chainLimit": {
+                "type": "integer",
+                "description": "maxCommandChainLength to emulate per top-level run (0 = unlimited, 65536 = stock vanilla; default 10,000,000 as the packer sets)."
+              },
+              "noDebugInfo": {
+                "type": "boolean",
+                "default": false,
+                "description": "Ignore debuginfo.json: location-only debugging, variables by raw score name."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop at the first source line."
+              },
+              "cwd": {
+                "type": "string",
+                "default": "${workspaceFolder}",
+                "description": "Directory relative `# file:line` markers resolve against."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "mcaml",
+            "request": "launch",
+            "name": "Debug MCaml (sim)",
+            "program": "${file}",
+            "function": "main",
+            "args": [],
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "MCaml: debug in the simulator",
+            "description": "Compile a .mcaml file with debug info and run a function in sim.py",
+            "body": {
+              "type": "mcaml",
+              "request": "launch",
+              "name": "Debug MCaml (sim)",
+              "program": "^\"\\${file}\"",
+              "function": "${1:main}",
+              "args": [],
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "activationEvents": [
+    "onDebug"
+  ]
 }

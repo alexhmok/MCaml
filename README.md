@@ -74,6 +74,11 @@ then load parameter values `/scoreboard players set param_0 vars n`, `/scoreboar
 
 ## Language reference
 
+This section is a tour. The full semantics — evaluation order,
+integer and float edge cases, every restriction, the runtime ABI and
+tick behaviour, each rule tied to the test that pins it — are in
+[docs/SPEC.md](docs/SPEC.md).
+
 A program is a sequence of top-level declarations, read from stdin:
 `type` declarations, `val` globals, and `fun` definitions. Declarations
 must appear before use (source order matters for types and for

@@ -66,10 +66,19 @@ this file tracks the larger program of work.
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
   loop" through the CFG.
-- **2c. In-game confirmations pending:** sim chain-length model calibration (`tools/MANUAL_TEST.md` step 8: sim's per-line count vs vanilla; graph-viz bfs_step discrepancy); int32 wrap of `+= -= *=` and
-  `MIN_INT / -1` (TODO.md); `#` comment lines cost nothing against
-  `maxCommandChainLength` (assumed for `MCAML_DEBUG_INFO`). Add both to
-  `tools/MANUAL_TEST.md` and run once.
+- **2c. In-game confirmations — DONE 2026-12-08** (headless vanilla 26.3
+  server, `verify/diff_server.py chain-cases` / `chain`; results in
+  `tools/MANUAL_TEST.md` step 8). The sim's one-per-line chain model was
+  wrong: vanilla charges 1 per function invocation, 1 per execute
+  subcommand (even after a failed condition) and 1 per reached terminal
+  (`return <n>` free); sim.py now models that and matches the server
+  exactly (test_all `driver(10)` 6786, graph `bfs_step` 67653 — the
+  bfs freeze at 65536 explained; old model: 6001). `#` lines cost
+  nothing (debug-info builds count the same). int32 wrap of `+= -= *=`,
+  `MIN_INT / -1 = MIN_INT`, `MIN_INT % -1 = 0` confirmed; sim.py and
+  const_fold agree (`verify/tests/int32_wrap.mcaml`). Open: entity
+  selector forks are not modelled; a game-client spot check of the
+  model is optional.
 
 ## 3. Runtime model
 
@@ -106,7 +115,7 @@ this file tracks the larger program of work.
 
 ## 5. Verification
 
-- **5a. Differential fuzzing.** Generate random well-typed programs
+- **5a. Differential fuzzing.** DONE (`tools/fuzz/`, see CLAUDE.md). Generate random well-typed programs
   (ints, bools, ifs, lets, tail and non-tail calls, arrays, refs, ADTs,
   lambdas), compile with default vs `MCAML_O0=1` (and each `MCAML_NO_*`
   toggle), run both in `sim.py`, compare `$ret` and `say` output. Every
@@ -116,9 +125,11 @@ this file tracks the larger program of work.
   over RCON (load pack, `/function`, read scores) to check `sim.py`
   itself — the floor-division episode showed sim and const_fold can
   agree and both be wrong.
-- **5c. Unit coverage.** 11 alcotest files for ~50 modules; most
-  coverage is end-to-end canary hashes. Priority targets: regalloc,
-  copy_prop/local_cse/dce, unroll, sroa, strength_reduce, closure_spec.
+- **5c. Unit coverage.** DONE for the priority targets (regalloc,
+  copy_prop/local_cse/dce, unroll, sroa, strength_reduce, closure_spec):
+  invariant tests on hand-built CFGs in `test/test_{regalloc,m3a,unroll,
+  sroa,strength_reduce,closure_spec}.ml`, each mutation-checked. Most
+  other modules are still covered only by end-to-end canary hashes.
 - **5d. MineTorch re-audit** (TODO.md): `int8_ref.py` still models trunc
   division; switch call sites modelling MCaml ops to floor and re-run.
 - **5e. MineTorch harness args.** A non-flag CLI argument is now read as
@@ -139,17 +150,21 @@ this file tracks the larger program of work.
   `function mcaml:` calls, backtrace from the call chain + `mcaml:stk
   frames`, print variables by source name via 6a, print raw scores.
   Location-only breakpoints work without 6a.
-- **6c. VS Code debug adapter (DAP)** over 6b.
+- **6c. VS Code debug adapter (DAP)** over 6b. **DONE**: `sim/dap.py`
+  (debug type `mcaml` in `tools/vscode-mcaml`), tested by `tools/test_dap.py`.
 - **6d. Language server.** Separate executable (new dune target; e.g.
   `linol`) running lex→parse→alpha→typing per edit: diagnostics (from
   the located errors; better with 1d), hover types (typing tables),
   go-to-definition (alpha binder → Loc). Plug into `tools/vscode-mcaml`.
-- **6e. REPL.** Accumulate defs, wrap each expression in a temp entry
+- **6e. REPL.** DONE (sim backend: `tools/repl.py`, tested by
+  `tools/test_repl.py`; RCON backend still open). Accumulate defs, wrap each expression in a temp entry
   function, recompile, run in sim, print `$ret`. Later the same loop over
   RCON (shares 5b's plumbing).
 - **6f. Formatter.** Lexer must preserve comments first; then an AST
-  pretty-printer (strip_locs-aware).
-- **6g. Language spec.** One document consolidating semantics now spread
+  pretty-printer (strip_locs-aware). **DONE** — `mcamlfmt` (src/mcfmt.ml,
+  fmt/), gated by tools/verify_fmt.py; the repo's sources are not yet
+  reformatted.
+- **6g. Language spec.** DONE (`docs/SPEC.md`; new pins in `scripts/tests/spec_pins.mcaml` + `tools/sim_check_spec.py`). One document consolidating semantics now spread
   over CLAUDE.md caveats and code comments; each rule cites the test
   that pins it.
 
