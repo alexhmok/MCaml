@@ -66,10 +66,19 @@ this file tracks the larger program of work.
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
   loop" through the CFG.
-- **2c. In-game confirmations pending:** sim chain-length model calibration (`tools/MANUAL_TEST.md` step 8: sim's per-line count vs vanilla; graph-viz bfs_step discrepancy); int32 wrap of `+= -= *=` and
-  `MIN_INT / -1` (TODO.md); `#` comment lines cost nothing against
-  `maxCommandChainLength` (assumed for `MCAML_DEBUG_INFO`). Add both to
-  `tools/MANUAL_TEST.md` and run once.
+- **2c. In-game confirmations — DONE 2026-12-08** (headless vanilla 26.3
+  server, `verify/diff_server.py chain-cases` / `chain`; results in
+  `tools/MANUAL_TEST.md` step 8). The sim's one-per-line chain model was
+  wrong: vanilla charges 1 per function invocation, 1 per execute
+  subcommand (even after a failed condition) and 1 per reached terminal
+  (`return <n>` free); sim.py now models that and matches the server
+  exactly (test_all `driver(10)` 6786, graph `bfs_step` 67653 — the
+  bfs freeze at 65536 explained; old model: 6001). `#` lines cost
+  nothing (debug-info builds count the same). int32 wrap of `+= -= *=`,
+  `MIN_INT / -1 = MIN_INT`, `MIN_INT % -1 = 0` confirmed; sim.py and
+  const_fold agree (`verify/tests/int32_wrap.mcaml`). Open: entity
+  selector forks are not modelled; a game-client spot check of the
+  model is optional.
 
 ## 3. Runtime model
 
