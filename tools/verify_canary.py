@@ -36,6 +36,7 @@ SUITES = [
     (["scripts/tests/test_closure_flow.mcaml"], "build_closure_flow", "tools/sim_check_closure_flow.py"),
     (["scripts/tests/test_partial_app.mcaml"], "build_partial_app", "tools/sim_check_partial_app.py"),
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
+    (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
 ]
 
 
@@ -192,6 +193,12 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # 6c: the DAP adapter (sim/dap.py) driven by scripted sessions.
+    d = subprocess.run(["python3", "tools/test_dap.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     # 5a differential fuzzer: fixed-seed smoke run (every build config vs
     # the Python oracle) plus the fuzzer-found regression programs.
     # Explicit seeds: main still has open fuzzer findings in nearby seeds
@@ -211,6 +218,19 @@ def run_all() -> bool:
     ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # 6e: tools/repl.py driven by scripted sessions.
+    d = subprocess.run(["python3", "tools/test_repl.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # 6f: mcamlfmt over the corpus (idempotent, same compiled output,
+    # no comment lost) plus a comment fuzz.
+    d = subprocess.run(["python3", "tools/verify_fmt.py"],
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
