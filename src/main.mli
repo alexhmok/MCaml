@@ -36,10 +36,13 @@ val emit_functions :
   (string * string list) list * (string * int) list
 val globals_init_files :
   (string * 'a * int list) list -> (string * string list) list
-val apply_dispatch_files : Closure_layout.t -> (string * string list) list
+val apply_dispatch_files :
+  ?live:(string -> bool) -> Closure_layout.t -> (string * string list) list
 val split_and_guard :
   (string * string list) list ->
   (string * int) list -> (string * string list) list
 val dedupe_files : (string * string list) list -> (string * string list) list
 val write_files : string -> (string * string list) list -> unit
+val resolve_entries :
+  user_funs:string list -> (string, Cfg.cfg_func) Hashtbl.t -> string list
 val parse_input_file : unit -> string option

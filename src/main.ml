@@ -53,7 +53,7 @@ let parse_input_file () : string option =
   let file = ref None in
   let rec walk = function
     | [] -> ()
-    | "-o" :: _ :: rest -> walk rest
+    | ("-o" | "-e" | "--entry") :: _ :: rest -> walk rest
     | a :: rest ->
         if String.length a > 0 && a.[0] <> '-' then file := Some a;
         walk rest
@@ -659,10 +659,18 @@ let globals_init_files globals : (string * string list) list =
    function, not one per call-site shape); each
    [apply_dispatch_<code>.mcfunction] is that shape's env-unpack
    trampoline (decision 3). *)
-let apply_dispatch_files closure_layout : (string * string list) list =
+let apply_dispatch_files ?(live : (string -> bool) option) closure_layout
+  : (string * string list) list =
   if Array.length closure_layout.Closure_layout.by_code = 0 then []
   else begin
     let shapes = Array.to_list closure_layout.Closure_layout.by_code in
+    (* 4a: with an entry set, dispatch only to reachable lambdas. *)
+    let shapes =
+      match live with
+      | None -> shapes
+      | Some is_live ->
+          List.filter (fun s -> is_live s.Closure_layout.fname) shapes
+    in
     let codes = List.map (fun s -> s.Closure_layout.code) shapes in
     let apply_file = ("apply", Codegen_helpers.apply_dispatch_body codes) in
     let trampolines =
@@ -718,6 +726,35 @@ let write_files out_dir final_files : unit =
     Printf.printf "Generated %s\n" filename
   ) final_files
 
+(* ---- 4a: entry set ---- *)
+
+(* The entry set: `pub fun` names, then MCAML_ENTRIES / -e names.
+   Empty means no dead-function elimination (every function is an
+   entry, as before). Each name must be a user-written, directly
+   invocable function. *)
+let resolve_entries ~user_funs fn_table : string list =
+  let requested =
+    List.rev !Ast.pub_funs
+    @ Dfe.requested_entries (List.tl (Array.to_list Sys.argv))
+  in
+  let requested =
+    List.fold_left (fun acc n -> if List.mem n acc then acc else acc @ [n])
+      [] requested
+  in
+  List.iter (fun n ->
+    if not (List.mem n user_funs) then
+      failwith (Printf.sprintf "mcaml: unknown entry function '%s'" n);
+    match Hashtbl.find_opt fn_table n with
+    | Some cfg when not cfg.Cfg.is_template -> ()
+    | _ ->
+        failwith
+          (Printf.sprintf
+             "mcaml: entry function '%s' is not directly invocable: its \
+              array/matrix or function-typed parameters are specialized \
+              at each call site, so it has no standalone file" n)
+  ) requested;
+  requested
+
 (* ---- driver ---- *)
 
 let () =
@@ -765,9 +802,11 @@ let () =
       else program
     in
     check_reserved_names program;
-    Layout.set_user_functions
-      (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
-         program);
+    let user_funs =
+      List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
+        program
+    in
+    Layout.set_user_functions user_funs;
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
     let program = List.map (Alpha.h Alpha.M.empty) program in
@@ -801,6 +840,13 @@ let () =
     let fn_order = extend_fn_order fn_table fn_order in
     run_dump_hooks fn_table fn_order;
 
+    (* 4a: entry set -> reachable functions (None = keep everything). *)
+    let entries = resolve_entries ~user_funs fn_table in
+    let live =
+      if entries = [] then None
+      else Some (Dfe.reachable_functions fn_table entries)
+    in
+
     (* Dead-val elimination (TODO.md): post-inline/monomorphize (so
        clones' concrete aids are visible), pre-Phase 3. Drops
        unreferenced vals from __globals_init and static-only vals'
@@ -811,7 +857,13 @@ let () =
     let globals, dead_get_filter =
       if no_deadval then globals, (fun files -> files)
       else begin
-        let referenced, dyn_read = Deadval.collect_refs fn_table in
+        (* With an entry set, only the survivors' references count. *)
+        let table =
+          match live with
+          | None -> fn_table
+          | Some l -> Dfe.restrict fn_table l
+        in
+        let referenced, dyn_read = Deadval.collect_refs table in
         (Deadval.filter_globals referenced globals,
          Deadval.drop_dead_get_files dyn_read)
       end
@@ -833,13 +885,29 @@ let () =
     Closure_spec.print_report ();
 
     let globals_files = globals_init_files globals in
-    let dispatch_files = apply_dispatch_files closure_layout in
+    let dispatch_files =
+      apply_dispatch_files
+        ?live:(Option.map (fun l f -> Hashtbl.mem l f) live)
+        closure_layout
+    in
     Layout.register_root globals_files;
     Layout.register_shared dispatch_files;
     let all_files = all_files @ globals_files @ dispatch_files in
 
     let final_files = split_and_guard all_files guarded_funs in
     let final_files = dedupe_files final_files in
+    (* 4a: drop every file the entries (and __globals_init) cannot
+       reach through `function mcaml:` references. *)
+    let final_files =
+      match live with
+      | None -> final_files
+      | Some l ->
+          let kept =
+            Dfe.sweep_files ~roots:(entries @ ["__globals_init"]) final_files
+          in
+          Dfe.check_consistent ~functions:fn_order l kept;
+          kept
+    in
     let final_files =
       if Srcloc.debug_info then
         List.map (fun (f, cmds) -> (f, Debuginfo.tidy_markers cmds)) final_files
@@ -850,7 +918,9 @@ let () =
     write_files out_dir final_files;
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)
-    if Srcloc.debug_info then Debuginfo.write out_dir
+    if Srcloc.debug_info then
+      Debuginfo.write
+        ?keep:(Option.map (fun l f -> Hashtbl.mem l f) live) out_dir
   with
   | Lexer.SyntaxError m ->
       Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2

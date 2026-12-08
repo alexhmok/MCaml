@@ -29,7 +29,7 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 %token <string> TYVAR
 
 /* Keywords */
-%token LET IN IF THEN ELSE FUN VAL CMD
+%token LET IN IF THEN ELSE FUN VAL CMD PUB
 %token TRUE FALSE PIPE
 %token REF FOR TO DO DONE
 %token BANG COLEQ
@@ -59,6 +59,7 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 /* Return Types */
 %type <Ast.program> prog
 %type <Ast.def> definition
+%type <Ast.def> fun_definition
 %type <Ast.def list> list_definition
 %type <Ast.expr> expr
 %type <Ast.expr> seq_expr
@@ -117,9 +118,7 @@ list_definition:
   | { [] }
   | d = definition rest = list_definition { d :: rest }
 
-definition:
-  | VAL name = ID EQUAL e = seq_expr
-    { Val(name, e) }
+fun_definition:
   | FUN name = ID LPAREN params = param_list RPAREN COLON ret_type = typ EQUAL body = seq_expr
     { Fun(name, params, ret_type, body) }
   /* E4: return annotation is optional — omitted mints an unbound
@@ -127,6 +126,19 @@ definition:
      to int at the knormal boundary if nothing constrains it). */
   | FUN name = ID LPAREN params = param_list RPAREN EQUAL body = seq_expr
     { Fun(name, params, TVar (ref None), body) }
+
+definition:
+  | VAL name = ID EQUAL e = seq_expr
+    { Val(name, e) }
+  | d = fun_definition { d }
+  /* 4a: `pub fun` marks an entry point. Any `pub` in the program turns
+     on dead-function elimination (see dfe.ml); the AST is unchanged,
+     the name is recorded in Ast.pub_funs. */
+  | PUB d = fun_definition
+    { (match d with
+       | Fun (name, _, _, _) -> Ast.pub_funs := name :: !Ast.pub_funs
+       | _ -> ());
+      d }
   | TYPE name = ID EQUAL opt_bar ctors = ctor_list
     { TypeDecl(name, [], ctors) }
   /* G4: single-param parameterized decl, e.g. `type 'a option = ...`.

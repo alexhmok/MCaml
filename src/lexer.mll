@@ -57,6 +57,7 @@ rule read = parse
   | "else"   { ELSE }
   | "fun"    { FUN }
   | "val"    { VAL }
+  | "pub"    { PUB }
   | "cmd!"   { CMD }
   | "ref"    { REF }
   | "for"    { FOR }
