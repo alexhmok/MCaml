@@ -1,0 +1,783 @@
+# MCaml language specification
+
+This document states what an MCaml program means: its syntax, its
+static rules, how it evaluates, and the runtime contract the compiled
+`.mcfunction` files keep with Minecraft. It consolidates rules that
+were spread over `CLAUDE.md`, `README.md`, `TODO.md`, `DYNMEM_PLAN.md`
+and code comments. It describes the compiler as of December 2026
+(branch `main`); where the code and older docs disagree, the code wins
+and the disagreement is listed in [Discrepancies](#22-discrepancies).
+
+**Every rule cites the test that pins it.** A rule no test pins is
+marked *unpinned* and collected in [Unpinned rules](#21-unpinned-rules).
+If you change a rule, change its test in the same commit.
+
+### Citation key
+
+| Tag | Test | Checker / runner |
+| --- | --- | --- |
+| `S:name` | function `name` in `scripts/tests/mc_test_suite.mcaml` | `tools/sim_check_suite.py` |
+| `D:name` | `scripts/tests/mc_test_suite_phase_d.mcaml` | `tools/sim_check_phase_d.py` |
+| `E:name` | `scripts/tests/mc_test_suite_phase_e.mcaml` | `tools/sim_check_phase_e.py` |
+| `E-rej:name` | entry `name` of `REJECTS` in `tools/sim_check_phase_e.py` | same |
+| `P:name` | `scripts/tests/spec_pins.mcaml` (written for this spec) | `tools/sim_check_spec.py` |
+| `P-rej:name` | entry `name` of `REJECTS` in `tools/sim_check_spec.py` | same |
+| `P-abi:…` | `check_abi` in `tools/sim_check_spec.py` | same |
+| `C:label` | entry `label` of `BROKEN` in `tools/verify_canary.py` | same |
+| `ST:Sn` / `ST2:Un` | check `Sn` in `scripts/tests/stress_test.mcaml` / `Un` in `stress_test_2.mcaml` | `sim_check_stress.py` / `sim_check_stress2.py` |
+| `PA:name` | `scripts/tests/test_partial_app.mcaml` | `tools/sim_check_partial_app.py` |
+| `CF:name` | `scripts/tests/test_closure_flow.mcaml` | `tools/sim_check_closure_flow.py` |
+| `RG:name` | `scripts/tests/regression_optimizer_closures.mcaml` | `tools/sim_check_regression.py` |
+| `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
+| `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
+| `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
+| `U:file/"case"` | alcotest case `"case"` in `test/file.ml` | `dune test` |
+| `CL` | `tools/test_sim_chain_limit.py` | run by `verify_canary.py` |
+
+All checkers above run under `python3 tools/verify_canary.py` (and CI,
+in five layouts); the alcotest suites run under `dune test`. Test
+functions are cited by name rather than line number so that edits
+above them do not break citations.
+
+---
+
+## 1. Programs and compilation units
+
+1.1. A program is one text read from stdin (or the positional input
+file): a sequence of top-level declarations — `type` declarations,
+`val` globals and `fun` definitions — in any interleaving. There is no
+module system. *Pinned by every suite.*
+
+1.2. **`include "path"`.** Before lexing, a line consisting of exactly
+`include "path"` is replaced by that file's contents. Paths resolve
+against the including file's directory (the cwd for stdin); each file
+is spliced at most once per compile, so cycles terminate; a missing
+file is a compile error. Semantics are exactly `cat`.
+`U:test_source_include/"directive parsing"`, `"basic splice"`,
+`"nested + includer-relative"`, `"once-per-file + cycle termination"`,
+`"missing file fails loudly"`, `"no-directive passthrough"`.
+Diagnostics inside included text name the included file and line:
+`U:test_srcloc/"include line map"`.
+
+1.3. **Declaration order.**
+- A type declaration may only mention types declared before it (no
+  forward references between type declarations):
+  `P-rej:type_decl_no_forward_ref`.
+- A function may call a function defined later. The callee is then
+  seen at its (monomorphic) inferred type, not its generalized scheme,
+  so a polymorphic function used at two types must be declared before
+  those uses: `E:e37_forward_call_monotype`,
+  `E-rej:poly_use_before_decl`.
+- A function signature may name a type declared later in the file
+  (all type declarations are registered before any function is
+  typed). *Unpinned.*
+
+1.4. **Errors.** Every compile error exits nonzero and writes no
+`.mcfunction` file; type and parse errors are prefixed with
+`file:line:col:`. `C:type error`, `C:parse error`, `C:unbound function`,
+`C:string literal`, `C:reserved name`, `C:bad val RHS`;
+`U:test_srcloc/"binop at operator"`, `"innermost location wins"`,
+`"recovered error does not leak"`.
+
+## 2. Lexical structure
+
+Source: `src/lexer.mll`.
+
+2.1. **Whitespace** is space, tab, `\r`, `\n`, `\r\n`. *Pinned by every
+suite.*
+
+2.2. **Comments** are `(* … *)` and do **not** nest: the first `*)`
+closes the comment. `P-rej:comments_do_not_nest`. An unterminated
+comment is a lexer error. *Unpinned.*
+
+2.3. **Integer literals** are `[0-9]+` — no sign. `-` is always an
+operator: `x-1` is subtraction (`P:sp16_unary_minus`). Unary minus on a
+literal folds into the literal (`-7` is the constant −7,
+`S:t02_sub_negative_result`); on any other int expression it is
+`0 - e`. The literal's value is not range-checked against 32 bits
+(see [Discrepancies](#22-discrepancies), D1). *Range: unpinned.*
+
+2.4. **Float literals** are `[0-9]+ '.' [0-9]*` (`1.` is legal, `.5` is
+not). There is no float unary minus on non-literals except `~-. e`
+(= `0.0 -. e`), `S:t46_fneg`.
+
+2.5. **Identifiers** are `[A-Za-z_][A-Za-z0-9_]*`. A Capitalized
+identifier is a constructor; anything else is a variable or function
+name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
+type names are keywords: `let in if then else fun val cmd! ref for to
+do done int float bool unit sel pos arr mat list darr region type match
+with of true false`. `P-rej:keyword_not_identifier`
+(`let pos = 1` is a parse error).
+
+2.6. **Type variables** are `'` followed by `[A-Za-z0-9_]*` (`'a`).
+`U:test_parser_g4b/"multi-param decl"`.
+
+2.7. **String literals** are `"…"` with escapes `\" \\ \/ \b \f \n \r
+\t`; they may span lines. They are only legal after `cmd!`
+(§17). `P:sp24_cmd_verbatim` (escape decoding),
+`U:test_srcloc/"multi-line string"`, `C:string literal`.
+
+2.8. **Selector literals** `@a @e @p @r @s`, optionally followed by one
+`[…]` with no `]` inside. **Position literals** `<x, y, z>` whose parts
+are a number, `~`/`~n` (relative) or `^`/`^n` (local), each optionally
+negative. Both are inert values (§18). `P:sp19_sel_pos_inert`.
+
+2.9. **Operators and punctuation**: `+ - * / %` (int), `+. -. *. /.`
+(float), `~-.`, `= != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
+`|>`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. There is no
+`<>` and no `==`; equality is `=`.
+
+## 3. Grammar
+
+Derived from `src/parser.mly` (menhir, zero conflicts). Notation:
+`x*` zero or more, `x?` optional, `{x ","}` comma-separated.
+
+```
+program    ::= decl* EOF
+decl       ::= "val" ID "=" seq_expr
+             | "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
+             | "type" tparams? ID "=" "|"? ctor ("|" ctor)*
+             | "type" ID "=" "{" field_decl (";" field_decl)* "}"
+tparams    ::= TYVAR | "(" {TYVAR ","} ")"
+ctor       ::= CTOR | CTOR "of" typ_atom ("*" typ_atom)*
+field_decl ::= ID ":" typ
+param      ::= ID (":" typ)?
+
+typ        ::= typ_atom ("*" typ_atom)*                 (tuple if 2+)
+             | typ_atom ("*" typ_atom)* "->" typ        (one argument)
+             | "(" ")" "->" typ
+             | "(" typ "," {typ ","} ")" "->" typ        (n-ary)
+typ_atom   ::= "int" | "float" | "bool" | "unit" | "sel" | "pos"
+             | "arr" "[" ("int"|"float") "," INT "]"
+             | "mat" "[" ("int"|"float") "," INT "," INT "]"
+             | "list" | "darr" | "ref" "int" | "ref" "bool"
+             | ID | TYVAR | "(" typ ")"
+             | typ_atom ID | typ_atom "list"           (postfix application)
+             | "(" typ "," {typ ","} ")" ID
+
+seq_expr   ::= expr | expr ";" seq_expr
+expr       ::= INT | FLOAT | "true" | "false" | ID | SELECTOR | "(" ")"
+             | "<" coord "," coord "," coord ">"
+             | "cmd!" STRING
+             | expr binop expr | expr "::" expr | "-" expr | "~-." expr
+             | "let" ID "=" seq_expr "in" seq_expr
+             | "let" "(" pattern "," {pattern ","} ")" "=" seq_expr "in" seq_expr
+             | "if" expr "then" expr "else" expr
+             | ID "(" {expr ","}? ")"                 (call / ctor application)
+             | expr "|>" ID | expr "|>" ID "(" {expr ","} ")"
+             | "(" seq_expr ")" | "(" expr "," {expr ","} ")"
+             | "{" ID "=" expr (";" ID "=" expr)* "}" | expr "." ID
+             | "ref" expr | "!" expr | expr ":=" expr
+             | "for" ID "=" expr "to" expr "do" seq_expr "done"
+             | "[|" {expr ";"}? "|]" | "[" "]" | "[" {expr ";"} "]"
+             | expr "[" expr "]" | expr "[" expr "," expr "]"
+             | "region" "(" "fun" "(" ")" "->" seq_expr ")"
+             | "fun" "(" {param ","}? ")" "->" expr
+             | "match" seq_expr "with" "|"? arm ("|" arm)*
+arm        ::= pattern "->" expr
+pattern    ::= apat ("::" pattern)?
+apat       ::= INT | "-" INT | ID | CTOR "(" {pattern ","} ")" | "[" "]"
+             | "(" pattern ")" | "(" pattern "," {pattern ","} ")"
+             | "{" ID "=" pattern (";" ID "=" pattern)* "}"
+```
+
+3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
+< `|` < `|>` (right) < `let`/`if` bodies < `:=` (right) < `||` < `&&` <
+`= != < > <= >=` (left) < `::` (right) < `+ - +. -.` (left) <
+`* / % *. /.` (left) < prefix `! ref - ~-.` < postfix `[ ]` and `.`.
+`2 + 3 * 4 = 14`: `S:t01_arith_precedence`. Comparisons are left
+associative, so `a < b < c` compares a bool and is a type error
+(§5.4). *The remaining levels are unpinned.*
+
+3.2. **`if` has no else-less form**, and its branches are `expr`, not
+`seq_expr`: write `if c then (a; b) else c`. `P-rej:if_requires_else`;
+the parenthesized form is used throughout `S`. A `;` after a complete
+`if … else e` sequences after the whole `if`. *Unpinned.*
+
+3.3. **Calls** take a name: `ID(args)`. A call on any other expression
+(`(!r)(1)`, `f(1)(2)`) is a parse error; bind it with `let` first.
+`P-rej:callee_must_be_name`. `x |> f` is `f(x)` and `x |> f(a, b)` is
+`f(x, a, b)`: `S:t60_pipe` (first form); second form *unpinned*.
+
+3.4. **Match arms and lambda bodies extend as far as possible**: a
+nested `match` takes every following `| arm`, so parenthesize an inner
+match (as in `D:d23_tuple_in_ctor`). A lambda body is an `expr`, so a
+trailing `; e` sequences outside the lambda. *Unpinned.*
+
+3.5. **Destructuring `let`** takes tuple patterns only (records
+destructure through `match`): `D:d21_destructuring_let`,
+`D:d20_tuple_swap`.
+
+3.6. **Lists**: `[a; b; c]` is `a :: b :: c :: []`. `S:t36_cons_head`,
+`D:d15_cons_binders`.
+
+## 4. Types
+
+4.1. **Base types**: `int`, `bool`, `unit`, `float` (§16), `sel`, `pos`.
+
+4.2. **Static arrays and matrices**: `arr[int, N]`, `arr[float, N]`,
+`mat[int, M, N]`, `mat[float, M, N]`. Length is part of the type. §10.
+
+4.3. **Dynamic arrays**: `darr`, a runtime-sized array of `int`. §10.4.
+
+4.4. **Lists**: `t list`, polymorphic (`'a list`); the bare keyword
+`list` means `int list`. `E:e19_len_three_elem_types`,
+`E:e26_list_of_lists`, `S:t36_cons_head`.
+
+4.5. **Tuples** `t1 * t2 * …`; **records** declared with
+`type r = { f : t; … }`; **algebraic data types** declared with
+`type t = A | B of t1 * t2`. A constructor's fields are split on the
+top-level `*`, so a tuple-typed field needs parentheses:
+`of (int * int)`. `D:d23_tuple_in_ctor`. ADTs may take type parameters
+(`type 'a box = …`, `type ('a, 'b) either = …`), applied postfix
+(`int box`, `(int, bool) either`): `U:test_parser_g4b/*`. Records
+cannot be parameterized (grammar).
+
+4.6. **Function types**: `t -> r` (one argument; `t1 * t2 -> r` is one
+tuple argument), `() -> r`, `(t1, t2) -> r` (n-ary).
+`U:test_parser_g4b/"n-ary arrow annotation"`, `ST:S3`.
+
+4.7. **Refs**: the annotation forms are `ref int` and `ref bool`; refs
+of other types (lists, closures) are created by `ref e` and inferred.
+`E-rej:value_restriction` (a `ref []`), `CF:ref_call`.
+
+4.8. **Namespaces.** Constructors share one global namespace, as do
+record field names: two types may not declare the same constructor or
+field. `P-rej:ctor_global_namespace`,
+`P-rej:record_field_global_namespace`.
+
+## 5. Type inference
+
+5.1. **Hindley–Milner with let-polymorphism.** Parameter and return
+annotations are optional and, when present, checked. `E:e01_infer_arith`,
+`E:e03_checked_ret_annotation`, `E-rej:return_annotation_mismatch`,
+`E-rej:arg_annotation_mismatch`, `E-rej:occurs_check_actionable`.
+Top-level functions generalize (`E:e08_id_int` … `E:e15_id_nullary_ctor`);
+`let`-bound syntactic values generalize (`E:e20_let_generalization`);
+expansive right-hand sides (`ref e` above all) do not — the value
+restriction: `E-rej:value_restriction`. Pattern and lambda binders are
+monomorphic.
+
+5.2. **Polymorphic functions compile once** — one uniform body, no
+per-type clones (every value is one int, §19.2). `NO_CLONES` in
+`tools/sim_check_phase_e.py`.
+
+5.3. **Residual type variables default to `int`** at code generation.
+`E:e07_residual_default`.
+
+5.4. **Operators are monomorphic per family.** `+ - * / %` are
+int-only and `+. -. *. /.` float-only; mixing is an error, not a
+coercion: `E-rej:float_star_rejected`, `E-rej:int_star_dot_rejected`.
+Comparisons `= != < > <= >=` accept `int` or `float` operands of the
+same type only — **not** `bool`, ADTs, lists, tuples or records (there
+is no structural equality): `E-rej:bool_comparison_rejected`,
+`P-rej:eq_on_bool_rejected`, `P-rej:eq_on_adt_rejected`. `&&`/`||`
+take `bool`. `if` conditions must be `bool`: `P-rej:if_cond_must_be_bool`.
+
+5.5. **Types that cannot be inferred**: static arrays, matrices,
+`darr` and refs passed as parameters must be annotated (a type variable
+never binds to them): `E-rej:tvar_uniform_restriction_darr`,
+`E:e35_darr_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
+
+5.6. **The `int` fallback for unknown callees (transitional).** A call
+through a local whose type is not yet known to be a function — in
+practice an *unannotated* function-typed parameter — is typed as
+returning `int` with no check of its arguments. Example:
+`fun ap(f, x: bool) = f(x)` makes `ap` return `int`, so
+`if ap(neg(), true) …` is rejected with "If condition must be Bool".
+Such a parameter also cannot be called at all in practice: code
+generation rejects `f(x)` with "knormal cannot prove this local holds
+a closure". Annotate function parameters (`f: bool -> bool`).
+PRODUCTION_PLAN item 2a removes this fallback; this rule is
+deliberately *unpinned* (no test should lock it in).
+
+5.7. **Unbound names.** Once all signatures are known, a call to a
+name that is neither a local, a constructor, a builtin at its arity
+nor a declared function is an error: `C:unbound function`. A builtin at
+the wrong arity reports the expected arity. *Arity message unpinned.*
+
+## 6. Evaluation
+
+MCaml is strict and call-by-value. Values are immutable except refs,
+static arrays, global `val` arrays and `darr` contents.
+
+6.1. **Order.** Binary operands evaluate left to right
+(`P:sp01_eval_order_binop`); call arguments left to right
+(`P:sp02_eval_order_args`); tuple elements left to right
+(`D:d27_tuple_eval_order`); record fields in **source** order, not
+declaration order (`D:d38_record_eval_order`).
+
+6.2. **Sequencing** `e1; e2` evaluates `e1`, discards it, and yields
+`e2`: `S:t14_seq_value`.
+
+6.3. **`let`** evaluates its right-hand side once and binds it;
+shadowing is allowed: `S:t13_let_shadow`, `E:e05_let_chain_shadowing`.
+
+6.4. **`if`** evaluates the condition, then exactly one branch; only
+the taken branch's side effects happen: `S:t12_nested_if`,
+`P:sp24_cmd_verbatim`.
+
+6.5. **Calls.** Arguments are evaluated, then the callee runs; the
+caller's live locals survive the call (§19.4): `S:t15_call_chain`,
+`S:t16_fib_nontail`, `ST:S7` (3000-deep non-tail recursion). Mutual
+recursion works (non-tail): `ST2:U3`. Heap values and arrays are
+passed by handle, so the callee's writes are visible to the caller:
+`S:t35_darr_cross_func`, `ST:S4` (static array written through a
+parameter).
+
+6.6. **Tail calls.** A self-recursive call in tail position becomes a
+loop (`return run function mcaml:<self>` after rewriting `param_N`):
+`S:t17_tco_sum`, `S:t39_list_sum_tco`, `D:d18_list_sum_tco`,
+`U:test_codegen_cfg/"self-TTail emits return run"`. The exit branch
+runs exactly once (no re-execution in stacked frames):
+`S:async_sum` via the `$async_exit_runs` assertion in
+`tools/sim_check_suite.py`. Tail calls to *other* functions (including
+mutual recursion) are ordinary calls and use stack depth. *Unpinned
+(PRODUCTION_PLAN 3a).*
+
+6.7. **No exceptions, no runtime errors.** No MCaml operation traps:
+division by zero has a defined result (§7.3), and out-of-range array
+indices are undefined (§10.5).
+
+## 7. Integers
+
+7.1. `int` is a signed 32-bit scoreboard value. Literals may be written
+up to the lexer's range; see D1. *Pinned via §7.2.*
+
+7.2. **Wrap-around.** `+ - *` wrap two's-complement, both at runtime and
+when the compiler folds constants: `P:sp09_wrap_runtime`,
+`P:sp10_wrap_folded`, `U:test_const_fold/"int32 wrap literals"`,
+`"int32 wrap rewrites"`. `S:t09_mul_large` (no overflow).
+
+7.3. **Division and modulo are floor** (`Math.floorDiv` /
+`Math.floorMod`, the result of `%` takes the divisor's sign), matching
+vanilla `/=` and `%=` (measured in-game 2026-07-07):
+`-7 / 2 = -4`, `-7 % 3 = 2`. Runtime: `S:t05_div_neg_runtime`,
+`S:t08_mod_neg_runtime`; folded: `S:t04_div_neg_folded`,
+`S:t07_mod_neg_folded`; positives `S:t03_div_trunc_pos`,
+`S:t06_mod_pos`; `U:test_const_fold/"floor literals"`,
+`"floor grid identity"`, `"Div/Mod const rewrite"`.
+`MIN_INT / -1 = MIN_INT`: `P:sp11_min_div_neg1_runtime`.
+
+7.4. **Division or modulo by zero yields the dividend**: `a / 0 = a`
+and `a % 0 = a`. Vanilla's `/=`/`%=` throw `arguments.operation.div0`
+before writing, leaving the target (which already holds `a`)
+unchanged; the constant folder declines to fold a zero divisor, so the
+same rule holds with constant operands. `P:sp05_div_zero_runtime`,
+`P:sp06_mod_zero_runtime`, `P:sp07_div_zero_const`,
+`P:sp08_mod_zero_const`; the sim side is `verify/tests/sim_regress`
+(see `verify/README.md`).
+
+## 8. Booleans
+
+8.1. `bool` is the integer 0 or 1; a function returning `bool` leaves 0
+or 1 in `$ret`: `P:sp21_bool_true`. `if` tests `matches 1`.
+`S:t10_cmp_all_ops`, `S:t11_and_or`, `D:d10_bool_field`.
+
+8.2. **`&&` and `||` are strict** — both operands are always evaluated
+(they lower to scoreboard min/max). This differs from OCaml: write
+`if a then b else false` when the right side has effects or is
+expensive. `P:sp03_and_strict`, `P:sp04_or_strict`.
+
+8.3. There are no boolean patterns (`match b with true -> …` is a
+parse error) and no `=` on booleans (§5.4); use `if`.
+`P-rej:bool_literal_pattern`.
+
+## 9. Refs
+
+9.1. `ref e` creates a cell, `!r` reads, `r := v` writes (unit).
+`S:t20_ref_rmw`, `S:t19_for_sum`.
+
+9.2. **A ref is one statically allocated scoreboard slot per binding
+site** (`$ref_<name>_<N>`, §19.1), not a fresh cell per evaluation.
+Every activation of the binding shares it: a ref bound in a recursive
+function is shared by all recursion levels, and closures produced by
+one factory share the factory's ref. This differs from OCaml.
+`P:sp25_ref_shared_by_recursion` (returns 0; OCaml gives 3),
+`P:sp26_ref_shared_by_factory` (102; OCaml gives 101).
+
+9.3. Refs are visible to `for` bodies and lambdas by reference:
+`S:t19_for_sum`, `NR:nested_sum`, `NR:deep_sum`,
+`RG:lambda_ref_loop`, `RG:lambda_ref_shared`.
+
+9.4. Refs survive tick boundaries (no compiler code touches a `$ref_`
+slot except the user's own reads and writes), which makes them the
+way to return results from long-running loops (§20.2). `P-abi:` ref
+slot check.
+
+## 10. Arrays and matrices
+
+10.1. **Static arrays are not first-class.** `let a = [| … |]` binds
+`a` to a compile-time storage location. A bare array literal must be
+the right-hand side of a `let` (it cannot be returned or passed
+directly), and an array variable cannot be aliased:
+`P-rej:bare_array_literal`, `P-rej:array_alias_rejected`.
+
+10.2. Reads `a[i]` and writes `a[i] := v` take any int index;
+matrices use `m[i, j]`. `S:t23_arr_static_get` … `S:t31_mat_dyn`
+(static and dynamic indices, read-modify-write, non-constant literal
+elements `S:t28_arr_lit_dyn`, floats `S:t29_float_arr`).
+
+10.3. **Matrix literals.** A literal whose elements are int array
+literals of one common length is a `mat[int, M, N]`
+(`S:t30_mat_static`, `S:t31_mat_dyn`); unequal rows are an error
+(`P-rej:matrix_rows_uniform`). Float rows are rejected too — see D2.
+
+10.4. **Array parameters.** A function may take `arr[…]`/`mat[…]`
+parameters; it is specialized (monomorphized) per distinct argument
+storage: `S:t32_dotp_mono_a`, `S:t33_dotp_mono_b`,
+`E:e36_template_with_inferred_param`.
+
+10.5. **Out-of-range indices are undefined** — not checked at compile
+time or runtime. *Unpinned* (the simulator crashes on them; see D11).
+
+10.6. **Dynamic arrays (`darr`)**: `let a = array_make(n, 0)`,
+`array_get(a, i)`, `array_set(a, i, v)`. `array_make` must be the
+direct right-hand side of a `let`, and its initializer must be the
+literal 0: `P-rej:array_make_let_rhs`, `P-rej:array_make_zero_init`.
+`S:t34_darr_rw`, `S:t35_darr_cross_func`, `ST:S8` (a `darr`
+threaded through a tail-recursive loop across ticks). Elements are
+`int` only (`array_get` on another type: `E-rej:tvar_uniform_restriction_darr`).
+
+## 11. `for` loops
+
+11.1. `for i = lo to hi do body done` runs `body` for `i = lo, lo+1,
+…, hi-1`: the upper bound is **exclusive**. `S:t19_for_sum`,
+`S:t22_for_zero_iters`. If `lo >= hi` the body never runs:
+`P:sp13_for_lo_above_hi`.
+
+11.2. `lo` and `hi` are evaluated once, before the first iteration:
+`P:sp12_for_hi_once`. Both must be `int`:
+`P-rej:for_bound_must_be_int`.
+
+11.3. The loop is an expression of type `unit`; `i` is an immutable
+`int` in scope only in `body`; loops nest: `S:t21_nested_for`,
+`NR:nested_sum`.
+
+## 12. ADTs and pattern matching
+
+12.1. Constructors are applied like calls, `C(a, b)`; a nullary
+constructor is written bare. `D:d01_nullary_enum`,
+`D:d02_ctor_field_dispatch`, `D:d03_single_ctor`. Constructor fields
+may be any value type, including lists, tuples, records, other ADTs,
+floats and bools: `D:d10_bool_field` … `D:d13_adt_in_adt`,
+`D:d23_tuple_in_ctor`, `D:d33_record_in_ctor`. Closures may not be
+stored in a constructor, tuple or record field:
+`P-rej:closure_in_tuple` (tuple case; ADT/record cases *unpinned*).
+
+12.2. Patterns: constructor (nested), int literal (including negative),
+variable, wildcard `_`, `[]`, `h :: t`, tuple, record (fields in any
+order, omitted fields are wildcards). `D:d04_nested_patterns`,
+`D:d06_int_literal_arms`, `P:sp23_neg_int_pattern`,
+`D:d07_wildcard_fields`, `D:d14_list_dispatch` … `D:d17_int_literal_heads`,
+`D:d24_ctor_in_tuple`, `D:d30_record_pattern`,
+`D:d31_record_omit_fields`.
+
+12.3. The scrutinee is evaluated once; arms are tried top to bottom and
+the first match wins: `D:d04_nested_patterns`,
+`D:d17_int_literal_heads`.
+
+12.4. **Exhaustiveness and redundancy are errors**, not warnings, with
+an example of an unmatched value: `P-rej:adt_match_inexhaustive`,
+`P-rej:adt_match_redundant`, `E-rej:inexhaustive_inferred_scrutinee`,
+`E-rej:inexhaustive_witness_cons`, `E-rej:redundant_arm_inferred`. A
+match on `int` therefore needs a variable or `_` arm
+(`D:d06_int_literal_arms`). Destructuring `let` uses the same check.
+
+## 13. Tuples, records, lists, global values
+
+13.1. **Tuples** build and destructure: `D:d19_tuple_roundtrip` …
+`D:d26_tuple_mixed_types`.
+
+13.2. **Records**: a literal must give every field exactly once, in any
+order; `r.f` reads a field; records are immutable (build a new one).
+`D:d28_record_access`, `D:d29_record_permuted_lit`,
+`D:d32_record_cross_fn`, `D:d35_nested_record`,
+`P-rej:record_literal_missing_field`,
+`P-rej:record_literal_duplicate_field`, `ST:S6`.
+
+13.3. **Lists**: `[]`, `::`, builtins `head`, `tail`, `is_nil`, list
+patterns. `S:t36_cons_head` … `S:t40_list_from_helper`,
+`E:e28_generic_head_tail`, `E:e29_generic_is_nil`. `head`/`tail` of
+`[]` are undefined. *Unpinned.*
+
+13.4. **Global values** `val g = [| c1; c2; … |]`: the right-hand side
+must be an array literal of int or float constants (`C:bad val RHS`).
+It is initialized once, at datapack load, into `mcaml:heap __g_<name>`;
+functions read and write it like a local array, and writes persist
+across calls. `S:t41_global_static_idx`, `S:t42_global_dyn_sum`,
+`S:t43_global_float`, `P:sp18_global_persists`,
+`P-abi:` global val check, `GR` (reads `__g_<name>` storage).
+
+## 14. Functions, closures, partial application
+
+14.1. Functions are uncurried: `f(a, b)`. Zero-argument functions are
+called `f()`: `S:t18_zero_arg_call`.
+
+14.2. **Lambdas** `fun (x: t) -> e` capture free variables by value
+(locals are immutable, so this is unobservable) and refs by reference
+(§9.3). Function-typed parameters are called like functions.
+`ST:S3` (same-function, cross-function, multi-hop, ambiguous merge),
+`ST2:U1`, `ST2:U2`, `ST2:U4`.
+
+14.3. Closures flow through factory returns, refs and aliases:
+`CF:factory_leaf`, `CF:factory_dispatch`, `CF:ref_call`,
+`CF:alias_call`. A call through a ref sees the latest value written:
+`CF:overwrite_in_loop`. A lambda may capture a closure returned by an
+annotated factory: `RG:factory_capture`, `RG:pa_capture`.
+
+14.4. **Explicit partial application.** Calling a top-level function
+with fewer arguments yields a closure over the rest; the supplied
+arguments are evaluated once, at that point; `f()` names `f` as a
+value. `PA:local_pa`, `PA:arg_pa`, `PA:factory_pa`, `PA:multi_rest`,
+`PA:zero_supplied`, `PA:eval_once`;
+`U:test_partial_app/"under-applied desugars"`,
+`"zero-supplied eta-expands"`, `"exact application untouched"`,
+`"over-application untouched"`. Functions with array, matrix or ref
+parameters cannot be partially applied
+(`U:test_partial_app/"array-param target skipped"`). There is no
+implicit currying (§3.3).
+
+## 15. Regions
+
+15.1. `region (fun () -> e)` evaluates `e` in an arena: list, tuple,
+record, ADT and closure cells allocated inside are reclaimed when the
+region exits. An `int`, `bool`, `float` or `unit` result passes
+through; an `int list` result is deep-copied into the enclosing arena.
+`S:run_all` checks r01–r04 (primitive result, list copy-out, nesting,
+sequential regions), `ST:S1`, `ST:S2`, `ST2:U5` (three nested levels).
+
+15.2. Restrictions (each a compile error):
+- regions may appear only in public-entry functions (§19.5) — not in a
+  function another function calls, and therefore not in a `for` body
+  or lambda (both are lifted into helper functions):
+  `P-rej:region_public_entry_only`, `P-rej:region_in_for_body`;
+- at most 4 nested levels: `P-rej:region_nesting_limit`;
+- the result may not be an ADT, tuple, record, closure or a list of
+  anything but `int`: `P-rej:region_adt_return`,
+  `P-rej:region_list_walker_int_only`.
+
+## 16. Floats (Q16.16 fixed point)
+
+16.1. A `float` is a 32-bit int holding the real value × 65536. A
+function returning `float` leaves the raw encoding in `$ret`
+(`3.0` reads as `196608`): `P:sp22_float_raw`.
+
+16.2. **Literals** round to the nearest encoding
+(`P:sp15_float_literal_round`); a literal outside roughly
+[−32768, 32768) is a compile error (`P-rej:float_literal_range`).
+
+16.3. **Arithmetic** uses `+. -. *. /.` and `~-.` (§5.4).
+`+.`/`-.` are exact int add/subtract (`S:t44_fadd`, `S:t45_fsub`).
+`*.` drops the low 8 bits of each operand before multiplying
+(`raw(0.1 *. 0.1) = 625`, `S:t48_fmul_lossy`, `S:t47_fmul_exact`,
+`U:test_codegen_helpers/"FMult pre-shift sequence"`). `/.` computes
+`((a*256) / b) * 256` with floor division (`S:t49_fdiv_exact`,
+`S:t50_fdiv_nonexact`), so a dividend of magnitude ≥ 128 overflows
+(wraps) — *unpinned*. Negative operands floor identically when folded
+and at runtime: `S:t61_fmul_neg_parity`, `S:t62_fdiv_neg_parity`.
+`x /. 0.0` is `wrap(x * 65536)` by §7.4 — *unpinned*.
+
+16.4. **Comparisons** compare encodings: `S:t52_fcmp`.
+
+16.5. **Conversions**: `to_float(i) = i * 65536`, `to_int(x) = x / 65536`
+(floor, so `to_int(-2.5) = -3`), and the free reinterpretations
+`raw_of_float` / `float_of_raw`. `S:t51_float_conversions`,
+`P:sp14_to_int_floor`.
+
+16.6. `lib/math.mcaml` (plain MCaml, `include` it) provides `relu_f`,
+`exp_fixed`, `log_fixed`, `sigmoid_fixed`, `tanh_fixed`, `gelu_fixed`
+and friends: `S:t54_relu` … `S:t59_log`, `ST:S5`.
+
+## 17. `cmd!`
+
+17.1. `cmd! "text"` is a `unit` expression that emits `text` (escapes
+decoded, §2.7) verbatim as one command at that point; inside a branch
+it is guarded like any other command. `P:sp24_cmd_verbatim`,
+`S:t14_seq_value`; every suite's `pass_one`/`fail_one` counters rely on
+it.
+
+17.2. Text is not checked. A `cmd!` may read or write compiler-managed
+slots (`$ret`, `$ref_…`), at the user's risk. *Unpinned.*
+
+## 18. Selectors and positions
+
+`@p`, `@e[type=cow]`, `<~, ~1, ~>` have types `sel` and `pos`; they
+resolve at compile time and are inert at runtime (no command uses
+them). Write selectors and coordinates inside `cmd!` strings instead.
+`P:sp19_sel_pos_inert`.
+
+## 19. Runtime contract (ABI)
+
+These are the names compiled code shares with the game and with `cmd!`
+text. Under `MCAML_NESTED_FILES=1` helper files move into folders
+(`layout.ml`); the names below are the default flat ones.
+
+19.1. **Scoreboard.** All integers live in the objective `vars`
+(created by the packager's `init`). Notable score holders:
+
+| Holder | Role | Pinned by |
+| --- | --- | --- |
+| `param_0`, `param_1`, … | arguments; the caller sets them before `function mcaml:<f>`, the callee copies them to locals on entry | `MR` (checker sets `param_N`), `ST:S8` |
+| `$ret` | return value, written on exit by every function returning a non-`unit` value; after a `unit` function it is unspecified (see D10) | every checker reads `$ret` |
+| `$r0`, `$r1`, … | register-allocated locals, one pool shared by all functions | `U:test_codegen_helpers/*` |
+| `$ref_<name>_<N>` | user refs (§9) and compiler loop carriers (`$ref_sr_…`) | `P-abi:` ref slot |
+| `$tick_iters_<f>` | per-loop tick budget counter (§20.1) | `MR` |
+| `$arr_result`, `$arr_set_val` | scratch for macro array getters/setters | `S:t24_arr_dyn_get`, `S:t26_arr_dyn_set` |
+| `$objpool_next`, `$scratch_next`, `$permheap_next` | heap bump pointers | `tools/sim_check_phase_d.py`/`_e.py` (`$objpool_next = 0` after a run) |
+| `$c256`, `$c65536`, `$fmul_t` | float-lowering constants/scratch | `U:test_codegen_helpers/"FMult pre-shift sequence"` |
+| `$region_save_<k>_*`, `$apply_arg_<i>` | region snapshots, closure-dispatch arguments | `S:run_all` r01–r04, `ST:S3` |
+
+19.2. **Values.** Every value is one int: `int`/`bool`/`float` as
+above, `unit` as 0, and every heap value (list, tuple, record, ADT,
+closure, `darr`) as a **handle** — an index into a storage list. `[]`
+is the handle −1: `P:sp20_nil_handle`. Heap cells are compounds in
+`mcaml:objpool cells` (`{tag:…, h:…, t:…}` for cons, `{tag:…, f0:…, …}`
+for ADTs/tuples/records); constructor tags are decl-order indices.
+*Cell layout unpinned beyond the nil sentinel.*
+
+19.3. **Storage.**
+- `mcaml:heap <aid>` — static arrays (`arr3`, …) and globals
+  (`__g_<name>`): `U:test_codegen_helpers/"primitive builders"`,
+  `P-abi:` global val check, `GR`.
+- `mcaml:objpool cells`, `mcaml:scratch cells`, `mcaml:permheap cells` —
+  the heap pools (`darr` contents live in `scratch`).
+- `mcaml:stk frames` — call frames (§19.4).
+- `mcaml:tmp args` — macro arguments (`args.idx`) for dynamic indexing.
+- `mcaml:region_tmp objpool|scratch` — region copy-out staging.
+
+19.4. **Calls.** A call is `function mcaml:<f>` after setting
+`param_N`. Physical `$rN` slots are shared, so a non-tail call whose
+caller has live slots goes through a per-call-site helper
+`<f>_call<N>.mcfunction` that pushes the live `$rN` onto
+`mcaml:stk frames`, calls, restores and pops. Self tail calls are
+`return run function mcaml:<f>` (requires Minecraft 1.20.5+).
+`S:t16_fib_nontail`, `ST:S7`, `U:test_codegen_cfg/"self-TTail emits return run"`.
+*The frame layout is unpinned.*
+
+19.5. **Public entries and the heap reset.** A *public entry* is a
+top-level function that no other function calls (after inlining).
+When the program uses the dynamic heap anywhere, every public entry
+empties `mcaml:objpool` and `mcaml:scratch` (and zeroes their bump
+pointers) before returning, so a heap handle returned to chat is
+dangling: entry points should return primitives. `permheap` is never
+reset. The `$objpool_next = 0` post-run assertion in
+`tools/sim_check_phase_d.py` and `tools/sim_check_phase_e.py`.
+
+19.6. **Loading.** `tools/pack_datapack.py` writes `init.mcfunction`
+(objective, storage roots, `$c256`) and wires `init`, then
+`__globals_init` (the global `val` initializer, when present), to
+`#minecraft:load`. *Packager output unpinned by the canary;
+`tools/MANUAL_TEST.md` is the in-game check.*
+
+19.7. **Reserved names.**
+- The function name `init` is rejected (the packager owns
+  `init.mcfunction`): `C:reserved name`. Under
+  `MCAML_NESTED_FILES=1`, `rt` is reserved as well. *`rt` unpinned.*
+- Score holders starting with `$` and `param_<digits>` are
+  compiler-owned; user code cannot name them (identifiers cannot start
+  with `$`), but `cmd!` text can. `$ref_` slots are touched only by the
+  user's own ref operations (§9.4).
+- Storage namespace `mcaml:` and every runtime helper file name
+  (`cons_head`, `obj_tag`, `obj_f<k>`, `apply`, `apply_dispatch_<k>`,
+  `<aid>_get`/`_set`, `__globals_init`, `region_*`, `<f>_call<N>`,
+  `<f>__body`, `<f>__cont<N>`, `<f>__arm<N>`, `<f>__for<N>`,
+  `<f>__lam<N>`) are effectively reserved but **not enforced** (D9).
+
+## 20. Ticks
+
+20.1. **tick_guard.** Every function containing a live self tail call
+counts its iterations in `$tick_iters_<f>`. When the count reaches
+`MCAML_TICK_COMMANDS / per-iteration cost` (or `MCAML_LOOP_ITER_LIMIT`)
+the loop resets the counter, does `schedule function mcaml:<f> 1t` and
+`return 0`, so the rest of the loop runs next tick with its parameters
+still in `param_N`. The counter is reset on natural exit, so each
+invocation gets a full budget. `S:async_sum` (spans ~10 ticks; checker
+re-drives it tick by tick), `ST:S8`, `MR`.
+
+20.2. **`$ret` does not survive a yield.** `function` returns to its
+caller as soon as the callee yields, so a caller of a loop that spans
+ticks resumes immediately and reads a partial `$ret`; worse, if the
+caller is a public entry, its heap reset (§19.5) runs while the loop
+still needs the heap. Make the looping function itself the public
+entry and store its result in a ref (read `$ref_<name>_<N>` later).
+`ST:S8` uses the safe shape; the hazard itself is *unpinned* (the
+simulator does not run `schedule`d work).
+
+20.3. **tick_split.** A file whose estimated command count exceeds
+`MCAML_TICK_BUDGET` (default 50000) is cut into
+`<file>__cont<N>` continuations chained with `schedule … 1t`; arm files
+are never cut. `U:test_tick_split/"arm file never split"`,
+`"parent counts arm bodies"`, `U:test_srcloc/"tick_split ignores comments"`.
+Like §20.2, code after a split point runs on a later tick. *End-to-end
+behaviour unpinned.*
+
+20.4. **maxCommandChainLength.** Vanilla aborts a chain after a fixed
+number of executed commands (65536 by default; failed `execute` guards
+count). The packager raises the limit to 10,000,000. `sim/sim.py`
+emulates the limit: `CL`.
+
+## 21. Unpinned rules
+
+Rules above that no test pins (candidates for future tests):
+
+- Function signatures naming later-declared types (§1.3).
+- Unterminated comments; integer literal range (§2.2, §2.3, D1).
+- Precedence levels beyond `+`/`*` (§3.1); `;` after `if` (§3.2);
+  `x |> f(a)` (§3.3); greedy nested `match`/lambda bodies (§3.4).
+- The `int` fallback for unknown callees (§5.6) — deliberately, it is
+  being removed.
+- Builtin arity diagnostics (§5.7).
+- Tail calls to other functions use stack depth (§6.6).
+- Out-of-range array indices (§10.5); `head`/`tail` of `[]` (§13.3).
+- Closures in ADT/record fields rejected (§12.1).
+- `/.` overflow and `/. 0.0` (§16.3).
+- Unchecked `cmd!` text touching compiler slots (§17.2).
+- Heap cell layout, frame layout, packager output (§19.2–19.6).
+- The `$ret`-across-yield hazard and tick_split end-to-end (§20.2,
+  §20.3).
+
+## 22. Discrepancies
+
+Places where code and existing documentation disagree, or where the
+behaviour looks unintended. None was changed by this document.
+
+- **D1. Integer literals are not range-checked.** `3000000000` compiles
+  to `scoreboard players set … 3000000000`, which vanilla refuses to
+  parse, so the whole function fails to load. Float literals are
+  checked (§16.2).
+- **D2. Float matrix literals are rejected** ("Array elements must all
+  be int or all be arrays of int…") although `mat[float, M, N]` is a
+  type and README's type table says nested literals promote to `mat`.
+  Only int rows promote (`typing_infer.ml`, `Array` arm).
+- **D3. README feature list** says first-class functions are
+  "uncurried, no partial application"; explicit partial application
+  exists (§14.4) and the same README documents it further down.
+- **D4. README** describes `list` as "cons list of ints"; lists are
+  polymorphic (`float list`, `t list`), bare `list` = `int list` (§4.4).
+- **D5. README regions** omit the public-entry-only rule, the 4-level
+  limit and the int-list-only copy-out (§15.2).
+- **D6. Stale comments.** `codegen_helpers.ml` (FDiv) says sim.py's
+  `/= 0` "returns 0 silently" — since 9d951e8 it leaves the target
+  unchanged, like vanilla. `knormal.ml` says `to_int` "truncates" — it
+  floors (§16.5).
+- **D7. Stale counts.** README says `verify_canary.py` runs "five"
+  suites and the script's docstring says ten; it runs twelve.
+  `sim_check_suite.py`'s docstring says 64 checks; it asserts 66.
+- **D8. Duplicate top-level `fun` names compile silently**; the later
+  definition's file wins (`fun f() = 1` then `fun f() = 2`: `f()` is 2).
+- **D9. User functions named like runtime helpers** (`cons_head`,
+  `obj_tag`, `apply`, `__globals_init`, `<f>_call1`, …) silently share a
+  file with the helper (known, noted in `CLAUDE.md` under `layout.ml`);
+  only `init` (always) and `rt` (nested layout) are reserved.
+- **D10. `$ret` after a `unit` function.** `CLAUDE.md` says every
+  function writes `$ret` on exit; a `unit` function whose result comes
+  from `cmd!` (`fun u(): unit = cmd! "say x"`) leaves `$ret` untouched,
+  while one ending in `()` writes 0.
+- **D11. Static out-of-range indices** (`let a = [| 1; 2 |] in a[5]`)
+  compile without complaint; `sim/sim.py` then crashes with
+  `IndexError` instead of modelling vanilla's failed `data get`.
+- **D12. Misleading diagnostic for an aliased `darr`.**
+  `let n = a in array_get(n, 1)` (with `a` from `array_make`) is
+  rejected with "closure application through 'array_get': knormal
+  cannot prove this local holds a closure…".

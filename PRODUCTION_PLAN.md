@@ -153,7 +153,7 @@ this file tracks the larger program of work.
   RCON (shares 5b's plumbing).
 - **6f. Formatter.** Lexer must preserve comments first; then an AST
   pretty-printer (strip_locs-aware).
-- **6g. Language spec.** One document consolidating semantics now spread
+- **6g. Language spec.** DONE (`docs/SPEC.md`; new pins in `scripts/tests/spec_pins.mcaml` + `tools/sim_check_spec.py`). One document consolidating semantics now spread
   over CLAUDE.md caveats and code comments; each rule cites the test
   that pins it.
 
