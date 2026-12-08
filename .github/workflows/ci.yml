@@ -1,0 +1,85 @@
+name: CI
+
+# Every push (any branch) and every pull request into main runs the full
+# correctness gate. To make this a merge blocker, mark the "gate" job as a
+# required status check in the main branch's protection rule.
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned to the versions the checked-in lexer.ml / parser.ml(i) were
+      # generated with: the "generated sources" step below regenerates them
+      # and requires byte-identical output.
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.4.1"
+          dune-cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install OCaml dependencies
+        run: |
+          opam install . --deps-only --with-test --yes
+          opam install menhir.20260209 --yes
+
+      - name: Build
+        run: opam exec -- dune build
+
+      - name: mcaml.opam is up to date with dune-project
+        run: git diff --exit-code -- mcaml.opam
+
+      - name: Generated lexer/parser match their sources
+        run: |
+          tmp=$(mktemp -d)
+          cp src/lexer.mll src/parser.mly "$tmp"/
+          (cd "$tmp" && opam exec -- ocamllex -q lexer.mll && opam exec -- menhir parser.mly)
+          for f in lexer.ml parser.ml parser.mli; do
+            cmp "$tmp/$f" "src/$f" || {
+              echo "::error file=src/$f::src/$f is stale: regenerate it from lexer.mll/parser.mly (see CLAUDE.md)"
+              exit 1
+            }
+          done
+
+      - name: Unit tests (alcotest)
+        run: opam exec -- dune test
+
+      - name: Link ./mcaml
+        run: ln -sf _build/default/src/main.exe mcaml
+
+      # verify_canary.py compiles every test suite, runs the sim checkers,
+      # the debugger sessions and the chain-limit tests, and checks that
+      # debug and no-locs builds match default builds. It exits non-zero
+      # on any failure. Run once per opt-in codegen layout.
+      - name: Canary (default)
+        run: python3 tools/verify_canary.py
+
+      - name: Canary (MCAML_OUTLINE_ARMS=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_OUTLINE_ARMS: "1"
+
+      - name: Canary (MCAML_NESTED_FILES=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_NESTED_FILES: "1"
+
+      - name: Canary (MCAML_OUTLINE_ARMS=1 MCAML_NESTED_FILES=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_OUTLINE_ARMS: "1"
+          MCAML_NESTED_FILES: "1"

@@ -130,6 +130,17 @@ mismatch). `verify_canary.py` finds files recursively, so
 and debugger session against the nested layout; checkers that list files
 use `sim/layout.py`'s `files()` so they see flat names in either layout.
 
+CI: `.github/workflows/ci.yml` (GitHub Actions, job `gate`) runs on every
+push and on pull requests into `main`: build, `mcaml.opam` in sync with
+`dune-project`, checked-in `lexer.ml`/`parser.ml(i)` byte-identical to a
+fresh ocamllex/menhir run (CI pins OCaml 5.4.1 and menhir 20260209 for
+this — bump both there when regenerating with newer tools), `dune test`,
+then `verify_canary.py` four times: default, `MCAML_OUTLINE_ARMS=1`,
+`MCAML_NESTED_FILES=1`, and both. Output-preserving gates that need a
+base revision (`verify_identical.py`, `verify_sim.py`) are not in CI,
+because a deliberate output or sim change legitimately fails them; run
+them locally as before.
+
 Unit tests: alcotest suites in `test/` (the repo's only external dep,
 test-only — `opam install alcotest`), run with `dune test`. Tranche 1
 covers `const_fold` floor-division parity, `codegen_helpers` golden
