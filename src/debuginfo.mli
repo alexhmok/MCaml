@@ -9,3 +9,7 @@ val record :
   reachable:(int -> bool) -> (string -> string option) -> unit
 
 val write : string -> unit
+
+(* Debug builds: drop markers that mark no command (superseded, trailing,
+   or restating the line already in force). Commands are untouched. *)
+val tidy_markers : string list -> string list

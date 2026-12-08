@@ -65,6 +65,23 @@ def main() -> int:
             print(f"FAIL debuginfo.json: driver names {sorted(names)}")
             ok = False
 
+        # Marker tidying: every `#` marker is followed by a command it
+        # covers (no marker-marker pairs, no trailing marker) and never
+        # restates the line already in force in its file.
+        for n in sorted(os.listdir(ta)):
+            if not n.endswith(".mcfunction"):
+                continue
+            lines = open(os.path.join(ta, n)).read().splitlines()
+            in_force = None
+            for i, l in enumerate(lines):
+                if not l.startswith("# "):
+                    continue
+                nxt = lines[i + 1] if i + 1 < len(lines) else None
+                if nxt is None or nxt.startswith("#") or l == in_force:
+                    print(f"FAIL marker tidy: {n}:{i + 1} {l!r}")
+                    ok = False
+                in_force = l
+
         # Breakpoint, locals, step into a call, backtrace, finish, next.
         out = drive(ta, ["driver", "5"], [
             "break test_all.mcaml:47", "run", "info locals", "print s",

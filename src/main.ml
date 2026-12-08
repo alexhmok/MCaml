@@ -831,6 +831,11 @@ let () =
 
     let final_files = split_and_guard all_files guarded_funs in
     let final_files = dedupe_files final_files in
+    let final_files =
+      if Srcloc.debug_info then
+        List.map (fun (f, cmds) -> (f, Debuginfo.tidy_markers cmds)) final_files
+      else final_files
+    in
     write_files out_dir final_files;
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)

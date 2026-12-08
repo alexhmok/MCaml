@@ -152,3 +152,32 @@ let write (out_dir : string) : unit =
   let oc = open_out (Filename.concat out_dir "debuginfo.json") in
   Buffer.output_buffer oc b;
   close_out oc
+
+(* ---- marker tidying ---- *)
+
+(* Drop source markers that mark nothing, per output file:
+     - a marker followed by another marker before any command
+       (e.g. the branch-head restatement cfg_build adds, superseded by
+       the arm's own first line);
+     - a marker with no command after it (an empty join block, the end
+       of a tick_split chunk);
+     - a marker for the location already in force in this file (only
+       commands since the last kept marker, which named the same line).
+   Commands are untouched, so the debug-minus-comments == default
+   invariant is unaffected. Only `# ` lines are markers (codegen_cfg's
+   IMark emission is the only source of them). *)
+let tidy_markers (cmds : string list) : string list =
+  let is_marker c = String.length c >= 2 && c.[0] = '#' && c.[1] = ' ' in
+  let pending = ref None and in_force = ref None in
+  List.fold_left (fun acc c ->
+    if is_marker c then (pending := Some c; acc)
+    else begin
+      let acc =
+        match !pending with
+        | Some m when Some m <> !in_force -> in_force := Some m; m :: acc
+        | _ -> acc
+      in
+      pending := None;
+      c :: acc
+    end) [] cmds
+  |> List.rev
