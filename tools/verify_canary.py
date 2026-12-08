@@ -216,6 +216,11 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else "FAIL fuzz regress:\n" + d.stdout.decode()[-3000:] + d.stderr.decode()[-2000:])
     ok = ok and d.returncode == 0
+    # 4a: entry points + dead-function elimination over every suite.
+    d = subprocess.run(["python3", "tools/test_dfe.py"], capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
                        capture_output=True)

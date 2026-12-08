@@ -10,6 +10,12 @@ val set_user_functions : string list -> unit
 (* The files one function's codegen produced (pre-tick_split). *)
 val register_function_files : string -> (string * string list) list -> unit
 
+(* The function whose codegen produced flat file [n] as its main file or
+   a private helper (a continuation inherits its parent's owner); None
+   for shared helpers and synthesized files. Recorded with or without
+   the flag. *)
+val owner : string -> string option
+
 (* Driver-synthesized runtime files: [rt/<name>] / root respectively. *)
 val register_shared : (string * string list) list -> unit
 val register_root : (string * string list) list -> unit

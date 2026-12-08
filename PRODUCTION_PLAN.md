@@ -96,7 +96,7 @@ this file tracks the larger program of work.
 
 ## 4. Scale and modularity
 
-- **4a. Entry points + dead-function elimination.** Add an explicit entry
+- **4a. Entry points + dead-function elimination.** DONE (`src/dfe.ml`; `-e f`, `MCAML_ENTRIES=f,g`, `pub fun`). Add an explicit entry
   set (`pub fun` marker or `MCAML_ENTRIES=f,g`); remove unreachable
   functions; then dead-val elimination runs on the survivors. Closes the
   MineTorch LUT bloat (`lib/math.mcaml` ~1024 LUT entries in

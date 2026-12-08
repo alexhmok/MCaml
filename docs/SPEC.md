@@ -33,6 +33,7 @@ If you change a rule, change its test in the same commit.
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
 | `U:file/"case"` | alcotest case `"case"` in `test/file.ml` | `dune test` |
 | `CL` | `tools/test_sim_chain_limit.py` | run by `verify_canary.py` |
+| `DFE` | `tools/test_dfe.py` | run by `verify_canary.py` |
 
 All checkers above run under `python3 tools/verify_canary.py` (and CI,
 in five layouts); the alcotest suites run under `dune test`. Test
@@ -79,6 +80,20 @@ Diagnostics inside included text name the included file and line:
 `U:test_srcloc/"binop at operator"`, `"innermost location wins"`,
 `"recovered error does not leak"`.
 
+1.5. **Entry points and dead-function elimination.** With no entry
+set every function is emitted. An entry set — `pub fun` in the
+top-level text (a `pub` inside an `include`d file is ignored, with a
+note), `-e f,g` / `--entry f`, or `MCAML_ENTRIES=f,g`, all unioned —
+keeps only the entries, what they reach (calls, tail calls, closures
+they build, `function mcaml:` names in `cmd!`) and the globals those
+functions use; every kept file is identical to the unpruned build's.
+Naming an unknown function, or one that only exists as call-site
+specializations (array/function parameters), is a compile error, as is
+an entry option naming no function. A declared entry that only a
+pruned function called is not a public entry (§19.5), so it gets no
+heap reset. `DFE`, `U:test_cli/"malformed options fail"`,
+`U:test_fmt/"pub fun kept"`.
+
 ## 2. Lexical structure
 
 Source: `src/lexer.mll`.
@@ -104,7 +119,7 @@ not). There is no float unary minus on non-literals except `~-. e`
 2.5. **Identifiers** are `[A-Za-z_][A-Za-z0-9_]*`. A Capitalized
 identifier is a constructor; anything else is a variable or function
 name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
-type names are keywords: `let in if then else fun val cmd! ref for to
+type names are keywords: `let in if then else fun pub val cmd! ref for to
 do done int float bool unit sel pos arr mat list darr region type match
 with of true false`. `P-rej:keyword_not_identifier`
 (`let pos = 1` is a parse error).
@@ -135,7 +150,7 @@ Derived from `src/parser.mly` (menhir, zero conflicts). Notation:
 ```
 program    ::= decl* EOF
 decl       ::= "val" ID "=" seq_expr
-             | "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
+             | "pub"? "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
              | "type" tparams? ID "=" "|"? ctor ("|" ctor)*
              | "type" ID "=" "{" field_decl (";" field_decl)* "}"
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"

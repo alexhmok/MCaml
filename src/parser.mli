@@ -31,6 +31,7 @@ type token =
   | RBRACK
   | RBRACE
   | RBAR
+  | PUB
   | PLUSDOT
   | PLUS
   | PIPE

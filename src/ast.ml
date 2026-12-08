@@ -115,6 +115,11 @@ type def =
 
 type program = def list
 
+(* 4a: names of `pub fun` definitions, in reverse parse order. Filled
+   by the parser's actions, with the `pub` token's location; main.ml
+   keeps those from the top-level file to form the entry set. *)
+let pub_funs : (string * Srcloc.t) list ref = ref []
+
 (* Peel location wrappers off an expression (shallow: only the head). *)
 let rec strip_loc (e : expr) : expr =
   match e with Loc (_, e) -> strip_loc e | e -> e

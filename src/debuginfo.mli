@@ -8,7 +8,8 @@ val record :
   Cfg.cfg_func -> Liveness.instr_liveness ->
   reachable:(int -> bool) -> (string -> string option) -> unit
 
-val write : string -> unit
+(* [keep]: only these functions (dead-function elimination). *)
+val write : ?keep:(string -> bool) -> string -> unit
 
 (* Debug builds: drop markers that mark no command (superseded, trailing,
    or restating the line already in force). Commands are untouched. *)

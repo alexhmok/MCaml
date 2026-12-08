@@ -899,7 +899,7 @@ and pp_if cx c a ie =
 (* ------------------------------------------------------------------ *)
 (* Definitions.                                                        *)
 
-let def_doc cx (d : def) (k : int option) : doc =
+let def_doc ?(pub = false) cx (d : def) (k : int option) : doc =
   match d with
   | Val (x, e) ->
       let st = match k with Some k -> tok_start cx (k + 3) | None -> None in
@@ -924,7 +924,7 @@ let def_doc cx (d : def) (k : int option) : doc =
       in
       let params = List.map (fun p -> text (param_s p)) ps in
       let header =
-        group (text ("fun " ^ f ^ "(") ^^ nest 4 (soft ^^ join (text "," ^^ line) params)
+        group (text ((if pub then "pub fun " else "fun ") ^ f ^ "(") ^^ nest 4 (soft ^^ join (text "," ^^ line) params)
                ^^ soft ^^ text (")" ^ ret_s ^ " ="))
       in
       let sep = brk cx line st in
@@ -988,6 +988,7 @@ type parsed = {
   program : program;
   cx : cx;
   def_starts : int list;   (* token index of each definition's keyword *)
+  pubs : string list;      (* `pub fun` names (4a), source order *)
 }
 
 let parse_source (text : string) : parsed =
@@ -1022,6 +1023,7 @@ let parse_source (text : string) : parsed =
   in
   Lexer.comments := [];
   Lexer.record_comments := true;
+  Ast.pub_funs := [];
   let program =
     Fun.protect
       ~finally:(fun () -> Lexer.record_comments := false)
@@ -1067,12 +1069,15 @@ let parse_source (text : string) : parsed =
   Array.iteri
     (fun i (t, _) ->
       match t with
-      | VAL | TYPE -> def_starts := i :: !def_starts
-      | FUN when (match tok cx (i + 1) with Some (ID _) -> true | _ -> false) ->
+      | VAL | TYPE | PUB -> def_starts := i :: !def_starts
+      | FUN when (match tok cx (i + 1) with Some (ID _) -> true | _ -> false)
+                 && (i = 0 || tok cx (i - 1) <> Some PUB) ->
           def_starts := i :: !def_starts
       | _ -> ())
     toks;
-  { program; cx; def_starts = List.rev !def_starts }
+  let pubs = List.rev_map fst !Ast.pub_funs in
+  Ast.pub_funs := [];
+  { program; cx; def_starts = List.rev !def_starts; pubs }
 
 let format_parsed ?(width = 80) (p : parsed) : string =
   let cx = p.cx in
@@ -1111,7 +1116,16 @@ let format_parsed ?(width = 80) (p : parsed) : string =
         in
         let g = gap (not !emitted) s in
         emitted := true;
-        let dd = def_doc cx d k in
+        (* `pub fun` (4a): the AST has no marker; the definition starts
+           at the PUB token when positions are known, else go by name. *)
+        let pub =
+          match d, k with
+          | Fun _, Some k -> tok cx k = Some PUB
+          | Fun (f, _, _, _), None -> List.mem f p.pubs
+          | _ -> false
+        in
+        let k = if pub then Option.map (fun k -> k + 1) k else k in
+        let dd = def_doc ~pub cx d k in
         trail ^^ concat own ^^ g ^^ dd)
       (List.combine p.program starts)
   in
@@ -1160,6 +1174,7 @@ let verify ?width (text : string) : string list =
      let strip p = List.map strip_locs_def p in
      if strip orig.program <> strip again.program then
        err "formatted program parses to a different AST";
+     if orig.pubs <> again.pubs then err "`pub` markers changed";
      let sort = List.sort compare in
      if sort (comments_of text) <> sort (comments_of out) then
        err "comment multiset changed";
