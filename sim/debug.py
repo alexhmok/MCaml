@@ -2,6 +2,7 @@
 """Source-level step debugger for MCaml output, running on sim.py.
 
     python3 sim/debug.py <outdir> <fn> [ARG ...] [--no-debuginfo]
+                         [--chain-limit N]
 
 Runs `mcaml:<fn>` in the simulator with param_0.. = ARGs (after
 `__globals_init`, untraced, if present). Commands are read from stdin, so
@@ -25,6 +26,11 @@ call and prints as <not preserved across call>.
 
 `schedule function mcaml:g 1t` is emulated: after the entry function
 returns, scheduled functions run as later ticks (tick_guard yields).
+
+maxCommandChainLength is emulated per top-level run (the entry, and each
+scheduled tick): --chain-limit N sets it (default: sim's, i.e. the
+10,000,000 the packer sets; 65536 = vanilla; 0 = unlimited). A run cut
+off by the limit is reported and the rest of its chain is dropped.
 
 Commands:
   break FILE:LINE | LINE | FN  (b)   set a breakpoint (FILE: path suffix)
@@ -113,7 +119,8 @@ class Frame:
 
 class Debugger:
     def __init__(self, outdir: str, entry: str, args: list[int],
-                 use_debuginfo: bool = True):
+                 use_debuginfo: bool = True, chain_limit="default"):
+        self.chain_limit = chain_limit
         self.outdir = os.path.abspath(outdir)
         sim.DIR = self.outdir
         self.entry = entry
@@ -378,6 +385,9 @@ class Debugger:
         if self.quitting:
             return
         self.phys.pop()
+        if world.chain_limit is not None \
+                and world.chain_count > world.chain_limit:
+            return      # unwinding a chain cut off by the limit
         self.flush_say()
         if self.mode == 'finish' and len(self.frames()) < self.mode_depth:
             self.out(f'Run till exit from {self.finish_from}')
@@ -528,7 +538,7 @@ class Debugger:
     # ---- running ----
 
     def launch(self, stop_first: bool) -> None:
-        self.world = w = sim.World()
+        self.world = w = sim.World(chain_limit=self.chain_limit)
         self.phys: list[Phys] = []
         self.mode = 'step' if stop_first else 'continue'
         self.mode_depth = 0
@@ -548,14 +558,14 @@ class Debugger:
             w.scores[f'param_{i}'] = a
         sim.TRACE = self
         try:
-            sim.run_function(w, self.entry)
+            self.run_chain(self.entry)
             ticks = 0
             while w.scheduled and ticks < MAX_TICKS:
                 ticks += 1
                 todo, w.scheduled = w.scheduled, []
                 for name in todo:
                     self.out(f'[tick {ticks}] scheduled mcaml:{name}')
-                    sim.run_function(w, name)
+                    self.run_chain(name)
             self.flush_say()
             self.out(f'[program exited] {self.entry} returned '
                      f'$ret = {w.scores.get("$ret", 0)}')
@@ -564,6 +574,19 @@ class Debugger:
         finally:
             sim.TRACE = None
             self.phys = []
+
+    def run_chain(self, name: str) -> None:
+        """One top-level run (a fresh command chain)."""
+        w = self.world
+        n = len(w.chain_aborts)
+        sim.run_function(w, name)
+        if len(w.chain_aborts) > n:
+            a = w.chain_aborts[-1]
+            self.phys = []
+            self.flush_say()
+            self.out(f'[chain limit] maxCommandChainLength {a["limit"]} '
+                     f'exceeded in mcaml:{a["at"]} (run of mcaml:{name}); '
+                     'rest of the chain dropped')
 
     def main(self) -> None:
         if self.info is None:
@@ -578,6 +601,12 @@ class Debugger:
 def main(argv: list[str]) -> int:
     use_info = '--no-debuginfo' not in argv
     argv = [a for a in argv if a != '--no-debuginfo']
+    chain_limit = "default"
+    if '--chain-limit' in argv:
+        i = argv.index('--chain-limit')
+        n = int(argv[i + 1])
+        chain_limit = n if n > 0 else None
+        del argv[i:i + 2]
     if len(argv) < 2:
         print(__doc__)
         return 2
@@ -585,7 +614,8 @@ def main(argv: list[str]) -> int:
     if not os.path.exists(os.path.join(outdir, f'{entry}.mcfunction')):
         print(f'no {entry}.mcfunction in {outdir}')
         return 2
-    Debugger(outdir, entry, [int(a) for a in argv[2:]], use_info).main()
+    Debugger(outdir, entry, [int(a) for a in argv[2:]], use_info,
+             chain_limit).main()
     return 0
 
 

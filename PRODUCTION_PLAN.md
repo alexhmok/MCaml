@@ -66,7 +66,7 @@ this file tracks the larger program of work.
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
   loop" through the CFG.
-- **2c. In-game confirmations pending:** int32 wrap of `+= -= *=` and
+- **2c. In-game confirmations pending:** sim chain-length model calibration (`tools/MANUAL_TEST.md` step 8: sim's per-line count vs vanilla; graph-viz bfs_step discrepancy); int32 wrap of `+= -= *=` and
   `MIN_INT / -1` (TODO.md); `#` comment lines cost nothing against
   `maxCommandChainLength` (assumed for `MCAML_DEBUG_INFO`). Add both to
   `tools/MANUAL_TEST.md` and run once.

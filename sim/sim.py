@@ -29,13 +29,46 @@ class _ReturnFromFunction(Exception):
         self.value = value
 
 
+class _ChainLimit(Exception):
+    """maxCommandChainLength exceeded: vanilla discards the rest of the
+    chain (server log: "Command execution stopped due to limit")."""
+
+
+# maxCommandChainLength emulation. Vanilla counts EVERY command executed
+# in one top-level function run (a /function from chat or a datapack
+# tick/load tag, or one `schedule`d function firing) against the game
+# rule, including `execute if/unless` lines whose conditions fail and
+# each `function` line itself; past the limit the remainder of the chain
+# is silently dropped. The default is what tools/pack_datapack.py's
+# init.mcfunction sets at load (10,000,000); vanilla's own default is
+# 65536. MCAML_SIM_CHAIN_LIMIT overrides it (0 = unlimited).
+CHAIN_LIMIT_PACK_DEFAULT = 10_000_000
+CHAIN_LIMIT_VANILLA = 65536
+
+
+def _default_chain_limit() -> int | None:
+    v = os.environ.get("MCAML_SIM_CHAIN_LIMIT")
+    if v is None:
+        return CHAIN_LIMIT_PACK_DEFAULT
+    n = int(v)
+    return n if n > 0 else None
+
+
 # Unmodeled world-mutating commands recorded into World.viz (see below).
 _VIZ_COMMANDS = ("setblock ", "fill ", "summon ", "kill ", "particle ",
                  "tellraw ")
 
 
 class World:
-    def __init__(self):
+    def __init__(self, chain_limit: int | None | str = "default"):
+        # Commands allowed per top-level run (None = unlimited).
+        self.chain_limit: int | None = (
+            _default_chain_limit() if chain_limit == "default" else chain_limit)
+        # Commands counted in the current/last top-level run.
+        self.chain_count: int = 0
+        # One record per top-level run cut off by the limit:
+        # {"function": entry name, "at": file the cut hit, "limit": n}.
+        self.chain_aborts: list[dict] = []
         self.scores: dict[str, int] = {"$c256": 256}
         self.storage: dict[str, dict] = {}
         self.say: list[str] = []
@@ -605,6 +638,12 @@ def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
     return out
 
 
+def _count(world: World, name: str) -> None:
+    world.chain_count += 1
+    if world.chain_limit is not None and world.chain_count > world.chain_limit:
+        raise _ChainLimit(name)
+
+
 def _run_traced(world: World, name: str, depth: int,
                 macros: dict | None) -> None:
     tr = TRACE
@@ -615,6 +654,7 @@ def _run_traced(world: World, name: str, depth: int,
             if macros and line.startswith('$'):
                 line = _apply_macros(line, macros)
             tr.line(world, name, idx, line, marker, depth)
+            _count(world, name)
             _exec_line(world, line, depth, macros)
     except _ReturnFromFunction:
         pass
@@ -624,6 +664,23 @@ def _run_traced(world: World, name: str, depth: int,
 
 def run_function(world: World, name: str, depth: int = 0,
                  macros: dict | None = None) -> None:
+    if depth == 0:
+        # A top-level run is a fresh command chain.
+        world.chain_count = 0
+        try:
+            _run_body(world, name, depth, macros)
+        except _ChainLimit as e:
+            world.chain_aborts.append(
+                {"function": name, "at": str(e), "limit": world.chain_limit})
+            print(f"sim: maxCommandChainLength {world.chain_limit} exceeded "
+                  f"running mcaml:{name} (in {e}); rest of the chain "
+                  f"dropped, as vanilla does", file=sys.stderr)
+        return
+    _run_body(world, name, depth, macros)
+
+
+def _run_body(world: World, name: str, depth: int,
+              macros: dict | None) -> None:
     if TRACE is not None:
         _run_traced(world, name, depth, macros)
         return
@@ -632,6 +689,7 @@ def run_function(world: World, name: str, depth: int = 0,
         for line in lines:
             if macros and line.startswith('$'):
                 line = _apply_macros(line, macros)
+            _count(world, name)
             _exec_line(world, line, depth, macros)
     except _ReturnFromFunction:
         return

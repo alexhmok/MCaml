@@ -153,6 +153,12 @@ def main() -> int:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # sim.py maxCommandChainLength emulation.
+    d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     return 0 if ok else 1
 
 

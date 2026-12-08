@@ -166,6 +166,36 @@ This is the gate that catches what `sim.py` cannot:
    and `MCAML_NO_INLINE=1` whenever you're verifying a change to the
    corresponding pass.
 
+8. **Calibrate the sim's chain-length model** (do once per MC version;
+   results go in sim.py's chain-limit comment). sim.py counts one
+   command per executed function line — failed `execute if/unless`
+   guards and each `function` line included — and restarts the count
+   per top-level run. Check that against vanilla with `test_all.mcaml`:
+
+   ```
+   python3 -c "import sys; sys.path.insert(0,'sim'); import sim; \
+     sim.DIR='build'; w=sim.World(chain_limit=None); \
+     w.scores['param_0']=10; sim.run_function(w,'driver'); print(w.chain_count)"
+   ```
+
+   prints the sim's count N for `driver(10)`. In-game:
+
+   ```
+   /gamerule maxCommandChainLength <N>
+   /scoreboard players set $ret vars -99
+   /scoreboard players set param_0 vars 10
+   /function mcaml:driver
+   /scoreboard players get $ret vars      (sim: 1 = completed)
+   ```
+
+   then repeat with `<N-1>` (sim: `$ret` stays -99 — the final write is
+   dropped, and the server log shows "Command execution stopped due to
+   limit"). If vanilla needs a different N, the per-line model is off
+   (e.g. `function` calls or macro lines costing extra) — note the
+   observed N. Known open discrepancy: graph-viz `bfs_step` froze
+   in-game at 65536 (2026-07-10) but the sim counts ~6k for it.
+   Restore the gamerule to 10000000 afterwards.
+
 ## Troubleshooting
 
 - **`/reload` reports a pack error.** Inspect
