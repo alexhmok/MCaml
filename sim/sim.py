@@ -93,13 +93,9 @@ class World:
 
 
 def load(name: str) -> list[str]:
-    path = os.path.join(DIR, f"{name}.mcfunction")
-    with open(path) as f:
-        lines = f.read().splitlines()
-    # `#` lines are comments (vanilla drops them at load; MCAML_DEBUG_INFO
-    # emits `# file:line` source markers).
-    return [l.strip() for l in lines
-            if l.strip() and not l.strip().startswith('#')]
+    """The commands of <DIR>/<name>.mcfunction, `#` lines (comments;
+    MCAML_DEBUG_INFO's `# file:line` markers) dropped."""
+    return [e[0] for e in _function(name, fresh_ok=False)]
 
 
 def _wrap32(n: int) -> int:
@@ -135,26 +131,40 @@ def _storage_root(world: World, sid: str) -> dict:
     return world.storage[sid]
 
 
+_PATH_RE = re.compile(r'^(.+?)\[(-?\d+)\]$')
+_PATHS: dict[str, list] = {}
+
+
+def _path_parts(path: str) -> list:
+    parts = _PATHS.get(path)
+    if parts is None:
+        parts = []
+        for part in re.split(r'\.', path):
+            m = _PATH_RE.match(part)
+            parts.append((m.group(1), int(m.group(2))) if m else (part, None))
+        _PATHS[path] = parts
+    return parts
+
+
 def _resolve_path(root: dict, path: str, create: bool = True):
-    parts = re.split(r'\.', path)
+    parts = _path_parts(path)
+    last = len(parts) - 1
     obj = root
-    for i, part in enumerate(parts):
-        m = re.match(r'^(.+?)\[(-?\d+)\]$', part)
-        if m:
-            key, idx_s = m.group(1), int(m.group(2))
-            if i < len(parts) - 1:
+    for i, (key, idx_s) in enumerate(parts):
+        if idx_s is not None:
+            if i < last:
                 lst = obj[key]
                 idx = idx_s if idx_s >= 0 else len(lst) + idx_s
                 obj = lst[idx]
             else:
                 return obj, key, idx_s
         else:
-            if i < len(parts) - 1:
-                if create and part not in obj:
-                    obj[part] = {}
-                obj = obj[part]
+            if i < last:
+                if create and key not in obj:
+                    obj[key] = {}
+                obj = obj[key]
             else:
-                return obj, part, None
+                return obj, key, None
     return root, path, None
 
 
@@ -241,186 +251,213 @@ def _check_data_exists(world: World, sid: str, path: str) -> bool:
         return False
 
 
-def _eval_score_condition(world: World, cond: str) -> bool:
-    # score X obj matches N..
-    m = re.match(r'score (\S+) (\S+) matches (-?\d+)\.\.$', cond)
-    if m:
-        return world.scores.get(m.group(1), 0) >= int(m.group(3))
+# ---------------------------------------------------------------------------
+# Execution: each command text is parsed ONCE into a closure
+#   op(world, depth, macros) -> int | None
+# (the int is the command's result, used by `execute store`). The parse
+# mirrors the original text interpreter case for case and in the same
+# order — tools/verify_sim.py checks the two are indistinguishable — but
+# runs at load time instead of on every execution. Ops are cached by
+# command text; macro lines are compiled per substituted text.
+# Ops look `run_function` up as a module global at call time (wrappers,
+# e.g. the verify_sim harness, may replace it).
+# ---------------------------------------------------------------------------
 
-    # score X obj matches ..N
-    m = re.match(r'score (\S+) (\S+) matches \.\.(-?\d+)$', cond)
-    if m:
-        return world.scores.get(m.group(1), 0) <= int(m.group(3))
-
-    # score X obj matches N
-    m = re.match(r'score (\S+) (\S+) matches (-?\d+)$', cond)
-    if m:
-        return world.scores.get(m.group(1), 0) == int(m.group(3))
-
-    # score X obj <cmp> Y obj
-    m = re.match(r'score (\S+) (\S+) ([<>=!]+) (\S+) (\S+)$', cond)
-    if m:
-        a = world.scores.get(m.group(1), 0)
-        b = world.scores.get(m.group(4), 0)
-        op = m.group(3)
-        if op == '=':
-            return a == b
-        elif op == '<':
-            return a < b
-        elif op == '>':
-            return a > b
-        elif op == '<=':
-            return a <= b
-        elif op == '>=':
-            return a >= b
-    return False
+def _op_return0(world, depth, macros):
+    raise _ReturnFromFunction(0)
 
 
-def _exec_plain(world: World, cmd: str, depth: int, macros: dict | None = None) -> int | None:
-    # return 0
+def _noop(world, depth, macros):
+    return None
+
+
+_RE_SCHED = re.compile(r'schedule function mcaml:(\S+)')
+_RE_SET = re.compile(r'scoreboard players set (\S+) (\S+) (-?\d+)$')
+_RE_GET = re.compile(r'scoreboard players get (\S+) (\S+)$')
+_RE_ADD = re.compile(r'scoreboard players add (\S+) (\S+) (-?\d+)$')
+_RE_REMOVE = re.compile(r'scoreboard players remove (\S+) (\S+) (-?\d+)$')
+_RE_OPER = re.compile(
+    r'scoreboard players operation (\S+) (\S+) ([+\-*/%<>=]+) (\S+) (\S+)$')
+_RE_FUNC_WITH = re.compile(r'function mcaml:(\S+) with storage (\S+) (\S+)$')
+_RE_FUNC = re.compile(r'function mcaml:(\S+)$')
+_RE_DSET = re.compile(r'data modify storage (\S+) (.+?) set value (.+)$')
+_RE_DAPPEND = re.compile(r'data modify storage (\S+) (.+?) append value (.+)$')
+_RE_DREMOVE = re.compile(r'data remove storage (\S+) (.+)$')
+_RE_DGET = re.compile(r'data get storage (\S+) (.+?) (-?\d+)$')
+
+
+def _nbt_factory(text: str):
+    """Fresh value per execution for mutable NBT (lists/compounds are
+    mutated in place later, e.g. `append`); constants are shared."""
+    v = _parse_nbt_value(text)
+    if isinstance(v, (list, dict)):
+        return lambda: _parse_nbt_value(text)
+    return lambda: v
+
+
+def _compile_plain(cmd: str):
     if cmd == 'return 0':
-        raise _ReturnFromFunction(0)
+        return _op_return0
 
     # return run <command> — execute the command, then return from the
     # current function (MC 1.20.5+). MCaml emits this for every TTail
     # dispatch so the caller frame cannot fall through into the guarded
     # lines that follow the tail call in the file.
     if cmd.startswith('return run '):
-        _exec_line(world, cmd[len('return run '):], depth, macros)
-        raise _ReturnFromFunction(0)
+        inner = _compile_line(cmd[len('return run '):])
 
-    # say
+        def op(world, depth, macros):
+            inner(world, depth, macros)
+            raise _ReturnFromFunction(0)
+        return op
+
     if cmd.startswith('say '):
-        world.say.append(cmd[4:])
-        return None
+        text = cmd[4:]
+
+        def op(world, depth, macros):
+            world.say.append(text)
+        return op
 
     # schedule — no-op in sim (recorded for tick-emulating drivers)
     if cmd.startswith('schedule '):
-        m = re.match(r'schedule function mcaml:(\S+)', cmd)
-        if m:
-            world.scheduled.append(m.group(1))
-        return None
+        m = _RE_SCHED.match(cmd)
+        if not m:
+            return _noop
+        target = m.group(1)
 
-    # scoreboard players set X obj N
-    m = re.match(r'scoreboard players set (\S+) (\S+) (-?\d+)$', cmd)
+        def op(world, depth, macros):
+            world.scheduled.append(target)
+        return op
+
+    m = _RE_SET.match(cmd)
     if m:
         name, val = m.group(1), int(m.group(3))
-        world.scores[name] = val
-        return val
 
-    # scoreboard players get X obj
-    m = re.match(r'scoreboard players get (\S+) (\S+)$', cmd)
-    if m:
-        return world.scores.get(m.group(1), 0)
+        def op(world, depth, macros):
+            world.scores[name] = val
+            return val
+        return op
 
-    # scoreboard players add X obj N
-    m = re.match(r'scoreboard players add (\S+) (\S+) (-?\d+)$', cmd)
+    m = _RE_GET.match(cmd)
     if m:
-        name, val = m.group(1), int(m.group(3))
-        cur = world.scores.get(name, 0)
-        result = _wrap32(cur + val)
-        world.scores[name] = result
-        return result
+        name = m.group(1)
 
-    # scoreboard players remove X obj N
-    m = re.match(r'scoreboard players remove (\S+) (\S+) (-?\d+)$', cmd)
-    if m:
-        name, val = m.group(1), int(m.group(3))
-        cur = world.scores.get(name, 0)
-        result = _wrap32(cur - val)
-        world.scores[name] = result
-        return result
+        def op(world, depth, macros):
+            return world.scores.get(name, 0)
+        return op
 
-    # scoreboard players operation X obj <op> Y obj
-    m = re.match(r'scoreboard players operation (\S+) (\S+) ([+\-*/%<>=]+) (\S+) (\S+)$', cmd)
+    m = _RE_ADD.match(cmd) or _RE_REMOVE.match(cmd)
     if m:
-        d_name, op, s_name = m.group(1), m.group(3), m.group(4)
-        d_val = world.scores.get(d_name, 0)
-        s_val = world.scores.get(s_name, 0)
-        if op == '=':
-            result = s_val
-        elif op == '+=':
-            result = _wrap32(d_val + s_val)
-        elif op == '-=':
-            result = _wrap32(d_val - s_val)
-        elif op == '*=':
-            result = _wrap32(d_val * s_val)
-        elif op == '/=':
-            # floorDiv's single overflow case (MIN_INT / -1) wraps too.
-            result = _wrap32(_floor_div(d_val, s_val))
-        elif op == '%=':
-            result = _floor_mod(d_val, s_val)
-        elif op == '<':
-            result = min(d_val, s_val)
-        elif op == '>':
-            result = max(d_val, s_val)
+        name = m.group(1)
+        val = int(m.group(3)) if m.re is _RE_ADD else -int(m.group(3))
+
+        def op(world, depth, macros):
+            sc = world.scores
+            r = _wrap32(sc.get(name, 0) + val)
+            sc[name] = r
+            return r
+        return op
+
+    m = _RE_OPER.match(cmd)
+    if m:
+        d, o, src = m.group(1), m.group(3), m.group(4)
+        if o == '=':
+            def op(world, depth, macros):
+                sc = world.scores
+                r = sc.get(src, 0)
+                sc[d] = r
+                return r
         else:
-            result = d_val
-        world.scores[d_name] = result
-        return result
+            f = {
+                '+=': lambda a, b: _wrap32(a + b),
+                '-=': lambda a, b: _wrap32(a - b),
+                '*=': lambda a, b: _wrap32(a * b),
+                # floorDiv's single overflow case (MIN_INT / -1) wraps too.
+                '/=': lambda a, b: _wrap32(_floor_div(a, b)),
+                '%=': _floor_mod,
+                '<': min,
+                '>': max,
+            }.get(o, lambda a, b: a)
 
-    # function mcaml:<name> with storage <sid> <path>
-    m = re.match(r'function mcaml:(\S+) with storage (\S+) (\S+)$', cmd)
+            def op(world, depth, macros):
+                sc = world.scores
+                r = f(sc.get(d, 0), sc.get(src, 0))
+                sc[d] = r
+                return r
+        return op
+
+    m = _RE_FUNC_WITH.match(cmd)
     if m:
         fname, sid, path = m.group(1), m.group(2), m.group(3)
-        macro_data = storage_get(world, sid, path)
-        if not isinstance(macro_data, dict):
-            macro_data = {}
-        run_function(world, fname, depth + 1, macros=macro_data)
-        return None
 
-    # function mcaml:<name>
-    m = re.match(r'function mcaml:(\S+)$', cmd)
+        def op(world, depth, macros):
+            macro_data = storage_get(world, sid, path)
+            if not isinstance(macro_data, dict):
+                macro_data = {}
+            run_function(world, fname, depth + 1, macros=macro_data)
+        return op
+
+    m = _RE_FUNC.match(cmd)
     if m:
-        run_function(world, m.group(1), depth + 1)
-        return None
+        fname = m.group(1)
 
-    # data modify storage <sid> <path> set value <nbt>
-    m = re.match(r'data modify storage (\S+) (.+?) set value (.+)$', cmd)
+        def op(world, depth, macros):
+            run_function(world, fname, depth + 1)
+        return op
+
+    m = _RE_DSET.match(cmd)
     if m:
-        storage_set_value(world, m.group(1), m.group(2), _parse_nbt_value(m.group(3)))
-        return None
+        sid, path, new = m.group(1), m.group(2), _nbt_factory(m.group(3))
 
-    # data modify storage <sid> <path> append value <nbt>
-    m = re.match(r'data modify storage (\S+) (.+?) append value (.+)$', cmd)
+        def op(world, depth, macros):
+            storage_set_value(world, sid, path, new())
+        return op
+
+    m = _RE_DAPPEND.match(cmd)
     if m:
-        sid, path, nbt = m.group(1), m.group(2), m.group(3)
-        root = _storage_root(world, sid)
-        obj, key, idx = _resolve_path(root, path)
-        if key not in obj:
-            obj[key] = []
-        obj[key].append(_parse_nbt_value(nbt))
-        return None
+        sid, path, new = m.group(1), m.group(2), _nbt_factory(m.group(3))
 
-    # data remove storage <sid> <path>
-    m = re.match(r'data remove storage (\S+) (.+)$', cmd)
+        def op(world, depth, macros):
+            root = _storage_root(world, sid)
+            obj, key, idx = _resolve_path(root, path)
+            if key not in obj:
+                obj[key] = []
+            obj[key].append(new())
+        return op
+
+    m = _RE_DREMOVE.match(cmd)
     if m:
         sid, path = m.group(1), m.group(2)
-        root = _storage_root(world, sid)
-        obj, key, idx = _resolve_path(root, path)
-        if idx is not None:
-            lst = obj[key]
-            real_idx = idx if idx >= 0 else len(lst) + idx
-            lst.pop(real_idx)
-        else:
-            obj.pop(key, None)
-        return None
 
-    # data get storage <sid> <path> <scale>
-    m = re.match(r'data get storage (\S+) (.+?) (-?\d+)$', cmd)
+        def op(world, depth, macros):
+            root = _storage_root(world, sid)
+            obj, key, idx = _resolve_path(root, path)
+            if idx is not None:
+                lst = obj[key]
+                real_idx = idx if idx >= 0 else len(lst) + idx
+                lst.pop(real_idx)
+            else:
+                obj.pop(key, None)
+        return op
+
+    m = _RE_DGET.match(cmd)
     if m:
         sid, path, scale = m.group(1), m.group(2), int(m.group(3))
-        val = storage_get(world, sid, path)
-        if val is None:
-            return 0
-        return int(val) * scale
+
+        def op(world, depth, macros):
+            val = storage_get(world, sid, path)
+            if val is None:
+                return 0
+            return int(val) * scale
+        return op
 
     for _p in _VIZ_COMMANDS:
         if cmd.startswith(_p):
-            world.viz.append(cmd)
-            return None
+            def op(world, depth, macros):
+                world.viz.append(cmd)
+            return op
 
-    return None
+    return _noop
 
 
 def _apply_macros(line: str, macros: dict | None) -> str:
@@ -440,116 +477,141 @@ def _store_value(world: World, store_mode: str, store_target: tuple, val: int) -
         storage_set_scalar(world, sid, path, val * scale)
 
 
-def _exec_line(world: World, line: str, depth: int, macros: dict | None = None) -> int | None:
-    """Execute a single line (top-level entry point for each .mcfunction line)."""
-    if macros and line.startswith('$'):
-        line = _apply_macros(line, macros)
-    elif line.startswith('$'):
-        line = line[1:]
+# --- conditions ---
 
-    if line.startswith('execute '):
-        return _exec_execute(world, line[8:], depth, macros)
+_RE_C_GE = re.compile(r'score (\S+) (\S+) matches (-?\d+)\.\.$')
+_RE_C_LE = re.compile(r'score (\S+) (\S+) matches \.\.(-?\d+)$')
+_RE_C_EQ = re.compile(r'score (\S+) (\S+) matches (-?\d+)$')
+_RE_C_CMP = re.compile(r'score (\S+) (\S+) ([<>=!]+) (\S+) (\S+)$')
+_RE_C_DATA = re.compile(r'data storage (\S+) (.+)$')
+_CMP = {'=': lambda a, b: a == b, '<': lambda a, b: a < b,
+        '>': lambda a, b: a > b, '<=': lambda a, b: a <= b,
+        '>=': lambda a, b: a >= b}
+_CONDS: dict = {}
+# pred -> (score name, N) for `score X o matches N` predicates.
+_MATCHES_EQ: dict = {}
+
+
+def _never(world):
+    return False
+
+
+def _compile_cond(cond: str):
+    """cond_str -> pred(world) -> bool."""
+    c = _CONDS.get(cond)
+    if c is not None:
+        return c
+    c = _never
+    if cond.startswith('score '):
+        m = _RE_C_GE.match(cond)
+        if m:
+            name, n = m.group(1), int(m.group(3))
+            c = lambda world: world.scores.get(name, 0) >= n
+        elif _RE_C_LE.match(cond):
+            m = _RE_C_LE.match(cond)
+            name, n = m.group(1), int(m.group(3))
+            c = lambda world: world.scores.get(name, 0) <= n
+        elif _RE_C_EQ.match(cond):
+            m = _RE_C_EQ.match(cond)
+            name, n = m.group(1), int(m.group(3))
+            c = lambda world: world.scores.get(name, 0) == n
+            _MATCHES_EQ[c] = (name, n)
+        elif _RE_C_CMP.match(cond):
+            m = _RE_C_CMP.match(cond)
+            f = _CMP.get(m.group(3))
+            if f is not None:
+                a, b = m.group(1), m.group(4)
+
+                def c(world):
+                    sc = world.scores
+                    return f(sc.get(a, 0), sc.get(b, 0))
     else:
-        return _exec_plain(world, line, depth, macros)
+        m = _RE_C_DATA.match(cond)
+        if m:
+            sid, path = m.group(1), m.group(2)
+            c = lambda world: _check_data_exists(world, sid, path)
+    _CONDS[cond] = c
+    return c
 
 
-def _exec_execute(world: World, rest: str, depth: int, macros: dict | None = None) -> int | None:
-    """Parse and run an execute chain. `rest` is everything after 'execute '."""
+def _eval_score_condition(world: World, cond: str) -> bool:
+    return _compile_cond(cond)(world)
 
+
+def _eval_condition(world: World, cond_str: str) -> bool:
+    return _compile_cond(cond_str)(world)
+
+
+# --- execute chains ---
+
+_RE_X_STORE_RS = re.compile(r'store result score (\S+) (\S+) (.+)$')
+_RE_X_STORE_SS = re.compile(r'store success score (\S+) (\S+) (.+)$')
+_RE_X_STORE_RST = re.compile(r'store result storage (\S+) (.+?) int (-?\d+) (.+)$')
+_RE_X_IF_M = re.compile(r'if (score \S+ \S+ matches \S+) (.+)$')
+_RE_X_UNLESS_M = re.compile(r'unless (score \S+ \S+ matches \S+) (.+)$')
+_RE_X_IF_CMP = re.compile(r'if (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
+_RE_X_UNLESS_CMP = re.compile(r'unless (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
+_RE_X_IF_DATA = re.compile(r'if (data storage \S+ \S+)( .+)?$')
+_RE_X_UNLESS_DATA = re.compile(r'unless (data storage \S+ \S+)( .+)?$')
+
+
+def _compile_execute(rest: str):
+    """Op for an execute chain; `rest` is everything after 'execute '."""
     store_mode = None
     store_target = None
 
-    # store result score <name> <obj>
-    m = re.match(r'store result score (\S+) (\S+) (.+)$', rest)
+    m = _RE_X_STORE_RS.match(rest)
     if m:
         store_mode = 'result'
         store_target = ('score', m.group(1))
         rest = m.group(3)
 
     if store_mode is None:
-        m = re.match(r'store success score (\S+) (\S+) (.+)$', rest)
+        m = _RE_X_STORE_SS.match(rest)
         if m:
             store_mode = 'success'
             store_target = ('score', m.group(1))
             rest = m.group(3)
 
     if store_mode is None:
-        m = re.match(r'store result storage (\S+) (.+?) int (-?\d+) (.+)$', rest)
+        m = _RE_X_STORE_RST.match(rest)
         if m:
             store_mode = 'result'
             store_target = ('storage', m.group(1), m.group(2), int(m.group(3)))
             rest = m.group(4)
 
-    # Now parse condition chain + terminal command
+    # Condition chain + terminal command (same scan as the original
+    # interpreter, done once).
     conditions = []
     while rest:
-        # if score ... matches ...
-        m = re.match(r'if (score \S+ \S+ matches \S+) (.+)$', rest)
+        m = _RE_X_IF_M.match(rest)
         if m:
-            conditions.append(('if', m.group(1)))
+            conditions.append((True, _compile_cond(m.group(1))))
             rest = m.group(2)
             if rest.startswith('run '):
                 rest = rest[4:]
                 break
             continue
 
-        # unless score ... matches ...
-        m = re.match(r'unless (score \S+ \S+ matches \S+) (.+)$', rest)
+        m = _RE_X_UNLESS_M.match(rest)
         if m:
-            conditions.append(('unless', m.group(1)))
+            conditions.append((False, _compile_cond(m.group(1))))
             rest = m.group(2)
             if rest.startswith('run '):
                 rest = rest[4:]
                 break
             continue
 
-        # if score ... <cmp> ...
-        m = re.match(r'if (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$', rest)
-        if m:
-            conditions.append(('if', m.group(1)))
-            tail = (m.group(2) or '').strip()
-            if not tail:
-                rest = ''
+        matched = False
+        for regex, polarity in ((_RE_X_IF_CMP, True), (_RE_X_UNLESS_CMP, False),
+                                (_RE_X_IF_DATA, True), (_RE_X_UNLESS_DATA, False)):
+            m = regex.match(rest)
+            if m:
+                matched = True
+                conditions.append((polarity, _compile_cond(m.group(1))))
+                tail = (m.group(2) or '').strip()
                 break
-            if tail.startswith('run '):
-                rest = tail[4:]
-                break
-            rest = tail
-            continue
-
-        # unless score ... <cmp> ...
-        m = re.match(r'unless (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$', rest)
-        if m:
-            conditions.append(('unless', m.group(1)))
-            tail = (m.group(2) or '').strip()
-            if not tail:
-                rest = ''
-                break
-            if tail.startswith('run '):
-                rest = tail[4:]
-                break
-            rest = tail
-            continue
-
-        # if data storage <sid> <path>
-        m = re.match(r'if (data storage \S+ \S+)( .+)?$', rest)
-        if m:
-            conditions.append(('if', m.group(1)))
-            tail = (m.group(2) or '').strip()
-            if not tail:
-                rest = ''
-                break
-            if tail.startswith('run '):
-                rest = tail[4:]
-                break
-            rest = tail
-            continue
-
-        # unless data storage <sid> <path>
-        m = re.match(r'unless (data storage \S+ \S+)( .+)?$', rest)
-        if m:
-            conditions.append(('unless', m.group(1)))
-            tail = (m.group(2) or '').strip()
+        if matched:
             if not tail:
                 rest = ''
                 break
@@ -564,89 +626,142 @@ def _exec_execute(world: World, rest: str, depth: int, macros: dict | None = Non
             rest = rest[4:]
         break
 
-    # Evaluate conditions
-    all_pass = True
-    for kind, cond_str in conditions:
-        cond_val = _eval_condition(world, cond_str)
-        if kind == 'if' and not cond_val:
-            all_pass = False
-            break
-        elif kind == 'unless' and cond_val:
-            all_pass = False
-            break
+    inner = _compile_dispatch(rest) if rest else None
+    conds = tuple(conditions)
 
-    if not all_pass:
-        if store_mode and store_target:
-            _store_value(world, store_mode, store_target, 0)
-        return 0 if store_mode else None
+    if store_mode is None:
+        if len(conds) == 1:
+            want, pred = conds[0]
+            if inner is None:
+                return _noop
+            eq = _MATCHES_EQ.get(pred)
+            if eq is not None:
+                # `execute if|unless score X o matches N run …`: the bulk
+                # of guarded lines; test the score inline.
+                name, n = eq
+                if want:
+                    def op(world, depth, macros):
+                        if world.scores.get(name, 0) == n:
+                            return inner(world, depth, macros)
+                        return None
+                else:
+                    def op(world, depth, macros):
+                        if world.scores.get(name, 0) != n:
+                            return inner(world, depth, macros)
+                        return None
+                return op
+
+            def op(world, depth, macros):
+                if pred(world) is not want:
+                    return None
+                return inner(world, depth, macros)
+            return op
+
+        def op(world, depth, macros):
+            for want, pred in conds:
+                if pred(world) is not want:
+                    return None
+            if inner is not None:
+                return inner(world, depth, macros)
+            return None
+        return op
+
+    if store_target[0] == 'score':
+        target = store_target[1]
+
+        def store(world, v):
+            world.scores[target] = v
+    else:
+        def store(world, v):
+            _store_value(world, store_mode, store_target, v)
 
     if store_mode == 'success':
-        # For store success, the "success" is whether all conditions pass.
-        # If there's a terminal command, execute it and success = 1 if conditions pass.
-        if rest:
-            # Execute the inner command (for side effects) but store 1 (success)
-            if rest.startswith('execute '):
-                _exec_execute(world, rest[8:], depth, macros)
-            else:
-                _exec_plain(world, rest, depth, macros)
-        _store_value(world, 'success', store_target, 1)
-        return 1
+        def op(world, depth, macros):
+            for want, pred in conds:
+                if pred(world) is not want:
+                    store(world, 0)
+                    return 0
+            if inner is not None:
+                inner(world, depth, macros)
+            store(world, 1)
+            return 1
+        return op
 
-    if store_mode == 'result':
-        inner_result = 0
-        if rest:
-            if rest.startswith('execute '):
-                r = _exec_execute(world, rest[8:], depth, macros)
-            else:
-                r = _exec_plain(world, rest, depth, macros)
-            if r is not None:
-                inner_result = r
-        _store_value(world, 'result', store_target, inner_result)
-        return inner_result
-
-    # No store — just execute the inner command
-    if rest:
-        if rest.startswith('execute '):
-            return _exec_execute(world, rest[8:], depth, macros)
-        else:
-            return _exec_plain(world, rest, depth, macros)
-
-    return None
+    def op(world, depth, macros):
+        for want, pred in conds:
+            if pred(world) is not want:
+                store(world, 0)
+                return 0
+        r = inner(world, depth, macros) if inner is not None else None
+        r = r if r is not None else 0
+        store(world, r)
+        return r
+    return op
 
 
-def _eval_condition(world: World, cond_str: str) -> bool:
-    if cond_str.startswith('score '):
-        return _eval_score_condition(world, cond_str)
-    m = re.match(r'data storage (\S+) (.+)$', cond_str)
-    if m:
-        return _check_data_exists(world, m.group(1), m.group(2))
-    return False
+# --- line dispatch ---
 
+_OPS: dict = {}
+
+
+def _compile_dispatch(text: str):
+    """Op for a command with no leading `$`: an execute chain or a plain
+    command. Cached by text."""
+    op = _OPS.get(text)
+    if op is None:
+        op = (_compile_execute(text[8:]) if text.startswith('execute ')
+              else _compile_plain(text))
+        _OPS[text] = op
+    return op
+
+
+def _compile_line(line: str):
+    """Op equivalent to executing [line] as a function line: a leading `$`
+    marks a macro line, substituted from the call's macros at run time
+    (or just dropped when the call has none)."""
+    if not line.startswith('$'):
+        return _compile_dispatch(line)
+    static = _compile_dispatch(line[1:])
+
+    def op(world, depth, macros):
+        if macros:
+            return _compile_dispatch(_apply_macros(line, macros))(
+                world, depth, macros)
+        return static(world, depth, macros)
+    return op
+
+
+def _exec_line(world: World, line: str, depth: int, macros: dict | None = None) -> int | None:
+    """Execute a single line (kept for callers of the old interpreter)."""
+    return _compile_line(line)(world, depth, macros)
+
+
+# --- function files ---
 
 _MARKER_RE = re.compile(r'#\s*(.+):(\d+)$')
 
+# path -> ((mtime_ns, size), [(text, marker, op, is_macro)]). Revalidated
+# by stat once per top-level run (files can't change mid-run), so a
+# recompiled output directory is picked up in long-lived processes.
+_FUNCS: dict[str, tuple] = {}
+# (DIR, name) -> entries already validated during the current top-level run.
+_FRESH: dict[tuple, list] = {}
 
-_ANNOTATED: dict[str, list] = {}
 
-
-def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
-    """Like load(), but pairs each command with the `# file:line` marker
-    directly above it (None when the previous kept line was a command).
-    Cached per path: the traced path (sim/debug.py) loads a file on every
-    call, and output files don't change during a run."""
-    path = os.path.join(DIR, f"{name}.mcfunction")
-    hit = _ANNOTATED.get(path)
+def _function(name: str, fresh_ok: bool = True) -> list:
+    hit = _FRESH.get((DIR, name)) if fresh_ok else None
     if hit is not None:
         return hit
-    out = _load_annotated(path)
-    _ANNOTATED[path] = out
-    return out
-
-
-def _load_annotated(path: str) -> list[tuple[str, tuple[str, int] | None]]:
+    path = os.path.join(DIR, f"{name}.mcfunction")
+    st = os.stat(path)
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _FUNCS.get(path)
+    if hit is not None and hit[0] == key:
+        _FRESH[(DIR, name)] = hit[1]
+        return hit[1]
     with open(path) as f:
         raw = f.read().splitlines()
-    out = []
+    entries = []
     pending = None
     for l in raw:
         l = l.strip()
@@ -657,9 +772,20 @@ def _load_annotated(path: str) -> list[tuple[str, tuple[str, int] | None]]:
             if m:
                 pending = (m.group(1), int(m.group(2)))
             continue
-        out.append((l, pending))
+        is_macro = l.startswith('$')
+        # Static op: the line as run without macros (`$` dropped).
+        op = _compile_dispatch(l[1:] if is_macro else l)
+        entries.append((l, pending, op, is_macro))
         pending = None
-    return out
+    _FUNCS[path] = (key, entries)
+    _FRESH[(DIR, name)] = entries
+    return entries
+
+
+def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
+    """Like load(), but pairs each command with the `# file:line` marker
+    directly above it (None when the previous kept line was a command)."""
+    return [(e[0], e[1]) for e in _function(name, fresh_ok=False)]
 
 
 def _count(world: World, line: str) -> None:
@@ -673,15 +799,16 @@ def _count(world: World, line: str) -> None:
 def _run_traced(world: World, name: str, depth: int,
                 macros: dict | None) -> None:
     tr = TRACE
-    lines = load_annotated(name)
+    entries = _function(name)
     tr.enter(world, name, depth)
     try:
-        for idx, (line, marker) in enumerate(lines):
-            if macros and line.startswith('$'):
+        for idx, (line, marker, op, is_macro) in enumerate(entries):
+            if is_macro and macros:
                 line = _apply_macros(line, macros)
+                op = _compile_line(line)
             tr.line(world, name, idx, line, marker, depth)
             _count(world, line)
-            _exec_line(world, line, depth, macros)
+            op(world, depth, macros)
     except _ReturnFromFunction:
         pass
     except _ChainLimit as e:
@@ -694,7 +821,8 @@ def _run_traced(world: World, name: str, depth: int,
 def run_function(world: World, name: str, depth: int = 0,
                  macros: dict | None = None) -> None:
     if depth == 0:
-        # A top-level run is a fresh command chain.
+        # A top-level run is a fresh command chain (and re-checks files).
+        _FRESH.clear()
         world.chain_count = 0
         world.chain_overrun = False
         try:
@@ -717,13 +845,19 @@ def _run_body(world: World, name: str, depth: int,
     if TRACE is not None:
         _run_traced(world, name, depth, macros)
         return
-    lines = load(name)
+    entries = _function(name)
+    limit = world.chain_limit
     try:
-        for line in lines:
-            if macros and line.startswith('$'):
+        for line, _marker, op, is_macro in entries:
+            if is_macro and macros:
                 line = _apply_macros(line, macros)
-            _count(world, line)
-            _exec_line(world, line, depth, macros)
+                op = _compile_line(line)
+            world.chain_count += 1
+            if limit is not None and world.chain_count > limit:
+                world.chain_count -= 1      # the dropped command never ran
+                world.chain_overrun = True
+                raise _ChainLimit(line)
+            op(world, depth, macros)
     except _ReturnFromFunction:
         return
     except _ChainLimit as e:
