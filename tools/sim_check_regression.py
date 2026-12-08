@@ -10,6 +10,7 @@ captured refs, and lambda-captured factory/partial-app closures.
     python3 tools/sim_check_regression.py build_regr
 """
 import os
+import re
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,6 +32,11 @@ def main() -> int:
         ("lambda_ref_shared", 17),
         ("factory_capture", 17),      # was: closure capture type mismatch
         ("pa_capture", 16),
+        ("sr_param_stride", 422),     # latch read clobbered param_N: 404
+        ("sr_reenter", 30),           # re-entry reset the carrier: 60
+        ("sr_factory", 154),          # re-entry via a closure (IApply): 244
+        ("sr_mutual", 26),            # re-entry via another function: 20
+        ("sr_tailback", 66),          # callee tail-calls the loop: 120
     ]
 
     ok = True
@@ -68,6 +74,24 @@ def main() -> int:
         print("FAIL: no $ref_sr_* slot in sr_legit_inner files — "
               "strength reduction no longer fires")
         ok = False
+
+    # sr_param_loop must still be strength-reduced (its callee cannot
+    # reach back), and no latch may add a raw param_N to a carrier.
+    sr_text = ""
+    for flat, rel in layout.files(build_dir).items():
+        if flat.startswith("sr_param_loop"):
+            with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
+                sr_text += f.read()
+    if pass_off("MCAML_NO_SR"):
+        print("SKIP: sr_param_loop carrier check (strength reduction disabled)")
+    elif "$ref_sr_" not in sr_text:
+        print("FAIL: no $ref_sr_* slot in sr_param_loop files")
+        ok = False
+    elif re.search(r"\$ref_sr_\d+ vars \+= param_", sr_text):
+        print("FAIL: sr_param_loop latch adds a raw param_N to a carrier")
+        ok = False
+    else:
+        print("OK: sr_param_loop carrier present, stride read from a $ref_ temp")
 
     # unroll_stale must actually unroll (3 multiplies, no self-tail),
     # pinning the decline-to-fire flip as well as the trip count.
