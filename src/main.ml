@@ -45,6 +45,22 @@ let parse_out_dir () : string =
   | None ->
       (try Sys.getenv "MCAML_OUT" with Not_found -> ".")
 
+(* Optional positional input file (`./mcaml prog.mcaml -o build`);
+   without one the program is read from stdin as before. Naming the
+   file lets diagnostics print it and makes relative includes resolve
+   against the file's own directory. *)
+let parse_input_file () : string option =
+  let file = ref None in
+  let rec walk = function
+    | [] -> ()
+    | "-o" :: _ :: rest -> walk rest
+    | a :: rest ->
+        if String.length a > 0 && a.[0] <> '-' then file := Some a;
+        walk rest
+  in
+  walk (List.tl (Array.to_list Sys.argv));
+  !file
+
 let ensure_dir (d : string) : unit =
   if d = "." || d = "" then ()
   else if Sys.file_exists d then
@@ -107,7 +123,9 @@ let register_type_decls program =
 let collect_globals program : (string * typ * int list) list =
   let globals : (string * typ * int list) list =
     List.filter_map (fun d ->
-      match d with
+      match (match d with
+             | Val (n, e) -> Val (n, Ast.strip_loc e)
+             | d -> d) with
       | Val (name, Array elems) ->
           (* Infer element type from the literals: if any element is
              a Float literal, the val is TArrStatic(TFloat, n);
@@ -701,16 +719,48 @@ let write_files out_dir final_files : unit =
 
 let () =
   let out_dir = parse_out_dir () in
+  let input_file = parse_input_file () in
   ensure_dir out_dir;
+  let lexbuf_ref = ref (Lexing.from_string "") in
+  (* "<file>:<line>:<col>: " when the error has a recorded location. *)
+  let at = function
+    | Some l -> Srcloc.to_string l ^ ": "
+    | None -> ""
+  in
+  let lex_loc () = Some (Srcloc.of_lexpos (!lexbuf_ref).Lexing.lex_start_p) in
   try
     (* Pre-lex include splicing (`include "path"` lines). Inside the
        try so a missing include file exits 2 via the Failure arm like
        every other rejection. Relative paths resolve against the cwd
        for the stdin program itself, then against each including
        file's own directory below. *)
-    let source = Source_include.expand (In_channel.input_all stdin) in
-    let lexbuf = Lexing.from_string source in
+    let source, line_map =
+      match input_file with
+      | None ->
+          Source_include.expand_with_map (In_channel.input_all stdin)
+      | Some f ->
+          let text =
+            try In_channel.with_open_bin f In_channel.input_all
+            with Sys_error _ ->
+              failwith (Printf.sprintf "mcaml: cannot open %s" f)
+          in
+          Source_include.expand_with_map ~dir:(Filename.dirname f) ~file:f
+            text
+    in
+    Srcloc.set_line_map line_map;
+    lexbuf_ref := Lexing.from_string source;
+    let lexbuf = !lexbuf_ref in
     let program = Parser.prog Lexer.read lexbuf in
+    (* MCAML_NO_LOCS=1: drop every Ast.Loc right after parsing. Locations
+       are diagnostics-only, so this must not change a single emitted
+       byte; verify_canary.py compiles each suite both ways and fails
+       on any hash difference — catching a pass whose shape match
+       forgot to see through a Loc wrapper. *)
+    let program =
+      if Sys.getenv_opt "MCAML_NO_LOCS" = Some "1"
+      then List.map Ast.strip_locs_def program
+      else program
+    in
     check_reserved_names program;
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
@@ -783,12 +833,23 @@ let () =
     let final_files = dedupe_files final_files in
     write_files out_dir final_files
   with
-  | Lexer.SyntaxError m -> Printf.eprintf "Lexer: %s\n" m; exit 2
-  | Typing.Error m -> Printf.eprintf "Type Error: %s\n" m; exit 2
-  | Parser.Error -> Printf.eprintf "Parser Error\n"; exit 2
+  | Lexer.SyntaxError m ->
+      Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2
+  | Typing.Error m as e ->
+      Printf.eprintf "%sType Error: %s\n" (at (Srcloc.loc_of_exn e)) m; exit 2
+  | Parser.Error ->
+      let tok = Lexing.lexeme !lexbuf_ref in
+      if tok = "" then
+        Printf.eprintf "%sParser Error: unexpected end of input\n"
+          (at (lex_loc ()))
+      else
+        Printf.eprintf "%sParser Error: unexpected '%s'\n"
+          (at (lex_loc ())) tok;
+      exit 2
   (* Internal pipeline errors (reserved names, unsupported v1 shapes,
      codegen invariant violations) are raised with [failwith]. Without
      this arm they still exit nonzero (OCaml's uncaught-exception exit
      is 2) but print a "Fatal error: exception Failure(...)" backtrace
      line; catch them for a clean one-line message and the same code. *)
-  | Failure m -> Printf.eprintf "%s\n" m; exit 2
+  | Failure m as e ->
+      Printf.eprintf "%s%s\n" (at (Srcloc.loc_of_exn e)) m; exit 2

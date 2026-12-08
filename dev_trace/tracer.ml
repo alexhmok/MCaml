@@ -105,6 +105,7 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Field (e, f) -> Printf.sprintf "Field(%S,\n%s)" f (children [e])
   | Region (_, e) -> Printf.sprintf "Region(\n%s)" (children [e])
   | Coord _ -> "Coord(...)"
+  | Loc (_, e) -> s_expr ind e   (* locations are diagnostics-only; print through *)
 
 let s_params ps =
   String.concat "; "
@@ -289,7 +290,8 @@ let () =
   (* Mirror main.ml's collect_globals registration (minus the file
      emission): top-level `val`s must be in Typing.global_vals and
      Knormal's global-array table before typing/knormal run. *)
-  List.iter (function
+  List.iter (fun d ->
+    match (match d with Val (n, e) -> Val (n, Ast.strip_loc e) | d -> d) with
     | Val (name, Array elems) ->
         let has_float =
           List.exists (fun e -> match e with Float _ -> true | _ -> false)

@@ -7,3 +7,6 @@ val ctor_info : (string, string * Ast.typ list * int) Hashtbl.t
 val is_constructor : string -> bool
 val record_decls : (string, (string * Ast.typ) list) Hashtbl.t
 val record_fields : (string, string * int * Ast.typ) Hashtbl.t
+
+(* True once build_sigs has registered every top-level function. *)
+val sigs_complete : bool ref

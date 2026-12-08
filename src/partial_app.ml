@@ -103,6 +103,7 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   | Field (a, f) -> Field (rw m a, f)
   | Lambda (params, body) -> Lambda (params, rw m body)
   | Closure (f, caps) -> Closure (f, List.map (rw m) caps)
+  | Loc (l, a) -> Srcloc.with_loc l (fun () -> Loc (l, rw m a))
 
 let run (program : def list) : def list =
   let m = build_map program in

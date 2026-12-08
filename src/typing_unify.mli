@@ -5,6 +5,7 @@ exception Unify_fail of Ast.typ * Ast.typ
 val tvar_bindable : Ast.typ -> string option
 val unify : Ast.typ -> Ast.typ -> unit
 val unify_msg : Ast.typ -> Ast.typ -> string -> unit
+val unify_pair : Ast.typ -> Ast.typ -> string -> string * string -> unit
 val zonk_default : Ast.typ -> Ast.typ
 type scheme = { qvars : Ast.typ option ref list; sbody : Ast.typ; }
 val mono : Ast.typ -> scheme

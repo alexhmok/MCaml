@@ -96,6 +96,15 @@ type expr =
      rejects constructing one (lowering to a real {tag:-2,...} cell lands
      in F3/F4/F5) — same posture Phase D's D1 used for Match before D5. *)
   | Closure of string * expr list
+  (* Source location of the wrapped expression (diagnostics only). The
+     parser wraps compound expressions — never atoms (literals, Var,
+     Selector, Coord, Command, Unit, Nil), so shape matches on those
+     are unaffected. Every pass passes Loc through transparently;
+     shape matches that look at a COMPOUND child must see through it
+     (Ast.strip_loc). It carries no semantics: removing every Loc
+     yields the same program, and the canary gate checks the output
+     is byte-identical. *)
+  | Loc of Srcloc.t * expr
 
 type def =
   | Val of string * expr
@@ -104,3 +113,43 @@ type def =
   | RecordDecl of string * (string * typ) list (* D8: type t = { x : int; ... } — fields in decl order; no ctor_info entry *)
 
 type program = def list
+
+(* Peel location wrappers off an expression (shallow: only the head). *)
+let rec strip_loc (e : expr) : expr =
+  match e with Loc (_, e) -> strip_loc e | e -> e
+
+(* Remove every location wrapper, recursively (tests compare AST shapes). *)
+let rec strip_locs (e : expr) : expr =
+  let r = strip_locs in
+  match e with
+  | Loc (_, e) -> r e
+  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
+  | Command _ | Unit | Nil -> e
+  | BinOp (op, a, b) -> BinOp (op, r a, r b)
+  | Let (x, a, b) -> Let (x, r a, r b)
+  | If (c, a, b) -> If (r c, r a, r b)
+  | App (f, es) -> App (f, List.map r es)
+  | Seq (a, b) -> Seq (r a, r b)
+  | Array es -> Array (List.map r es)
+  | Index1 (a, i) -> Index1 (r a, r i)
+  | Index2 (a, i, j) -> Index2 (r a, r i, r j)
+  | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
+  | IndexSet2 (a, i, j, v) -> IndexSet2 (r a, r i, r j, r v)
+  | Ref a -> Ref (r a)
+  | Deref a -> Deref (r a)
+  | RefSet (a, b) -> RefSet (r a, r b)
+  | For (i, lo, hi, b) -> For (i, r lo, r hi, r b)
+  | Cons (a, b) -> Cons (r a, r b)
+  | Region (tr, a) -> Region (tr, r a)
+  | Match (s, arms) -> Match (r s, List.map (fun (p, b) -> (p, r b)) arms)
+  | Tuple es -> Tuple (List.map r es)
+  | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
+  | Field (a, f) -> Field (r a, f)
+  | Lambda (ps, b) -> Lambda (ps, r b)
+  | Closure (f, es) -> Closure (f, List.map r es)
+
+let strip_locs_def (d : def) : def =
+  match d with
+  | Val (n, e) -> Val (n, strip_locs e)
+  | Fun (n, ps, t, b) -> Fun (n, ps, t, strip_locs b)
+  | TypeDecl _ | RecordDecl _ -> d

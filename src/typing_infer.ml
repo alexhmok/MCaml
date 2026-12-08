@@ -58,6 +58,7 @@ let is_builtin_app (f : string) (args : expr list) : bool =
    original error string. *)
 let rec infer env e =
   match e with
+  | Loc (l, e) -> Srcloc.with_loc l (fun () -> infer env e)
   | Int _ -> TInt
   | Float _ -> TFloat
     (* Phase N / N1: Float literals now have a real type. The Q16.16
@@ -100,7 +101,8 @@ let rec infer env e =
            (* OCaml-style split: plain operators are int-only. Float
               arithmetic goes through the dotted operators (+. -. *. /.)
               below — mixing them is a type error, not silent coercion. *)
-           unify_msg t1 t2 "Type mismatch in binary operation";
+           unify_pair t1 t2 "Type mismatch in binary operation"
+             ("left operand", "right operand");
            (match resolve t1 with
             | TInt -> TInt
             | TFloat ->
@@ -111,7 +113,9 @@ let rec infer env e =
                    to int eagerly (OCaml-compatible `+`). *)
                 unify_msg t1 TInt "Type mismatch in binary operation";
                 TInt
-            | _ -> raise (Error "Type mismatch in binary operation"))
+            | t -> raise (Error (Printf.sprintf
+                     "Type mismatch in binary operation (operands are %s)"
+                     (string_of_typ t))))
        | FAdd | FSub | FMult | FDiv ->
            (* Phase N / N5: FAdd/FSub are scalar-identical to Add/Sub on
               Q16.16 encoding — (x*65536 + y*65536) = (x+y)*65536 — but
@@ -119,7 +123,8 @@ let rec infer env e =
               operands exactly as `+`/`-` reject float ones. FMult/FDiv
               lower to the multi-command pre-shift/scale-up sequences in
               codegen_helpers.ml. *)
-           unify_msg t1 t2 "Type mismatch in binary operation";
+           unify_pair t1 t2 "Type mismatch in binary operation"
+             ("left operand", "right operand");
            (match resolve t1 with
             | TFloat -> TFloat
             | TVar _ ->
@@ -129,13 +134,16 @@ let rec infer env e =
                 raise (Error "`+.`/`-.`/`*.`/`/.` are float-only; \
                               use `+`/`-`/`*`/`/` for int arithmetic"))
        | Eq | Neq | Lt | Gt | Leq | Geq ->
-           unify_msg t1 t2 "Type mismatch in binary operation";
+           unify_pair t1 t2 "Type mismatch in binary operation"
+             ("left operand", "right operand");
            (match resolve t1 with
             | TInt | TFloat -> TBool
             | TVar _ ->
                 unify_msg t1 TInt "Type mismatch in binary operation";
                 TBool
-            | _ -> raise (Error "Type mismatch in binary operation"))
+            | t -> raise (Error (Printf.sprintf
+                     "Type mismatch in binary operation (operands are %s)"
+                     (string_of_typ t))))
        | And | Or ->
            unify_msg t1 TBool "Type mismatch in binary operation";
            unify_msg t2 TBool "Type mismatch in binary operation";
@@ -152,7 +160,8 @@ let rec infer env e =
       unify_msg (infer env cond) TBool "If condition must be Bool";
       let t1 = infer env e1 in
       let t2 = infer env e2 in
-      unify_msg t1 t2 "If branches must have same type";
+      unify_pair t1 t2 "If branches must have same type"
+        ("then branch", "else branch");
       t1
 
   | Seq (e1, e2) ->
@@ -244,8 +253,29 @@ let rec infer env e =
                  f (string_of_typ a) (string_of_typ b)))
            ) arg_types param_types;
            ret_type
+       | None when !sigs_complete && not (List.mem_assoc f env) ->
+           (* Every top-level function is registered by now, and [f]
+              is no local either: nothing can define it. Builtins
+              reach here only at a wrong arity (the guarded arm above
+              admits exactly their legal ones). *)
+           let builtin_arity = function
+             | "is_nil" | "to_float" | "to_int" | "raw_of_float"
+             | "float_of_raw" | "head" | "tail" -> Some 1
+             | "array_make" | "array_get" -> Some 2
+             | "array_set" -> Some 3
+             | _ -> None
+           in
+           (match builtin_arity f with
+            | Some n ->
+                raise (Error (Printf.sprintf
+                  "builtin %s expects %d argument(s), got %d"
+                  f n (List.length args)))
+            | None ->
+                raise (Error (Printf.sprintf "unbound function '%s'" f)))
        | None ->
-           (* Unknown signature (e.g. synthesized helper): fall back. *)
+           (* Unknown signature: a local whose type is not (yet) a
+              known TFun — e.g. an unannotated HOF parameter — or a
+              pre-build_sigs oracle call. Fall back. *)
            List.iter (fun a -> let _ = infer env a in ()) args;
            TInt)
 
@@ -340,7 +370,8 @@ let rec infer env e =
       let tv = infer env v in
       (match resolve tr with
        | TRef t ->
-           unify_msg t tv "ref := value type mismatch";
+           unify_pair t tv "ref := value type mismatch"
+             ("ref holds", "value is");
            TUnit
        | _ -> raise (Error ":= requires a ref on the left"))
 
@@ -521,9 +552,10 @@ let rec infer env e =
       in
       let t0 = List.hd arm_tys in
       List.iteri (fun i t ->
-        unify_msg t0 t (Printf.sprintf
+        unify_pair t0 t (Printf.sprintf
           "match arms must all have the same type (arm %d disagrees \
-           with arm 1)" (i + 1))) arm_tys;
+           with arm 1)" (i + 1))
+          ("arm 1", Printf.sprintf "arm %d" (i + 1))) arm_tys;
       (* 2. Redundancy, 3. Exhaustiveness — Maranget usefulness checks,
          extracted above [infer]. *)
       let rows = List.map (fun (p, _) -> [p]) arms in
@@ -639,9 +671,13 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
     (name : string) (params : (string * typ) list)
     (ret : typ) (body : expr) : unit =
   let tbody = infer (extra_env @ params) body in
-  (try unify ret tbody
-   with Unify_fail _ ->
-     raise (Error (Printf.sprintf
-       "fun %s: declared return type %s does not match body type %s"
-       name (string_of_typ ret) (string_of_typ tbody))));
+  (* A return-type mismatch is reported at the body's location. *)
+  let at_body f =
+    match body with Loc (l, _) -> Srcloc.with_loc l f | _ -> f () in
+  at_body (fun () ->
+    try unify ret tbody
+    with Unify_fail _ ->
+      raise (Error (Printf.sprintf
+        "fun %s: declared return type %s does not match body type %s"
+        name (string_of_typ ret) (string_of_typ tbody))));
   generalize_fun name (List.map snd params) ret

@@ -66,23 +66,36 @@ let read_file (path : string) : string =
   close_in ic;
   contents
 
-let rec expand_text (visited : (string, unit) Hashtbl.t) (dir : string)
-    (text : string) : string =
+(* Returns the expanded lines, each paired with the (file, line) it
+   came from, so diagnostics can point into included files. An include
+   line that expands to nothing (second include of a file) keeps one
+   empty line attributed to the directive itself — same line count as
+   the cat-style string expansion. *)
+let rec expand_lines (visited : (string, unit) Hashtbl.t) (dir : string)
+    (file : string) (text : string) : (string * (string * int)) list =
   String.split_on_char '\n' text
-  |> List.map (fun line ->
+  |> List.mapi (fun i line ->
       match parse_directive line with
-      | None -> line
+      | None -> [ (line, (file, i + 1)) ]
       | Some path ->
           let full = absolutize dir path in
-          if Hashtbl.mem visited full then ""
+          if Hashtbl.mem visited full then [ ("", (file, i + 1)) ]
           else begin
             Hashtbl.add visited full ();
-            expand_text visited (Filename.dirname full) (read_file full)
+            expand_lines visited (Filename.dirname full) full
+              (read_file full)
           end)
-  |> String.concat "\n"
+  |> List.concat
 
-(* Expand every include directive in [text]. [dir] is the base for
+(* Expand every include directive in the text. [dir] is the base for
    relative paths at the top level (the including file's directory;
-   pass the cwd for stdin input). *)
+   pass the cwd for stdin input). [file] names the top-level text in
+   the returned line map. *)
+let expand_with_map ?(dir : string = Sys.getcwd ()) ?(file = "<stdin>")
+    (text : string) : string * (string * int) array =
+  let lines = expand_lines (Hashtbl.create 8) dir file text in
+  (String.concat "\n" (List.map fst lines),
+   Array.of_list (List.map snd lines))
+
 let expand ?(dir : string = Sys.getcwd ()) (text : string) : string =
-  expand_text (Hashtbl.create 8) dir text
+  fst (expand_with_map ~dir text)

@@ -42,3 +42,4 @@ val split_and_guard :
   (string * int) list -> (string * string list) list
 val dedupe_files : (string * string list) list -> (string * string list) list
 val write_files : string -> (string * string list) list -> unit
+val parse_input_file : unit -> string option

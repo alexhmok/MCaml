@@ -145,6 +145,7 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
   | Closure (_, caps) ->
       List.fold_left (fun acc c -> S.union acc (free_vars bound c))
         S.empty caps
+  | Loc (_, e) -> free_vars bound e
   | Match (e, arms) ->
       List.fold_left (fun acc (p, body) ->
         S.union acc (free_vars (S.union (pattern_vars p) bound) body))
@@ -331,6 +332,8 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       (Match (e', List.map fst pairs), d0 @ List.concat_map snd pairs)
   | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
   | Command _ | Unit | Var _ -> (e, [])
+  | Loc (l, e) ->
+      Srcloc.with_loc l (fun () -> walk1 parent env (fun e -> Loc (l, e)) e)
 
 (* Walk each expression of a list left-to-right, concatenating the
    hoisted defs in traversal order (helper emission order is

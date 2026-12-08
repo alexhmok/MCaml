@@ -6,7 +6,8 @@
 open Ast
 
 let parse (src : string) : Ast.program =
-  Parser.prog Lexer.read (Lexing.from_string src)
+  List.map Ast.strip_locs_def
+    (Parser.prog Lexer.read (Lexing.from_string src))
 
 let body_of (name : string) (prog : Ast.program) : expr =
   match List.find_opt

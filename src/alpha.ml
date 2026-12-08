@@ -112,11 +112,12 @@ let rec g env e =
   (* Parser produces RefSet for every `:=`. An Index1/Index2 on the
      LHS is really an indexed assignment — rewrite it here so downstream
      passes only see the dedicated IndexSet1/IndexSet2 nodes. *)
-  | RefSet (Index1 (a, i), v) ->
-      IndexSet1 (g env a, g env i, g env v)
-  | RefSet (Index2 (a, i, j), v) ->
-      IndexSet2 (g env a, g env i, g env j, g env v)
-  | RefSet (r, v) -> RefSet (g env r, g env v)
+  | RefSet (r, v) ->
+      (match Ast.strip_loc r with
+       | Index1 (a, i) -> IndexSet1 (g env a, g env i, g env v)
+       | Index2 (a, i, j) -> IndexSet2 (g env a, g env i, g env j, g env v)
+       | _ -> RefSet (g env r, g env v))
+  | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, g env e))
   | Nil -> Nil
   | Cons (h, t) -> Cons (g env h, g env t)
   | Tuple es -> Tuple (List.map (g env) es)

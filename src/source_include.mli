@@ -9,3 +9,8 @@ val parse_directive : string -> string option
    relative paths at the top level (default: cwd, the stdin case).
    Raises Failure on a missing file. *)
 val expand : ?dir:string -> string -> string
+
+(* As [expand], also returning, per line of the expanded text, the
+   (file, line) it came from — [file] names the top-level text. *)
+val expand_with_map :
+  ?dir:string -> ?file:string -> string -> string * (string * int) array

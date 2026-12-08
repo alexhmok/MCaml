@@ -229,6 +229,8 @@ let build_sigs (prog : program) : unit =
         Hashtbl.replace fun_sigs name (List.map snd params, ret)
     | Val _ | TypeDecl _ | RecordDecl _ -> ()
   ) prog
+  ;
+  sigs_complete := true
 
 (* Pre-for_lift approximation of [build_sigs] (2026-07-14). for_lift's
    Let-threading oracle calls [infer] BEFORE the real [build_sigs]

@@ -161,6 +161,7 @@ let rec value_is_closure (e : expr) : bool =
   | Deref (Var r) -> Hashtbl.mem closure_ref_env r
   | Let (_, _, b) | Seq (_, b) -> value_is_closure b
   | If (_, a, b) -> value_is_closure a && value_is_closure b
+  | Loc (_, e) -> value_is_closure e
   | _ -> false
 
 (* Compile-time environment mapping user-level binder names to array storage IDs.
@@ -214,6 +215,8 @@ let ref_env : (string, string) Hashtbl.t = Hashtbl.create 16
    program that already compiled, this is a no-op superset. *)
 let rec seed_refs_expr (e : expr) : unit =
   match e with
+  | Let (x, Loc (_, (Ref _ as e1)), e2) -> seed_refs_expr (Let (x, e1, e2))
+  | Loc (_, e) -> seed_refs_expr e
   | Let (x, Ref e1, e2) ->
       Hashtbl.replace ref_env x ("$ref_" ^ x);
       (* value_is_closure's env-lookup arms are empty at prepass time;
@@ -327,6 +330,12 @@ let record_decl_of_field (f0 : string) =
 (* Normalize an expression, writing the result to 'dest' if provided *)
 let rec normalize_to (dest : string option) (e : expr) : kexpr =
   match e with
+  (* The let-rhs shapes the arms below dispatch on must be seen through
+     their parser Loc wrapper; the enclosing Let's own Loc still
+     attributes errors. *)
+  | Let (x, Loc (_, (App ("array_make", _) | Ref _ | Array _ as e1)), e2) ->
+      normalize_to dest (Let (x, e1, e2))
+  | Loc (l, e) -> Srcloc.with_loc l (fun () -> normalize_to dest e)
   | Float f ->
       (* Phase N / N4: Q16.16 encoding. The literal x compiles to
          round(x * 65536) as an int. §12.2: Q16.16 range is
@@ -473,6 +482,11 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          x becomes a compile-time alias for a fresh storage id. No runtime
          scoreboard slot is allocated for x. *)
       let id = new_arr_id () in
+      (* Nested row literals carry parser Loc wrappers; peel them so the
+         shape tests below see the Array heads. *)
+      let peel_arr e =
+        match Ast.strip_loc e with Array _ as a -> a | _ -> e in
+      let elems = List.map peel_arr elems in
       (* Detect matrix literal shape: outer Array of inner Arrays.
          Flatten row-major. 3D+ is unsupported. *)
       let is_matrix =
@@ -489,7 +503,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
                  | Array row_elems ->
                      (* Reject 3D+: row elements must not themselves be Array. *)
                      List.iter
-                       (fun el -> match el with
+                       (fun el -> match Ast.strip_loc el with
                           | Array _ ->
                               failwith "nested arrays beyond 2D not supported"
                           | _ -> ())

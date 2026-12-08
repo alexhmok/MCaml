@@ -9,7 +9,8 @@
 open Ast
 
 let parse (src : string) : Ast.program =
-  Parser.prog Lexer.read (Lexing.from_string src)
+  List.map Ast.strip_locs_def
+    (Parser.prog Lexer.read (Lexing.from_string src))
 
 (* Every expected tree below is TVar-free, so structural (=) is sound. *)
 let first_param_typ (src : string) : typ =

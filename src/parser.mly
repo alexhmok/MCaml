@@ -14,6 +14,10 @@ let pattern_of_id name =
 (* G4: TYVAR's lexeme keeps the leading quote ("'a"); strip it so stored
    param/TParam names are bare ("a") — §13.11 decision 3. *)
 let strip_tyvar tv = String.sub tv 1 (String.length tv - 1)
+
+(* Wrap a compound expression with its source location (diagnostics
+   only; see Ast.Loc). Atoms are never wrapped. *)
+let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 %}
 
 /* Tokens */
@@ -267,42 +271,42 @@ expr:
   /* UPDATED: Takes a string literal "say hi" instead of { say hi } */
   | CMD s = STRING { Command s }
 
-  | e1 = expr op = binop e2 = expr { BinOp(op, e1, e2) }
-  | e1 = expr CONS e2 = expr { Cons(e1, e2) }
+  | e1 = expr op = binop e2 = expr { at $startpos(op) (BinOp(op, e1, e2)) }
+  | e1 = expr CONS e2 = expr { at $startpos($2) (Cons(e1, e2)) }
 
-  | LET x = ID EQUAL e1 = seq_expr IN e2 = seq_expr { Let(x, e1, e2) }
+  | LET x = ID EQUAL e1 = seq_expr IN e2 = seq_expr { at $startpos (Let(x, e1, e2)) }
   /* D7: destructuring let — parse-time sugar for a one-arm match.
      Tuple patterns only (records destructure via match). Typing's
      exhaustiveness check rejects a refutable pattern here (e.g.
      `let (0, b) = e`) exactly as it would a one-arm match. */
   | LET LPAREN p = pattern COMMA ps = pattern_comma_list RPAREN EQUAL e1 = seq_expr IN e2 = seq_expr
-      { Match(e1, [ (PTuple (p :: ps), e2) ]) }
-  | IF cond = expr THEN e1 = expr ELSE e2 = expr { If(cond, e1, e2) }
+      { at $startpos (Match(e1, [ (PTuple (p :: ps), e2) ])) }
+  | IF cond = expr THEN e1 = expr ELSE e2 = expr { at $startpos (If(cond, e1, e2)) }
 
-  | func = ID LPAREN args = arg_list RPAREN { App(func, args) }
+  | func = ID LPAREN args = arg_list RPAREN { at $startpos (App(func, args)) }
 
   | arg = expr PIPE func = ID
-    { App(func, [arg]) }
+    { at $startpos(func) (App(func, [arg])) }
   | arg = expr PIPE func = ID LPAREN other_args = nonempty_arg_list RPAREN
-    { App(func, arg :: other_args) }
+    { at $startpos(func) (App(func, arg :: other_args)) }
 
   | LPAREN e = seq_expr RPAREN { e }
   | LPAREN RPAREN { Unit }
   /* D7: tuple expression. Reuses nonempty_arg_list for the tail, so
      `(a, b, c)` is Tuple [a; b; c] while `f(a, b)` stays a two-arg
      App (the App production consumes its own LPAREN). */
-  | LPAREN e = expr COMMA rest = nonempty_arg_list RPAREN { Tuple (e :: rest) }
+  | LPAREN e = expr COMMA rest = nonempty_arg_list RPAREN { at $startpos (Tuple (e :: rest)) }
 
   /* D8: record literal and field access. */
-  | LBRACE fields = record_field_exprs RBRACE { Record fields }
-  | e = expr DOT field = ID { Field(e, field) }
+  | LBRACE fields = record_field_exprs RBRACE { at $startpos (Record fields) }
+  | e = expr DOT field = ID { at $startpos(field) (Field(e, field)) }
 
-  | REF e = expr { Ref e }
-  | BANG e = expr { Deref e }
+  | REF e = expr { at $startpos (Ref e) }
+  | BANG e = expr { at $startpos (Deref e) }
   /* OCaml-style unary float negation: ~-. e desugars to 0.0 -. e — same
      precedence tier as REF/BANG (binds tighter than binary arithmetic,
      looser than indexing/field access). */
-  | TILDE MINUSDOT e = expr %prec BANG { BinOp(FSub, Float 0.0, e) }
+  | TILDE MINUSDOT e = expr %prec BANG { at $startpos (BinOp(FSub, Float 0.0, e)) }
   /* Unary integer negation. Literal operands fold in place so `-1` /
      `-1.5` stay literals; anything else desugars to `0 - e` (int-only,
      like OCaml's prefix `-`; floats use ~-.). Same precedence tier as
@@ -313,18 +317,18 @@ expr:
     { match e with
       | Int i -> Int (-i)
       | Float f -> Float (-.f)
-      | e -> BinOp(Sub, Int 0, e) }
-  | e1 = expr COLEQ e2 = expr { RefSet(e1, e2) }
-  | FOR i = ID EQUAL lo = expr TO hi = expr DO body = seq_expr DONE { For(i, lo, hi, body) }
+      | e -> at $startpos (BinOp(Sub, Int 0, e)) }
+  | e1 = expr COLEQ e2 = expr { at $startpos($2) (RefSet(e1, e2)) }
+  | FOR i = ID EQUAL lo = expr TO hi = expr DO body = seq_expr DONE { at $startpos (For(i, lo, hi, body)) }
 
-  | LBAR elems = expr_semi_list RBAR { Array elems }
+  | LBAR elems = expr_semi_list RBAR { at $startpos (Array elems) }
   | LBRACK RBRACK { Nil }
   | LBRACK elems = nonempty_expr_semi_list RBRACK
-      { List.fold_right (fun h t -> Cons(h, t)) elems Nil }
-  | e = expr LBRACK i = expr RBRACK { Index1(e, i) }
-  | e = expr LBRACK i = expr COMMA j = expr RBRACK { Index2(e, i, j) }
+      { at $startpos (List.fold_right (fun h t -> Cons(h, t)) elems Nil) }
+  | e = expr LBRACK i = expr RBRACK { at $startpos($2) (Index1(e, i)) }
+  | e = expr LBRACK i = expr COMMA j = expr RBRACK { at $startpos($2) (Index2(e, i, j)) }
 
-  | REGION LPAREN FUN LPAREN RPAREN ARROW body = seq_expr RPAREN { Region (ref TUnit, body) }
+  | REGION LPAREN FUN LPAREN RPAREN ARROW body = seq_expr RPAREN { at $startpos (Region (ref TUnit, body)) }
 
   /* Phase F: lambda expression. Mirrors Fun's own production exactly,
      reusing param_list verbatim - no new nonterminal (F1 sub-decision
@@ -343,9 +347,9 @@ expr:
      body extend greedily and removes every conflict (confirmed by
      re-running menhir after adding this). */
   | FUN LPAREN params = param_list RPAREN ARROW body = expr %prec BELOW_BAR
-    { Lambda (params, body) }
+    { at $startpos (Lambda (params, body)) }
 
-  | MATCH e = seq_expr WITH opt_bar arms = match_arms { Match(e, arms) }
+  | MATCH e = seq_expr WITH opt_bar arms = match_arms { at $startpos (Match(e, arms)) }
 
 match_arms:
   | a = match_arm %prec BELOW_BAR { [a] }

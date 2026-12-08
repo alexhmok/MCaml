@@ -5,6 +5,17 @@
   let next_line lexbuf =
     let pos = lexbuf.lex_curr_p in
     lexbuf.lex_curr_p <- { pos with pos_bol = lexbuf.lex_curr_pos; pos_lnum = pos.pos_lnum + 1 }
+  (* A string literal's chunk may span newlines; keep pos_lnum/pos_bol
+     in step so every later token reports its true line. *)
+  let bump_lines lexbuf =
+    let s = Lexing.lexeme lexbuf in
+    let start = lexbuf.lex_start_p.pos_cnum in
+    String.iteri (fun k c ->
+      if c = '\n' then
+        let pos = lexbuf.lex_curr_p in
+        lexbuf.lex_curr_p <-
+          { pos with pos_lnum = pos.pos_lnum + 1; pos_bol = start + k + 1 })
+      s
 }
 
 let white = [' ' '\t']+
@@ -104,7 +115,11 @@ rule read = parse
   | "!"      { BANG }
   | id       { ID (Lexing.lexeme lexbuf) }
   | tyvar    { TYVAR (Lexing.lexeme lexbuf) }
-  | '"'      { read_string (Buffer.create 17) lexbuf }
+  | '"'      { let start = lexbuf.lex_start_p in
+               let tok = read_string (Buffer.create 17) lexbuf in
+               (* report the literal at its opening quote *)
+               lexbuf.lex_start_p <- start;
+               tok }
   | _ { raise (SyntaxError ("Unexpected char: " ^ Lexing.lexeme lexbuf)) }
   | eof      { EOF }
 
@@ -119,7 +134,7 @@ and read_string buf = parse
   | '\\' 'n'  { Buffer.add_char buf '\n'; read_string buf lexbuf }
   | '\\' 'r'  { Buffer.add_char buf '\r'; read_string buf lexbuf }
   | '\\' 't'  { Buffer.add_char buf '\t'; read_string buf lexbuf }
-  | [^ '"' '\\']+ { Buffer.add_string buf (Lexing.lexeme lexbuf); read_string buf lexbuf }
+  | [^ '"' '\\']+ { Buffer.add_string buf (Lexing.lexeme lexbuf); bump_lines lexbuf; read_string buf lexbuf }
   | _ { raise (SyntaxError ("Illegal string char: " ^ Lexing.lexeme lexbuf)) }
   | eof { raise (SyntaxError ("String not terminated")) }
 

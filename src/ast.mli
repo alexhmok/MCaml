@@ -78,9 +78,26 @@ type expr =
   | Field of expr * string
   | Lambda of (string * typ) list * expr
   | Closure of string * expr list
+  (* Source location of the wrapped expression (diagnostics only). The
+     parser wraps compound expressions — never atoms (literals, Var,
+     Selector, Coord, Command, Unit, Nil), so shape matches on those
+     are unaffected. Every pass passes Loc through transparently;
+     shape matches that look at a COMPOUND child must see through it
+     (Ast.strip_loc). It carries no semantics: removing every Loc
+     yields the same program, and the canary gate checks the output
+     is byte-identical. *)
+  | Loc of Srcloc.t * expr
 type def =
     Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list
   | RecordDecl of string * (string * typ) list
 type program = def list
+
+(* Peel location wrappers off an expression (shallow: only the head). *)
+val strip_loc : expr -> expr
+
+(* Remove every location wrapper, recursively (tests compare AST shapes). *)
+val strip_locs : expr -> expr
+val strip_locs_def : def -> def
+

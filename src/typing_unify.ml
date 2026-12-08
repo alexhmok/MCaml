@@ -157,7 +157,23 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
 (* Unify with a legacy error message: every type check that predates
    Phase E keeps its exact error string by routing through this. *)
 let unify_msg (t1 : typ) (t2 : typ) (msg : string) : unit =
-  try unify t1 t2 with Unify_fail _ -> raise (Error msg)
+  try unify t1 t2 with Unify_fail _ ->
+    (* Report the two whole types (the failing inner pair can be a
+       sub-component). By convention [t1] is the inferred type, [t2]
+       the expected one. *)
+    raise (Error (Printf.sprintf "%s (got %s, expected %s)" msg
+                    (string_of_typ (resolve t1)) (string_of_typ (resolve t2))))
+
+(* For checks where NEITHER side is "the expected type" (the two
+   operands of a binop, the two branches of an if, two match arms):
+   name both sides instead of calling one of them "expected".
+   Unifies in the same (t1, t2) order as [unify_msg]. *)
+let unify_pair (t1 : typ) (t2 : typ) (msg : string)
+    ((n1, n2) : string * string) : unit =
+  try unify t1 t2 with Unify_fail _ ->
+    raise (Error (Printf.sprintf "%s (%s: %s, %s: %s)" msg
+                    n1 (string_of_typ (resolve t1))
+                    n2 (string_of_typ (resolve t2))))
 
 (* Fully resolve a typ, binding any still-unbound tvar to TInt
    (§13.10 decision 5 — sound under §13.1 uniform representation).
@@ -274,6 +290,7 @@ let global_free_tvars ~(except : string) () : typ option ref list =
 let rec is_value (e : expr) : bool =
   match e with
   | Int _ | Float _ | Bool _ | Unit | Nil | Var _ -> true
+  | Loc (_, e) -> is_value e
   | Tuple es -> List.for_all is_value es
   | Record fs -> List.for_all (fun (_, e) -> is_value e) fs
   | Cons (h, t) -> is_value h && is_value t

@@ -1,0 +1,26 @@
+(* Source locations for diagnostics — see srcloc.ml for the
+   with_loc/loc_of_exn attribution protocol. *)
+
+type t = { file : string; line : int; col : int }
+
+val none : t
+
+(* Index i = line i+1 of the include-expanded text -> (file, line). *)
+val set_line_map : (string * int) array -> unit
+
+(* File name reported for positions outside the line map (no map set). *)
+val set_default_file : string -> unit
+
+val of_lexpos : Lexing.position -> t
+val to_string : t -> string
+
+(* Innermost enclosing source location of the running pass. *)
+val current : t option ref
+
+(* Run [f] with [current] set to [l]; restores on normal and exceptional
+   exit, recording [l] as the location of an escaping exception unless
+   an inner [with_loc] already did. *)
+val with_loc : t -> (unit -> 'a) -> 'a
+
+(* Location recorded for this exact (physically equal) exception value. *)
+val loc_of_exn : exn -> t option

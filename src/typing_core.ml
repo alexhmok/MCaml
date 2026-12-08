@@ -60,3 +60,10 @@ let record_decls : (string, (string * typ) list) Hashtbl.t =
 let record_fields : (string, string * int * typ) Hashtbl.t =
   Hashtbl.create 16
 
+
+(* Set by [build_sigs]: from then on every top-level function is in
+   [fun_sigs], so typing a call to a name that is neither a local,
+   a constructor nor a registered function is an unbound-function
+   error rather than the pre-build_sigs TInt fallback (which for_lift's
+   oracle still relies on). *)
+let sigs_complete : bool ref = ref false

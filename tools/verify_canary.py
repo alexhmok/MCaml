@@ -40,18 +40,22 @@ def canary_hash(outdir: str) -> str:
 # Deliberately broken programs, one per error class main.ml reports.
 # Each must exit nonzero AND emit zero .mcfunction files, so scripted
 # builds (MineTorch, CI, `&&` chains) can trust the exit status.
+# The optional third element is a substring the diagnostic must contain
+# (pins source locations: "<stdin>:<line>:<col>:").
 BROKEN = [
-    ("type error", b"fun f (x: int) : int = x + true\n"),
-    ("parse error", b"fun f (x: int : int = x\n"),
-    ("reserved name", b"fun init () : int = 1\n"),
-    ("bad val RHS", b"val g = 3\n"),
+    ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
+    ("parse error", b"fun f (x: int : int = x\n", "<stdin>:1:15: Parser Error"),
+    ("reserved name", b"fun init () : int = 1\n", None),
+    ("bad val RHS", b"val g = 3\n", None),
+    ("unbound function", b"fun f (x: int) : int =\n  1 + g(x)\n",
+     "<stdin>:2:7: Type Error: unbound function 'g'"),
 ]
 
 
 def check_error_exits() -> bool:
     outdir = "/tmp/build_err"
     ok = True
-    for label, src in BROKEN:
+    for label, src, needle in BROKEN:
         if os.path.isdir(outdir):
             for name in os.listdir(outdir):
                 if name.endswith(".mcfunction"):
@@ -64,9 +68,13 @@ def check_error_exits() -> bool:
             print(f"FAIL error-exit ({label}): rc={r.returncode} "
                   f"files={emitted}")
             ok = False
+        elif needle is not None and needle not in r.stderr.decode():
+            print(f"FAIL error-message ({label}): expected {needle!r}, "
+                  f"got {r.stderr.decode().strip()!r}")
+            ok = False
     if ok:
         print(f"PASS error-exit checks ({len(BROKEN)} broken programs: "
-              "nonzero exit, no files)")
+              "nonzero exit, no files, located messages)")
     return ok
 
 
@@ -92,6 +100,22 @@ def main() -> int:
             ok = False
             print(c.stdout.decode()[-2000:])
             print(c.stderr.decode()[-2000:])
+        # Locations are diagnostics-only: a build with every Ast.Loc
+        # stripped after parsing must be byte-identical. A mismatch means
+        # some pass's shape match doesn't see through Loc.
+        h = canary_hash(outdir)
+        nl_dir = outdir + "_nolocs"
+        if os.path.isdir(nl_dir):
+            for name in os.listdir(nl_dir):
+                if name.endswith(".mcfunction"):
+                    os.unlink(os.path.join(nl_dir, name))
+        nl = subprocess.run(["./mcaml", "-o", nl_dir], input=src,
+                            capture_output=True,
+                            env=dict(os.environ, MCAML_NO_LOCS="1"))
+        if nl.returncode != 0 or canary_hash(nl_dir) != h:
+            print(f"FAIL {outdir}: MCAML_NO_LOCS=1 build differs "
+                  f"(rc={nl.returncode}) — a pass mishandles Ast.Loc")
+            ok = False
         tail = c.stdout.decode().strip().splitlines()[-1:] or ["<no output>"]
         status = "PASS" if c.returncode == 0 else "FAIL"
         print(f"{status} {outdir}  ({tail[0]})")
