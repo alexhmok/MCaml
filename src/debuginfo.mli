@@ -8,6 +8,10 @@ val record :
   Cfg.cfg_func -> Liveness.instr_liveness ->
   reachable:(int -> bool) -> (string -> string option) -> unit
 
+(* Rename a function's recorded slots (Call_windows' post-regalloc
+   renumbering). *)
+val rebase : string -> (string -> string) -> unit
+
 val write : string -> unit
 
 (* Debug builds: drop markers that mark no command (superseded, trailing,

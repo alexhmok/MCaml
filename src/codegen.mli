@@ -4,3 +4,11 @@ val compile_cfg_to_files :
   ?closure_layout:Closure_layout.t ->
   ?epilogue:bool ->
   Cfg.cfg_func -> (string * string list) list
+val prepare_cfg :
+  ?fn_table:(string, Cfg.cfg_func) Hashtbl.t -> ?epilogue:bool ->
+  Cfg.cfg_func -> unit
+val emit_cfg :
+  ?fn_table:(string, Cfg.cfg_func) Hashtbl.t ->
+  ?closure_layout:Closure_layout.t ->
+  ?clobbers:(string option -> string -> bool) ->
+  Cfg.cfg_func -> (string * string list) list

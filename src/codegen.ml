@@ -46,8 +46,10 @@ let reaches_back (fn_table : (string, Cfg.cfg_func) Hashtbl.t)
   in
   go callee
 
-let compile_cfg_to_files
-    ?fn_table ?closure_layout ?epilogue (cfg : Cfg.cfg_func) : (string * string list) list =
+(* Phase 3 front half: optimize -> loop check -> mutual tail -> regalloc.
+   Split from [emit_cfg] so the 3b call-window pass can see every
+   function's final slot count before any function is emitted. *)
+let prepare_cfg ?fn_table ?epilogue (cfg : Cfg.cfg_func) : unit =
   Optimize.run ?fn_table cfg;
   (* F6a/F6b: loop_detect is only meaningful post-optimize (LICM/unroll/
      SROA have already run), and this is before regalloc — exactly the
@@ -59,8 +61,17 @@ let compile_cfg_to_files
      reads TTail as a self loop, before regalloc/liveness so the dropped
      call no longer pins any slot. Needs the whole table to vet callees. *)
   Option.iter (fun fn_table -> Mutual_tail.run ~fn_table ?epilogue cfg) fn_table;
-  Regalloc_cfg.alloc cfg;
-  Codegen_cfg.emit ?closure_layout
+  Regalloc_cfg.alloc cfg
+
+(* Phase 3 back half: codegen of an allocated cfg. *)
+let emit_cfg ?fn_table ?closure_layout ?clobbers (cfg : Cfg.cfg_func)
+    : (string * string list) list =
+  Codegen_cfg.emit ?closure_layout ?clobbers
     ?recursive_call:(if Sys.getenv_opt "MCAML_OUTLINE_HOT" = Some "0" then None
                      else Option.map (fun t -> reaches_back t cfg.Cfg.fname) fn_table)
     cfg
+
+let compile_cfg_to_files
+    ?fn_table ?closure_layout ?epilogue (cfg : Cfg.cfg_func) : (string * string list) list =
+  prepare_cfg ?fn_table ?epilogue cfg;
+  emit_cfg ?fn_table ?closure_layout cfg

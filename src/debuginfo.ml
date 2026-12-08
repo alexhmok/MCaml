@@ -54,6 +54,17 @@ let rec strip_pass_prefix (v : string) : string =
 let source_name (v : string) : string option =
   Hashtbl.find_opt Alpha.source_names (strip_pass_prefix v)
 
+(* Call windows (3b) rename a function's slots after regalloc: rekey its
+   recorded entries the same way. Order-preserving (Hashtbl rebuilt in
+   the same fold order is irrelevant: [write] sorts slots). *)
+let rebase (fname : string) (rw : string -> string) : unit =
+  match Hashtbl.find_opt table fname with
+  | None -> ()
+  | Some slots ->
+      let fresh = Hashtbl.create (Hashtbl.length slots) in
+      Hashtbl.iter (fun k v -> Hashtbl.replace fresh (rw k) v) slots;
+      Hashtbl.replace table fname fresh
+
 let record (cfg : Cfg.cfg_func) (liv : Liveness.instr_liveness)
     ~(reachable : int -> bool) (slot_of : string -> string option) : unit =
   let slots : (string, entry list ref) Hashtbl.t = Hashtbl.create 16 in

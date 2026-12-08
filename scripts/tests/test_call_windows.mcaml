@@ -1,0 +1,97 @@
+(* test_call_windows.mcaml — PRODUCTION_PLAN 3b: call-graph slot
+   windows. A caller's slots sit above every slot its (transitive)
+   callees use, so values live across a non-recursive call need no
+   save/restore frame; recursive calls (call-graph SCCs) still save.
+   Checked by tools/sim_check_call_windows.py (values + mcaml:stk frame
+   depth). MCAML_NO_INLINE-proof: every callee is non-leaf or big
+   enough not to matter — the checker only asserts frames where the
+   call graph guarantees them. *)
+
+(* --- a three-level chain, values live across every call --- *)
+fun lvl3(x: int): int =
+  let a = x * 3 in
+  let b = a + 7 in
+  let c = b * b in
+  let d = c - a in
+  if d > 100 then d - b else d + b
+fun lvl2(x: int): int =
+  let p = x + 1 in
+  let q = lvl3(p) in
+  let r = lvl3(q - p) in
+  p * 1000 + q + r
+fun lvl1(x: int): int =
+  let u = x * 2 in
+  let v = lvl2(u) in
+  let w = lvl2(x) in
+  u + v + w + lvl3(u + 1)
+fun chain_test(): int = lvl1(3)
+
+(* --- tree recursion: the recursive calls still save what they must --- *)
+fun fibw(n: int): int =
+  if n < 2 then n
+  else
+    let k = n * 10 in
+    let a = fibw(n - 1) in
+    let b = fibw(n - 2) in
+    a + b + k - k
+fun fib_test(): int = fibw(12) * 10 + lvl3(1) - lvl3(1)
+
+(* --- recursion calling a non-recursive helper: the helper's window is
+       below the recursive SCC, so that inner call needs no frame --- *)
+fun countup(n: int, acc: int): int =      (* a TCO loop: never inlined *)
+  if n <= 0 then acc else countup(n - 1, acc + n)
+fun mix(a: int, b: int): int =
+  let s = a * 31 + b + countup(2, 0) - 3 in
+  let t = s - (s / 97) * 97 in
+  if t < 0 then t + 97 else t
+fun walk(n: int, acc: int): int =
+  if n = 0 then acc
+  else
+    let m = mix(n, acc) in
+    let r = walk(n - 1, m) in
+    r + m
+fun walk_test(): int = walk(20, 1)
+
+(* --- non-tail mutual recursion (one SCC, shared window) --- *)
+fun ev2(n: int): int = if n = 0 then 1 else 1 - od2(n - 1) + 0 * n
+fun od2(n: int): int = if n = 0 then 0 else 1 - ev2(n - 1) + 0 * n
+fun mutual_test(): int = ev2(9) * 10 + od2(9)
+
+(* --- closure application: the lambda's slots are below the caller's --- *)
+fun apply_twice(f: int -> int, x: int): int =
+  let a = f(x) in
+  let b = f(a + 1) in
+  a * 100 + b
+fun closure_test(): int =
+  let k = 7 in
+  let g = fun (y: int) -> lvl3(y) + k in
+  let z = apply_twice(g, 2) in
+  z + k
+
+(* --- recursion THROUGH a closure application: countdown applies a
+       closure (from a non-leaf factory, so it stays a real apply
+       dispatch) that calls back into countdown. The apply edge closes
+       an SCC, so `a`, live across f(...), must still be saved. --- *)
+fun cd_bump(k: int): int = lvl3(k) - lvl3(k) + k
+fun cd_mk(k: int): int -> int =
+  let k2 = cd_bump(k) in
+  fun (y: int) -> cd_count(y, k2) + k2
+fun cd_count(n: int, k: int): int =
+  if n <= 0 then 0
+  else
+    let a = n * 3 in
+    let f = cd_mk(k) in
+    let b = f(n - 1) in
+    a + b
+fun cd_test(): int = cd_count(6, 1)
+
+(* --- a guarded non-recursive call with a value live across it: no
+       frame, but still a (frameless) _callN helper, so a skipped branch
+       costs one line. --- *)
+fun guarded(x: int): int =
+  if x > 0 then
+    let k = x * 7 in
+    let v = countup(x, 0) in
+    k + v
+  else 0
+fun guarded_test(): int = guarded(4) * 1000 + guarded(0 - 4)
