@@ -62,8 +62,21 @@ def parseRange (s : String) : P (Option Int × Option Int) := do
       let lo ← if a.isEmpty then pure none else some <$> parseInt a
       let hi ← if b.isEmpty then pure none else some <$> parseInt b
       if lo.isNone ∧ hi.isNone then fail s!"empty range '{s}'"
+      match lo, hi with
+      | some l, some h =>
+          -- vanilla: "Min cannot be bigger than max" (whole file fails to load)
+          if l > h then fail s!"range min > max '{s}' (vanilla rejects the file)"
+      | _, _ => pure ()
       pure (lo, hi)
   | _ => fail s!"bad range '{s}'"
+
+/-- `add`/`remove` amounts are `IntegerArgumentType.integer(0)`: a negative
+    amount makes vanilla reject the WHOLE function file at load time
+    (confirmed on the 26.3 server). -/
+def parseAmount (s : String) : P Int := do
+  let v ← parseInt s
+  if v < 0 then fail s!"negative add/remove amount {v} (vanilla rejects the file)"
+  pure v
 
 mutual
 /-- Parse one command from its tokens; must consume all of them. -/
@@ -71,9 +84,9 @@ partial def parseCmd : List String → P Cmd
   | ["scoreboard", "players", "set", n, o, v] => do
       let k ← holder n o; pure (.set k (← parseInt v))
   | ["scoreboard", "players", "add", n, o, v] => do
-      let k ← holder n o; pure (.add k (← parseInt v))
+      let k ← holder n o; pure (.add k (← parseAmount v))
   | ["scoreboard", "players", "remove", n, o, v] => do
-      let k ← holder n o; pure (.remove k (← parseInt v))
+      let k ← holder n o; pure (.remove k (← parseAmount v))
   | ["scoreboard", "players", "get", n, o] => do
       pure (.get (← holder n o))
   | ["scoreboard", "players", "operation", d, o1, op, s, o2] => do

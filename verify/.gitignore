@@ -5,3 +5,4 @@ work/
 # ignores every *.mcfunction).
 !cases/**/*.mcfunction
 !tests/**/*.mcfunction
+.mcserver/

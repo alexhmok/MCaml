@@ -17,4 +17,4 @@ scoreboard players operation $o_max vars > param_1 vars
 scoreboard players operation $o_addi vars = param_0 vars
 scoreboard players add $o_addi vars 2147483647
 scoreboard players operation $o_remi vars = param_0 vars
-scoreboard players remove $o_remi vars -2147483648
+scoreboard players remove $o_remi vars 2147483647

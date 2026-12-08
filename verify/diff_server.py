@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Ground truth: run compiled .mcfunction files on a real (headless) vanilla
+server and compare with sim.py and the Lean model.
+
+  diff_server.py functions BUILD_DIR [--trials N] [--seed S] [--only FN ...]
+      Three-way check (server / sim.py / Lean `mcverify eval`) on every
+      function inside the Lean stage-1 subset: random + edge-value initial
+      scores for every slot, compare every slot and the executed `say` lines.
+
+  diff_server.py suite BUILD_DIR --entry FN [--init FN ...]
+      Whole-program check on server vs sim.py (any commands, incl. storage,
+      macros, recursion): run the init functions then the entry from a clean
+      scoreboard + storage, compare every score and every `say` line.
+
+  diff_server.py canary BUILD_ROOT
+      Every entry point of every canary suite (built under BUILD_ROOT, e.g.
+      by verify/work/canary_isolated.py), each from a clean state: full
+      score + say comparison, server vs sim.py.
+
+  diff_server.py ticks BUILD_DIR --start FN --until SLOT=VAL
+                 [--init FN ...] [--set SLOT=VAL ...] [--expect SLOT=VAL ...]
+      Run FN, then let the REAL tick scheduler run (20 TPS) until SLOT holds
+      VAL: `schedule … 1t` continuations and tick_guard yields execute as in
+      a world. Reports the exact tick count (game time). sim.py has no
+      scheduler (its checkers re-enter the loop by hand), so this is the
+      only end-to-end test of cross-tick behaviour.
+
+The server is started on demand and left running (verify/server/mcserver.py
+stop` shuts it down). Exit 1 on any mismatch.
+"""
+import argparse
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(HERE, "server"))
+sys.path.insert(0, os.path.join(REPO, "sim"))
+import mcserver  # noqa: E402
+import sim  # noqa: E402
+
+MCVERIFY = os.path.join(HERE, ".lake", "build", "bin", "mcverify")
+EDGE = [0, 1, -1, 2, -2, 3, 7, 10, 100, 255, 256, 65536,
+        2**31 - 1, -2**31, 2**31 - 2, -2**31 + 1]
+SAY_RE = re.compile(r"\[Rcon\] (.*)$")
+
+
+# ---------------------------------------------------------------- helpers
+def load_dir(d):
+    return {f[:-len(".mcfunction")]: open(os.path.join(d, f)).read()
+            for f in os.listdir(d) if f.endswith(".mcfunction")}
+
+
+def storage_roots(files):
+    """(storage id, top-level key) pairs the files mention, e.g.
+    ("mcaml:heap", "arr3"), so a reset can remove exactly those."""
+    roots = set()
+    for t in files.values():
+        for sid, key in re.findall(r"storage (mcaml:[A-Za-z0-9_]+) ([A-Za-z_][A-Za-z0-9_]*)", t):
+            roots.add((sid, key))
+    return sorted(roots)
+
+
+class Ground:
+    """The server plus helpers to reset state and read results."""
+
+    def __init__(self):
+        self.s = mcserver.Server().start()
+        self.log = os.path.join(self.s.dir, "stdout.log")
+        self.installed = None
+
+    def install(self, d):
+        files = load_dir(d)
+        if self.installed != os.path.abspath(d):
+            off = os.path.getsize(self.log)
+            self.s.install_functions(files)
+            self.installed = os.path.abspath(d)
+            with open(self.log) as f:
+                f.seek(off)
+                errs = [l.strip() for l in f if "Failed to load function" in l
+                        or "Couldn't load" in l or "Unknown or incomplete" in l]
+            if errs:
+                print(f"LOAD ERRORS in {d}:\n  " + "\n  ".join(errs[:20]))
+        return files
+
+    def reset(self, files):
+        """Clean slate matching sim.World() / the packer's init.mcfunction:
+        no scores except the runtime constant $c256 = 256, empty storage."""
+        self.s.cmd("scoreboard players reset * vars")
+        self.s.cmd("scoreboard players set $c256 vars 256")
+        for sid, key in storage_roots(files):
+            self.s.cmd(f"data remove storage {sid} {key}")
+
+    def run(self, fn):
+        """Run a function; return the `say` lines it produced."""
+        tag = f"__mcv_{time.time_ns()}"
+        off = os.path.getsize(self.log)
+        self.s.cmd(f"say {tag}_begin")
+        out = self.s.cmd(f"function mcaml:{fn}")
+        self.s.cmd(f"say {tag}_end")
+        for _ in range(200):
+            with open(self.log) as f:
+                f.seek(off)
+                text = f.read()
+            if f"{tag}_end" in text:
+                break
+            time.sleep(0.01)
+        lines = [m.group(1) for l in text.splitlines() if (m := SAY_RE.search(l))]
+        b = lines.index(f"{tag}_begin")
+        e = lines.index(f"{tag}_end")
+        if "Unknown function" in out or "Unknown or incomplete" in out:
+            raise RuntimeError(f"server could not run mcaml:{fn}: {out}")
+        return lines[b + 1:e]
+
+    def get(self, name):
+        out = self.s.cmd(f"scoreboard players get {name} vars")
+        m = re.search(r" has (-?\d+) \[", out)
+        return int(m.group(1)) if m else None   # None = unset
+
+    def all_scores(self):
+        out = self.s.cmd("scoreboard players list")
+        m = re.search(r"tracked entit[a-z/]*: (.*)$", out, re.S)
+        if not m:
+            return {}
+        names = [n.strip() for n in m.group(1).split(", ") if n.strip()]
+        return {n: v for n in names if (v := self.get(n)) is not None}
+
+
+def sim_run(d, fns, init_scores):
+    sim.DIR = d
+    w = sim.World()
+    w.scores.clear()
+    w.scores.update(init_scores)
+    for fn in fns:
+        sim.run_function(w, fn)
+    return w
+
+
+# ---------------------------------------------------------------- modes
+def mode_functions(a, g):
+    d = os.path.abspath(a.build_dir)
+    files = g.install(d)
+    fns = sorted(a.only or files)
+    rng = random.Random(a.seed)
+    bad = checked = skipped = 0
+    for fn in fns:
+        r = subprocess.run([MCVERIFY, "slots", d, fn], capture_output=True, text=True)
+        if r.returncode != 0:
+            skipped += 1
+            continue
+        names = r.stdout.split()
+        trials = []
+        for i in range(a.trials):
+            pick = (lambda: rng.choice(EDGE)) if i % 2 else (lambda: rng.randint(-2**31, 2**31 - 1))
+            t = {n: pick() for n in names}
+            if "$c256" in t:
+                t["$c256"] = 256
+            trials.append(t)
+        inp = "".join(" ".join(f"{k}={v}" for k, v in t.items()) + "\n" for t in trials)
+        lr = subprocess.run([MCVERIFY, "eval", d, fn], input=inp, capture_output=True, text=True)
+        lean = []
+        for line in lr.stdout.splitlines():
+            sl, _, ef = line.partition("\t")
+            vals = {k: int(v) for k, v in (kv.split("=", 1) for kv in sl.split(" ") if kv)}
+            says = [x[4:] for x in (ef.split("\x1f") if ef else []) if x.startswith("say ")]
+            lean.append((vals, says))
+        for t, (lv, ls) in zip(trials, lean):
+            g.reset(files)
+            for k, v in t.items():
+                g.s.cmd(f"scoreboard players set {k} vars {v}")
+            gs = g.run(fn)
+            gv = {k: g.get(k) for k in names}
+            w = sim_run(d, [fn], t)
+            sv = {k: w.scores.get(k) for k in names}
+            ss = list(w.say)
+            if not (gv == lv == sv and gs == ls == ss):
+                bad += 1
+                diff = {k: {"server": gv[k], "lean": lv.get(k), "sim": sv[k]}
+                        for k in names if not (gv[k] == lv.get(k) == sv[k])}
+                print(f"MISMATCH {fn}: inputs={t}\n  {diff}"
+                      + (f"\n  say server={gs} lean={ls} sim={ss}" if not (gs == ls == ss) else ""))
+                break
+        checked += 1
+    print(f"{checked} functions x {a.trials} trials (server/sim/Lean), "
+          f"{skipped} outside the Lean subset, {bad} mismatching")
+    return 1 if bad else 0
+
+
+def mode_suite(a, g):
+    d = os.path.abspath(a.build_dir)
+    files = g.install(d)
+    g.reset(files)
+    t0 = time.time()
+    gs = []
+    for fn in a.init + [a.entry]:
+        gs += g.run(fn)
+    secs = time.time() - t0
+    gv = g.all_scores()
+    w = sim_run(d, a.init + [a.entry], {"$c256": 256})
+    sv = dict(w.scores)
+    keys = sorted(set(gv) | set(sv))
+    diffs = {k: (gv.get(k), sv.get(k)) for k in keys if gv.get(k) != sv.get(k)}
+    say_ok = gs == list(w.say)
+    print(f"{a.entry}: server ran in {secs:.2f}s; {len(gv)} scores, {len(gs)} say lines")
+    for k in ("$pass", "$fail", "$ret"):
+        if k in gv or k in sv:
+            print(f"  {k}: server={gv.get(k)} sim={sv.get(k)}")
+    if diffs:
+        print(f"  SCORE MISMATCHES (server, sim): {dict(list(diffs.items())[:25])}")
+    if not say_ok:
+        print(f"  SAY MISMATCH:\n    server={gs[:20]}\n    sim={list(w.say)[:20]}")
+    if not diffs and say_ok:
+        print("  server and sim.py agree on every score and say line")
+    return 1 if diffs or not say_ok else 0
+
+
+# Entries their checkers drive across ticks with specific inputs: covered by
+# `ticks` mode on the real scheduler, not by a single cold run.
+TICK_DRIVEN = {"stress_loop", "async_sum"}
+
+
+def canary_entries(checker_src: str) -> list[str]:
+    """Entry functions a tools/sim_check_*.py checker runs: literal
+    `run_function(w, "x")` calls plus `("x", <int>)` expectation tuples."""
+    names = re.findall(r'run_function\(\s*\w+,\s*"([A-Za-z0-9_]+)"', checker_src)
+    names += re.findall(r'^\s*\("([A-Za-z0-9_]+)",\s*-?\d+\)', checker_src, re.M)
+    out = []
+    for n in names:
+        if n != "__globals_init" and n not in out:
+            out.append(n)
+    return out
+
+
+def mode_canary(a, g):
+    """Every entry of every canary suite (tools/verify_canary.py), each from a
+    clean state with `__globals_init` first when the build has one: full
+    score + say comparison, server vs sim.py."""
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import verify_canary as vc
+    bad = total = 0
+    for _srcs, outdir, checker in vc.SUITES:
+        d = os.path.join(a.build_root, os.path.basename(outdir))
+        if not os.path.isdir(d):
+            print(f"skip {d} (not built)")
+            continue
+        files = g.install(d)
+        entries = canary_entries(open(os.path.join(REPO, checker)).read())
+        init = ["__globals_init"] if "__globals_init" in files else []
+        for e in entries:
+            if e not in files or e in TICK_DRIVEN:
+                continue
+            total += 1
+            g.reset(files)
+            gs = []
+            for fn in init + [e]:
+                gs += g.run(fn)
+            gv = g.all_scores()
+            try:
+                w = sim_run(d, init + [e], {"$c256": 256})
+            except Exception as ex:  # noqa: BLE001 — report, keep sweeping
+                bad += 1
+                print(f"SIM CRASH {os.path.basename(d)}:{e}: {type(ex).__name__}: {ex}"
+                      f"  (server: $ret={gv.get('$ret')}, say={gs[:3]})")
+                continue
+            sv = dict(w.scores)
+            diffs = {k: (gv.get(k), sv.get(k)) for k in sorted(set(gv) | set(sv))
+                     if gv.get(k) != sv.get(k)}
+            if diffs or gs != list(w.say):
+                bad += 1
+                print(f"MISMATCH {os.path.basename(d)}:{e} (server, sim): "
+                      f"{dict(list(diffs.items())[:10])}"
+                      + ("" if gs == list(w.say) else f"\n   say server={gs[:6]} sim={list(w.say)[:6]}"))
+    print(f"{total} canary entry points: server vs sim.py, {bad} mismatching")
+    return 1 if bad else 0
+
+
+def gametime(g) -> int:
+    return int(re.search(r"(-?\d+)", g.s.cmd("time query gametime")).group(1))
+
+
+def mode_ticks(a, g):
+    """Run an entry, then let the REAL tick scheduler run (unfrozen, 20 TPS)
+    until SLOT=VAL; scheduled continuations (`schedule … 1t`) and tick_guard
+    yields execute exactly as in a world."""
+    d = os.path.abspath(a.build_dir)
+    files = g.install(d)
+    g.reset(files)
+    slot, want = a.until.split("=")
+    for fn in a.init:
+        g.run(fn)
+    for kv in a.set:
+        k, v = kv.split("=")
+        g.s.cmd(f"scoreboard players set {k} vars {v}")
+    t0, g0 = time.time(), gametime(g)
+    g.run(a.start)
+    g.s.cmd("tick unfreeze")
+    try:
+        while g.get(slot) != int(want):
+            if gametime(g) - g0 > a.max_ticks or time.time() - t0 > a.max_seconds:
+                print(f"FAIL: {slot}={g.get(slot)} after {gametime(g) - g0} ticks, "
+                      f"{time.time() - t0:.0f}s wall (is the server ticking?)")
+                return 1
+            time.sleep(0.01)
+    finally:
+        g.s.cmd("tick freeze")
+    ticks = gametime(g) - g0
+    print(f"{a.start}: {slot}={want} after {ticks} real ticks "
+          f"({time.time() - t0:.2f}s wall)")
+    rc = 0
+    for kv in a.expect:
+        k, v = kv.split("=")
+        got = g.get(k)
+        ok = got == int(v)
+        rc |= not ok
+        print(f"  {k} = {got} {'OK' if ok else f'FAIL (want {v})'}")
+    return rc
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="mode", required=True)
+    f = sub.add_parser("functions")
+    f.add_argument("build_dir")
+    f.add_argument("--trials", type=int, default=10)
+    f.add_argument("--seed", type=int, default=1)
+    f.add_argument("--only", nargs="*")
+    s = sub.add_parser("suite")
+    s.add_argument("build_dir")
+    s.add_argument("--entry", required=True)
+    s.add_argument("--init", nargs="*", default=[])
+    c = sub.add_parser("canary")
+    c.add_argument("build_root", help="dir holding the canary build_* dirs")
+    t = sub.add_parser("ticks")
+    t.add_argument("build_dir")
+    t.add_argument("--start", required=True)
+    t.add_argument("--until", required=True)
+    t.add_argument("--init", nargs="*", default=[])
+    t.add_argument("--set", nargs="*", default=[], help="SLOT=VAL before start")
+    t.add_argument("--expect", nargs="*", default=[], help="SLOT=VAL after")
+    t.add_argument("--max-ticks", type=int, default=2000)
+    t.add_argument("--max-seconds", type=float, default=180)
+    a = ap.parse_args()
+    g = Ground()
+    return {"functions": mode_functions, "suite": mode_suite, "canary": mode_canary,
+            "ticks": mode_ticks}[a.mode](a, g)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

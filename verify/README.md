@@ -157,6 +157,62 @@ throws, `operation` creates both operands as 0) and lets a failing command
 continue with the next line, as vanilla does. The Lean model still assumes
 every slot is set on entry, so `diff_sim.py` initializes all slots.
 
+## Ground truth: headless vanilla server (`server/`, `diff_server.py`)
+
+A real dedicated 26.3 server (no client, no rendering) runs the same files,
+so the semantics are checked against the actual engine, not just its source.
+EULA accepted by the repository owner (explicit permission, 2026-12-08).
+
+```
+python3 verify/server/mcserver.py start            # ~5 s; reused if running
+python3 verify/diff_server.py functions BUILD_DIR  # server / sim.py / Lean, per function
+python3 verify/diff_server.py suite BUILD_DIR --init __globals_init --entry run_all
+python3 verify/diff_server.py canary BUILD_ROOT    # every canary entry point
+python3 verify/diff_server.py ticks BUILD_DIR --start FN --until SLOT=VAL ...
+python3 verify/server/mcserver.py stop
+```
+
+Runtime files (jar, world, logs) live in `verify/.mcserver/` (git-ignored).
+Config: flat world, RCON on 127.0.0.1 with a random password and ports,
+ticks frozen between tests, `pause-when-empty-seconds=0` (otherwise an
+empty server stops ticking after 60 s and `schedule` never fires),
+`max_command_sequence_length` raised. Each test starts from the state
+`sim.World()` and the packer's `init.mcfunction` give: no scores except
+`$c256 = 256`, empty `mcaml:*` storage.
+
+Measured on this machine: startup ~5 s; ~0.25 ms per RCON command; idle
+CPU ~0.3 %; ~1 GB heap reserved; 126 MB on disk.
+
+RCON quirk (decompiled `RconClient`): vanilla reads ONE packet per
+1460-byte socket read and drops the connection otherwise, so requests are
+never pipelined; long responses arrive in 4096-char chunks.
+
+Results (2026-12-08):
+
+* `functions`: tests/ops + tests/sim_regress (40 trials each) and the 84
+  stage-1 functions of four compiled suites (10 trials each): server,
+  sim.py and the Lean model agree everywhere, including every row of the
+  validation table above.
+* `suite`: the whole main test suite on the real server: 66/66 checks pass,
+  all 60 final scores and every `say` line identical to sim.py.
+* `canary`: 27 entry points across the 11 canary suites (storage, macros,
+  recursion, closures, partial application, regression cases): identical.
+* `ticks`: both cross-tick loops complete on the real scheduler with the
+  expected results: `stress_loop` in 9 ticks ($ret 16392449), `async_sum`
+  in 23 ticks ($ret 1800030000, exit branch ran once).
+* Load-time rules the models did not have: a single invalid line makes
+  vanilla reject the WHOLE function file (it then silently does not
+  exist). Found: `add`/`remove` amounts must be >= 0 (the Lean parser now
+  rejects negatives; codegen only emits non-negative amounts).
+* **Packer incompatible with 26.x**: `tools/pack_datapack.py`'s
+  `init.mcfunction` uses `gamerule maxCommandChainLength`, which 26.x
+  renamed to `max_command_sequence_length`; the line fails to parse, so
+  `init` fails to load and the `#minecraft:load` tag with it. On 26.3 a
+  packed datapack gets no `vars` objective and no `$c256`. (The pack
+  itself is accepted despite advertising formats 41-81; 26.3's data format
+  is 121.) Not fixed here: the right fix depends on which game versions the
+  packer should support.
+
 ## Results so far
 
 * `mcequiv.py cases`: 17/17 as expected. Proved: relu as `max(0,x)` (2
