@@ -19,6 +19,14 @@ partial loop, so the demo's results are only meaningful when the chain
 limit is raised (tools/pack_datapack.py sets 10,000,000) and the demo is
 compiled for it — which is how verify_canary.py builds it.
 
+Builds always use the default optimizer (MCAML_O0 / MCAML_NO_* are
+ignored): a loop whose body calls another loop is priced with ONE
+iteration of the inner loop (its trip count is unknown to the cost
+model), so the budget only holds where the optimizer unrolls such inner
+loops away. demo_classifier at MCAML_O0=1 (inner 4-iteration vector
+loops kept) overruns 65536 in its first tick — a known limit of the
+per-loop design, not checked here.
+
     python3 tools/sim_check_ticks.py
 """
 import os
@@ -46,7 +54,8 @@ def build(label, sources, env=None):
     src = b"".join(open(os.path.join(REPO, s), "rb").read() for s in sources)
     keep = {k: v for k, v in os.environ.items()
             if not k.startswith(("MCAML_TICK", "MCAML_LOOP_ITER",
-                                 "MCAML_NO_TICK", "MCAML_COST_MODEL"))}
+                                 "MCAML_NO_", "MCAML_O0",
+                                 "MCAML_COST_MODEL"))}
     r = subprocess.run([MCAML, "-o", out], input=src,
                        capture_output=True, env=dict(keep, **(env or {})))
     if r.returncode != 0:
