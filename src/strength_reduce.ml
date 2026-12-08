@@ -732,10 +732,10 @@ let may_reenter ?fn_table (cfg : cfg_func) : bool =
       List.exists (function
         | ICall (_, h, _) -> reaches h
         | IApply _ -> true
-        | _ -> false) b.instrs
-      || (match b.term with
-          | TTail (h, _) when h <> g.fname -> reaches h
-          | _ -> false)) g.blocks
+        | _ -> false) b.instrs) g.blocks
+    (* TTail is not followed: it is always a self tail call (cfg_build
+       emits it only for TCO'd self-recursion; monomorphize retargets
+       it to the clone), so it never leaves [g]. *)
   in
   Array.exists (fun (b : block) ->
     List.exists (function

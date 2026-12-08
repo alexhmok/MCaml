@@ -34,6 +34,9 @@ def main() -> int:
         ("pa_capture", 16),
         ("sr_param_stride", 422),     # latch read clobbered param_N: 404
         ("sr_reenter", 30),           # re-entry reset the carrier: 60
+        ("sr_factory", 154),          # re-entry via a closure (IApply): 244
+        ("sr_mutual", 26),            # re-entry via another function: 20
+        ("sr_tailback", 66),          # callee tail-calls the loop: 120
     ]
 
     ok = True

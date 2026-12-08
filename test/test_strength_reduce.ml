@@ -13,8 +13,9 @@
    - the latch increment never reads a raw param_N (a non-tail call in
      the body overwrites it): a param stride goes through a preheader
      $ref_ copy;
-   - a function that may re-enter itself through a non-tail call is
-     not rewritten (its global carrier would be re-initialised). *)
+   - a function that may re-enter itself through a non-tail call
+     (directly, via another function, or via any closure application)
+     is not rewritten (its global carrier would be re-initialised). *)
 
 open Cfg
 open Cfg_fixtures
@@ -142,6 +143,22 @@ let check_reenter () =
   let self_call = [ IConst ("z0", 0); ICall (None, "f", [ "z0" ]) ] in
   let f = loop ~call:self_call () in
   Alcotest.(check bool) "self call: no rewrite" false (Strength_reduce.run f);
+  let f = loop ~call:self_call () in
+  let tbl = Hashtbl.create 2 in
+  Hashtbl.replace tbl "f" f;
+  Alcotest.(check bool) "self call with table: no rewrite" false
+    (Strength_reduce.run ~fn_table:tbl f);
+  (* Closure application in the body: treated as reaching anything. *)
+  let f = loop ~call:[ IConst ("z0", 0); IApply (None, "clo", [ "z0" ]) ] () in
+  Alcotest.(check bool) "IApply in body: no rewrite" false
+    (Strength_reduce.run ~fn_table:(Hashtbl.create 1) f);
+  (* Closure application in a callee. *)
+  let f = loop ~call:call_g () in
+  let tbl = Hashtbl.create 2 in
+  Hashtbl.replace tbl "g"
+    (mk_func ~fname:"g" [ mk_block 0 [ IApply (None, "clo", []) ] TRet ]);
+  Alcotest.(check bool) "IApply in callee: no rewrite" false
+    (Strength_reduce.run ~fn_table:tbl f);
   (* Indirect: f calls g, g calls f. *)
   let f = loop ~call:call_g () in
   let tbl = Hashtbl.create 2 in
