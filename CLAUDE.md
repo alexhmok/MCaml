@@ -2,6 +2,8 @@
 
 A small ML-like language that compiles to Minecraft `.mcfunction` files. Written in OCaml. Target use case: eventually implementing microGPT-style ML inference in-game.
 
+Language semantics and the runtime contract are specified in `docs/SPEC.md`; every rule there cites the test that pins it (`scripts/tests/spec_pins.mcaml` + `tools/sim_check_spec.py` hold the pins written for it). Change a rule and its test together.
+
 ## Pipeline
 
 ```
