@@ -96,7 +96,12 @@ partial def parseCmd : List String → P Cmd
 
 /-- Accumulate `execute` subcommands until `run` or end of line. -/
 partial def parseExec (acc : List Sub) : List String → P Cmd
-  | [] => if acc.isEmpty then fail "empty execute" else pure (.exec acc.reverse none)
+  | [] =>
+      -- Without `run`, the chain must END in a condition (it is the
+      -- executable); `execute store …` alone is an incomplete command.
+      match acc with
+      | .cond .. :: _ => pure (.exec acc.reverse none)
+      | _ => fail "execute without run must end in an if/unless condition"
   | "run" :: rest => do
       let c ← parseCmd rest
       match c, acc.any (fun | .storeResult _ | .storeSuccess _ => true | _ => false) with

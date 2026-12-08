@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "a store gated by a failing intermediate condition does NOT fire (BuildContexts: no sources, no callback); dropping the gate changes $ret"
+}

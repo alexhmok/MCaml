@@ -71,7 +71,8 @@ duplicate terms): 25 commands exhausted memory; step-wise it takes ~1 s.
 ### Trusted base
 
 * the Lean kernel;
-* `Mcf/Sem.lean` — the semantics (THE thing to validate against the game);
+* `Mcf/Sem.lean` — the semantics, checked against the decompiled server
+  (see "Validation against the decompiled server");
 * `Mcf/Parse.lean` + `native_decide`: the generated file checks
   `resolvePair refFiles candFiles FN = .ok (ref, cand, names)` with
   `native_decide`, which trusts Lean's compiler (`#print axioms verified`
@@ -90,49 +91,85 @@ Not trusted: `Mcf/Print.lean`, `mcverify`'s generator, `mcequiv.py`,
 rejected); `say`; literal storage writes as opaque effects. Only the `vars`
 objective.
 
+Precondition beyond `$c256`: every slot is SET on entry (vanilla treats an
+unset score differently in conditions; see the validation table).
+
 Not yet: storage reads (`data get`, frame save/restore helpers), macros
 (`$…` lines, `with storage`), recursion/loops, `schedule`. On the four main
 test suites ~84 of ~460 functions fall inside the subset; calls through
 `_callN` save/restore helpers and the array macro getters are the next
 coverage targets.
 
-## Semantics edge cases
+## Validation against the decompiled server
 
-Measured in-game: floor `/=` and `%=` (2026-07-07), int32 wraparound.
+Minecraft 26.3 (Sep 2026) ships unobfuscated. The semantics in
+`Mcf/Sem.lean` were checked line-by-line against its server jar decompiled
+with Vineflower 1.12.0 (the jar and decompiled sources are NOT in the repo:
+Minecraft's EULA forbids redistributing them; see "Reproducing" below).
 
-UNVERIFIED (modelled to agree with sim.py; pin in-game before trusting a
-rewrite that depends on them):
+| Behaviour | Server source (26.3, Mojang names) | Model |
+|---|---|---|
+| `+= -= *=` wrap; `<` `>` are `Math.min/max`; `><` swaps | `commands.arguments.OperationArgument.getSimpleOperation` / `getOperation` | `applyOp`, `.op d .swap k` |
+| `/=` is `Mth.floorDiv` = `Math.floorDiv` | `OperationArgument`, `util.Mth.floorDiv` | `fdiv` |
+| `%=` is `Mth.positiveModulo` = `Math.floorMod` | `OperationArgument`, `util.Mth.positiveModulo(int,int)` | `fmod` (`bvsmod`) |
+| `/=` or `%=` by zero **throws** `arguments.operation.div0` before writing: target unchanged, so MCaml's `d = a; d /= b` gives `a / 0 = a` | `OperationArgument` (`ERROR_DIVIDE_BY_ZERO`) | `.op` with `divLike` |
+| Command result = `CommandResponseTracker.totalValue` = the target's new value (set/add/remove/operation); never throws on 0 for these (no `onZero` handler) | `server.commands.ScoreboardCommand.{setScore,addScore,removeScore,performOperation}`, `CommandResponseTracker.sendFeedback` | result field of `step` |
+| `store result/success` writes `result` / `success ? 1 : 0` via the command callback | `server.commands.ExecuteCommand.storeValue` | `applyStores` |
+| A failing INTERMEDIATE `if/unless` yields no sources: nothing runs and **no store fires** (target keeps its value) | `commands.execution.tasks.BuildContexts.execute` | `fired` flag |
+| A final command that throws reports `(false, 0)` to the callback; a terminal `if score` passes with result 1, else throws | Brigadier `ContextChain.runExecutable`; `ExecuteCommand.addConditional` | `.exec subs none` |
+| `return run X`, once reached, discards the frame BEFORE `X` runs (the function returns even if `X` fails); a skipped `return run` (earlier condition false) does nothing | `server.commands.ReturnCommand$ReturnFromCommandCustomModifier` | `.retRun` |
+| `execute if/unless score` on an UNSET score is false (so `unless` passes); `operation`/`add` create unset scores as 0; `scoreboard players get` on unset throws | `ExecuteCommand.checkScore`, `ScoreboardCommand.getScore`, `Scoreboard.getOrCreatePlayerScore` | NOT modelled: precondition "every slot set on entry" |
 
-* `x /= 0` and `x %= 0` give 0. Vanilla may instead fail the command and
-  leave `x` unchanged.
-* `execute store … <failing condition>` stores 0 (both modes).
-* `execute store result … if score …` (terminal condition, no `run`)
-  stores 1. **sim.py stores 0** (see below).
+Still to confirm by running a server (not just reading): nothing in the table
+is contradicted by the in-game measurements so far (floor `/=` `%=`,
+2026-07-07). A headless dedicated server driven over its console would turn
+the table into an automated differential test.
 
-## Known sim.py divergences (found by diff_sim.py)
+### Reproducing
 
-All three are latent for current codegen (it never emits these forms) but
-matter for hand-written / LLM candidates; `tests/sim_divergent/` reproduces
-them:
+Java 25+ (`brew install openjdk`), then: fetch the 26.3 server jar from
+Mojang's version manifest (verify its SHA-1), extract the inner jar
+`META-INF/versions/26.3/server-26.3.jar`, and decompile the classes above
+with `java -jar vineflower.jar -e=<inner jar> <class dir> <out dir>`.
+Brigadier is bundled under `META-INF/libraries/com/mojang/brigadier/`.
 
-1. Terminal `execute … if score X vars matches N` (no `run`) is not parsed by
-   sim.py: the condition is dropped, so `store success` records 1 always.
-2. Bounded `matches a..b` is always false in sim.py.
-3. `store result` of a terminal `if score` condition: sim.py 0, Lean 1
-   (vanilla believed 1, unverified).
+## sim.py bugs found and fixed (2026-12-07)
 
-sim.py also lacks `><` (swap).
+`diff_sim.py` found six places where sim.py disagreed with the Lean model;
+the decompiled server sided with the model every time, and sim.py was fixed
+to match (`tests/sim_regress/semantics.mcfunction` pins all six; the canary's
+11 suites still pass). Items 4 and 5 could affect real programs; the rest
+were latent for current codegen but matter for hand-written / LLM candidates.
+
+1. A terminal `execute … if score X vars matches N` (no `run`) was not
+   parsed: the condition was dropped, so `store success` always recorded 1.
+2. Bounded `matches a..b` was always false.
+3. `store result` of a terminal `if score` condition stored 0 (vanilla: 1).
+4. **Division / modulo by zero** wrote 0; vanilla throws and leaves the
+   target unchanged, so MCaml's `a / 0` and `a % 0` evaluate to `a`.
+   (`const_fold` already declines these folds, so compiled code was fine.)
+5. A store gated by a failing INTERMEDIATE condition stored 0; vanilla
+   fires no store at all.
+6. `><` (swap) was unsupported.
+
+sim.py now also models UNSET scores (conditions on them are false, `get`
+throws, `operation` creates both operands as 0) and lets a failing command
+continue with the next line, as vanilla does. The Lean model still assumes
+every slot is set on entry, so `diff_sim.py` initializes all slots.
 
 ## Results so far
 
-* `mcequiv.py cases`: 13/13 as expected — e.g. relu as `max(0,x)` (2 commands
-  vs 5), `classify3` as `matches` ranges (4 vs 11), `x%2 = x-(x/2)*2` under
-  floor semantics, `$c256` precondition, hand-inlined call, early `return
-  run`; refutations with concrete witnesses (`classify3` off-by-one at 10,
-  `x % -2` at -1, wrong relu at -1, swapped `say` order).
+* `mcequiv.py cases`: 17/17 as expected. Proved: relu as `max(0,x)` (2
+  commands vs 5), `classify3` as `matches` ranges (4 vs 11), `x%2 =
+  x-(x/2)*2` under floor semantics, `$c256` precondition, hand-inlined call,
+  early `return run`, a gated store as one chain vs nested `run execute`.
+  Refuted with concrete witnesses: `classify3` off-by-one at 10, `x % -2` at
+  -1, wrong relu at -1, swapped `say` order, a candidate assuming `a/0 = 0`,
+  a store whose gate was dropped.
 * `diff_sim.py`: 84 compiled functions × 40 trials and the operator edge-case
-  files in `tests/ops/` × 400 trials agree with sim.py, except the three
-  divergences above.
-* Known stage-3 case: `a % b = a - (a/b)*b` for SYMBOLIC `b ≠ 0` times out
-  in `bv_decide` even at 300 s (multiply/divide bit-blasting); needs a lemma,
-  not brute force.
+  files in `tests/ops/` and `tests/sim_regress/` agree with sim.py.
+* Stage-3 case: `a % b = a - (a/b)*b` holds for ALL `b` under the real
+  semantics (at `b = 0` both sides leave `a`; the earlier "counterexample
+  b = 0" came from the old, wrong div-by-zero model), but symbolic
+  multiply/divide exceeds `bv_decide`'s budget even at 300 s: it needs a
+  lemma, not brute force.

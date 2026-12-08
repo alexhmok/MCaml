@@ -21,8 +21,9 @@ import Mcf.Syntax
   `simp` symbolically executes a concrete program over a symbolic initial
   state: slot ids are `Nat` literals, decided by the built-in simprocs.
 
-  Edge cases marked UNVERIFIED are modeled to agree with `sim/sim.py` and
-  must still be pinned in-game (see verify/README.md).
+  Command semantics follow the decompiled 26.3 server (see verify/README.md,
+  "Validation against the decompiled server"). Not modelled: UNSET scores
+  (stage-1 precondition: every slot is set on entry).
 -/
 namespace Mcf
 
@@ -63,19 +64,24 @@ end St
 
 @[simp] def lit (v : Int) : Val := BitVec.ofInt 32 v
 
-/-- Floor division (`Math.floorDiv`, measured in-game 2026-07-07).
-    `MIN / -1` wraps to `MIN` (sdiv already does). Division by zero → 0
-    is UNVERIFIED (matches sim.py; vanilla may instead fail the command). -/
+/-- Floor division: `Mth.floorDiv` = `Math.floorDiv` (decompiled 26.3
+    `OperationArgument`; also measured in-game 2026-07-07). `MIN / -1` wraps to
+    `MIN` (sdiv already does). The zero-divisor case never reaches here: `/=`
+    by zero THROWS (`arguments.operation.div0`), see `step`. -/
 def fdiv (a b : Val) : Val :=
-  bif b == 0 then 0 else
   let q := a.sdiv b
   let r := a.srem b
   bif (r != 0) && (r.msb != b.msb) then q - 1 else q
 
-/-- Floor modulo (`Math.floorMod`): result takes the divisor's sign, which is
-    exactly SMT-LIB `bvsmod`. Modulo by zero → 0 is UNVERIFIED (sim.py). -/
-def fmod (a b : Val) : Val :=
-  bif b == 0 then 0 else a.smod b
+/-- Floor modulo: `Mth.positiveModulo` = `Math.floorMod` (decompiled 26.3);
+    takes the divisor's sign, exactly SMT-LIB `bvsmod`. Zero divisor: see
+    `fdiv`. -/
+def fmod (a b : Val) : Val := a.smod b
+
+/-- `/=` and `%=` throw on a zero divisor. -/
+@[simp] def divLike : Op → Bool
+  | .div | .mod => true
+  | _ => false
 
 @[simp] def applyOp : Op → Val → Val → Val
   | .assign, _, b => b
@@ -101,56 +107,105 @@ def fmod (a b : Val) : Val :=
       | .gt => y.slt x
       | .ge => y.sle x
 
-/-- Conjunction of all `if`/`unless` subcommands. -/
-@[simp] def condsHold (s : St) : List Sub → Bool
-  | [] => true
-  | .cond p c :: rest => (evalCond s c == p) && condsHold s rest
-  | _ :: rest => condsHold s rest
+/-- The `if`/`unless` subcommands of an `execute`, in order. -/
+@[simp] def condsOf : List Sub → List (Bool × Cond)
+  | [] => []
+  | .cond p c :: rest => (p, c) :: condsOf rest
+  | _ :: rest => condsOf rest
 
-/-- Apply every `store` subcommand (if `pc`) with the result/success.
-    Failed conditions store 0 for both modes: UNVERIFIED (sim.py). -/
-@[simp] def applyStores (pc : Bool) (r : Val) (ok : Bool) : List Sub → St → St
+@[simp] def holds (s : St) (pc : Bool × Cond) : Bool := evalCond s pc.2 == pc.1
+
+/-- All conditions hold. -/
+@[simp] def allHold (s : St) : List (Bool × Cond) → Bool
+  | [] => true
+  | x :: rest => holds s x && allHold s rest
+
+/-- All but the last condition hold. -/
+@[simp] def initHold (s : St) : List (Bool × Cond) → Bool
+  | [] => true
+  | x :: rest => match rest with
+    | [] => true
+    | _ :: _ => holds s x && initHold s rest
+
+/-- The last condition holds (vacuously true if there is none). -/
+@[simp] def lastHold (s : St) : List (Bool × Cond) → Bool
+  | [] => true
+  | x :: rest => match rest with
+    | [] => holds s x
+    | _ :: _ => lastHold s rest
+
+/-- Apply every `store` subcommand, when `fire`, with the result/success the
+    command's callback receives (`ExecuteCommand.storeValue`: `result` or
+    `success ? 1 : 0`). -/
+@[simp] def applyStores (fire : Bool) (r : Val) (ok : Bool) : List Sub → St → St
   | [], s => s
-  | .storeResult k :: rest, s => applyStores pc r ok rest (s.setIf pc k r)
+  | .storeResult k :: rest, s => applyStores fire r ok rest (s.setIf fire k r)
   | .storeSuccess k :: rest, s =>
-      applyStores pc r ok rest (s.setIf pc k (bif ok then 1 else 0))
-  | _ :: rest, s => applyStores pc r ok rest s
+      applyStores fire r ok rest (s.setIf fire k (bif ok then 1 else 0))
+  | _ :: rest, s => applyStores fire r ok rest s
+
+/-- Outcome of one command: new state, the result and success its callback
+    receives, and whether it was reached at all (`fired`). An `execute` whose
+    intermediate condition fails runs nothing and fires no callback, so its
+    stores are NOT written (decompiled 26.3 `BuildContexts.execute`: the fork
+    yields no sources). An executable that ran and threw reports `(false, 0)`
+    (Brigadier `ContextChain.runExecutable`). -/
+structure Outcome where
+  st : St
+  res : Val
+  ok : Bool
+  fired : Bool
 
 mutual
-/-- One command under path condition `pc`: new state, result, success. -/
-@[simp] def step (pc : Bool) : Cmd → St → St × Val × Bool
-  | .set k v, s => (s.setIf pc k (lit v), lit v, true)
-  | .add k v, s => let r := s.get k + lit v; (s.setIf pc k r, r, true)
-  | .remove k v, s => let r := s.get k - lit v; (s.setIf pc k r, r, true)
-  | .get k, s => (s, s.get k, true)
+/-- One command under path condition `pc`. -/
+@[simp] def step (pc : Bool) : Cmd → St → Outcome
+  | .set k v, s => ⟨s.setIf pc k (lit v), lit v, true, true⟩
+  | .add k v, s => let r := s.get k + lit v; ⟨s.setIf pc k r, r, true, true⟩
+  | .remove k v, s => let r := s.get k - lit v; ⟨s.setIf pc k r, r, true, true⟩
+  | .get k, s => ⟨s, s.get k, true, true⟩
   | .op d .swap k, s =>
       let a := s.get d; let b := s.get k
-      ((s.setIf pc d b).setIf pc k a, b, true)
+      ⟨(s.setIf pc d b).setIf pc k a, b, true, true⟩
   | .op d o k, s =>
-      let r := applyOp o (s.get d) (s.get k); (s.setIf pc d r, r, true)
-  | .exec subs run, s =>
-      let ok := condsHold s subs
-      let inner : St × Val × Bool := match run with
-        | some c => step (pc && ok) c s
-        | none => (s, 1, true)   -- terminal `if score …`: result 1
-      let r := bif ok then inner.2.1 else 0
-      let succ := ok && inner.2.2
-      (applyStores pc r succ subs inner.1, r, succ)
-  | .ret v, s => ({ s with halted := s.halted || pc }, lit v, true)
+      -- `/=`/`%=` by zero throw before writing: target unchanged, result 0.
+      let a := s.get d; let b := s.get k
+      let ok := !(divLike o && b == 0)
+      let r := applyOp o a b
+      ⟨s.setIf (pc && ok) d r, bif ok then r else 0, ok, true⟩
+  | .exec subs (some c), s =>
+      -- Intermediate conditions gate the command; a gated-off chain fires
+      -- nothing. Nested `run execute …` composes as one flattened chain.
+      let mid := allHold s (condsOf subs)
+      let o := step (pc && mid) c s
+      let fired := mid && o.fired
+      let r := bif o.ok then o.res else 0
+      ⟨applyStores (pc && fired) r o.ok subs o.st, r, o.ok, fired⟩
+  | .exec subs none, s =>
+      -- Terminal condition: earlier conditions are forks (gate), the last is
+      -- the executable (passes with 1, else throws → callback (false, 0)).
+      let cs := condsOf subs
+      let mid := initHold s cs
+      let t := lastHold s cs
+      let r : Val := bif t then 1 else 0
+      ⟨applyStores (pc && mid) r t subs s, r, t, mid⟩
+  | .ret v, s => ⟨{ s with halted := s.halted || pc }, lit v, true, true⟩
   | .retRun c, s =>
+      -- `ReturnFromCommandCustomModifier`: once reached, the frame is
+      -- discarded BEFORE the inner command runs, so the function returns
+      -- whether or not the inner command succeeds.
       let o := step pc c s
-      ({ o.1 with halted := o.1.halted || pc }, o.2.1, o.2.2)
+      ⟨{ o.st with halted := o.st.halted || pc }, o.res, o.ok, o.fired⟩
   | .call _ body, s =>
       -- A `return` inside the callee ends the callee only.
       let s' := runList pc body { s with halted := false }
-      ({ s' with halted := s.halted }, 0, true)
-  | .effect t, s => ({ s with out := s.out ++ [(pc, t)] }, 0, true)
+      ⟨{ s' with halted := s.halted }, 0, true, true⟩
+  | .effect t, s => ⟨{ s with out := s.out ++ [(pc, t)] }, 0, true, true⟩
 
 /-- Run commands in order under `pc`; once halted, later commands run under
     a false path condition (their effects are masked). -/
 @[simp] def runList (pc : Bool) : List Cmd → St → St
   | [], s => s
-  | c :: cs, s => runList pc cs (step (pc && !s.halted) c s).1
+  | c :: cs, s => runList pc cs (step (pc && !s.halted) c s).st
 end
 
 /-- Run a function body over `n` slots from a fresh, non-halted state. -/

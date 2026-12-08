@@ -24,7 +24,7 @@ namespace Mcf
 open Lean Meta Elab Tactic
 
 theorem runList_cons (pc : Bool) (c : Cmd) (cs : List Cmd) (s : St) :
-    runList pc (c :: cs) s = runList pc cs (step (pc && !s.halted) c s).1 := by
+    runList pc (c :: cs) s = runList pc cs (step (pc && !s.halted) c s).st := by
   simp [runList]
 
 theorem runList_nil (pc : Bool) (s : St) : runList pc [] s = s := by
@@ -95,7 +95,7 @@ def generalizeState : TacticM Unit := do
 syntax "mc_step_simp" : tactic
 macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
-      simp only [step, St.get, St.setIf, getAt, setAt, applyOp, lit, evalCond, condsHold,
+      simp only [step, St.get, St.setIf, getAt, setAt, applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
         applyStores, fdiv, fmod,
         Bool.true_and, Bool.and_true, Bool.false_and, Bool.and_false,
         Bool.not_false, Bool.not_true, Bool.true_or, Bool.or_true,

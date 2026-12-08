@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "store behind a gate: one chain vs nested run execute (same flattened chain)"
+}

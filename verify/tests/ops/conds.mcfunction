@@ -1,6 +1,6 @@
 # Comparisons, ranges, store success/result, guarded say.
 # (Terminal `… if score X vars matches N` with no `run` lives in
-# tests/sim_divergent/: sim.py mis-parses it, see verify/README.md.)
+# tests/sim_regress/.)
 execute store success score $c_eq vars if score param_0 vars = param_1 vars
 execute store success score $c_lt vars if score param_0 vars < param_1 vars
 execute store success score $c_le vars if score param_0 vars <= param_1 vars

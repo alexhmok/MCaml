@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "x /= 0 throws and leaves x unchanged (decompiled OperationArgument), so a/0 evaluates to a, not 0; a candidate assuming 0 is wrong at b = 0"
+}
