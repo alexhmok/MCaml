@@ -47,7 +47,7 @@ let reaches_back (fn_table : (string, Cfg.cfg_func) Hashtbl.t)
   go callee
 
 let compile_cfg_to_files
-    ?fn_table ?closure_layout (cfg : Cfg.cfg_func) : (string * string list) list =
+    ?fn_table ?closure_layout ?epilogue (cfg : Cfg.cfg_func) : (string * string list) list =
   Optimize.run ?fn_table cfg;
   (* F6a/F6b: loop_detect is only meaningful post-optimize (LICM/unroll/
      SROA have already run), and this is before regalloc — exactly the
@@ -55,6 +55,10 @@ let compile_cfg_to_files
      Optimize->Regalloc->Codegen sequence rather than adding a new
      whole-table pass. *)
   Closure_spec.check_hot_loop cfg;
+  (* 3a: tail calls to other functions -> TTail. After every pass that
+     reads TTail as a self loop, before regalloc/liveness so the dropped
+     call no longer pins any slot. Needs the whole table to vet callees. *)
+  Option.iter (fun fn_table -> Mutual_tail.run ~fn_table ?epilogue cfg) fn_table;
   Regalloc_cfg.alloc cfg;
   Codegen_cfg.emit ?closure_layout
     ?recursive_call:(if Sys.getenv_opt "MCAML_OUTLINE_HOT" = Some "0" then None

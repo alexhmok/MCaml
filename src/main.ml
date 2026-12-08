@@ -591,7 +591,9 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
   List.iter (fun name ->
     let cfg = Hashtbl.find fn_table name in
     if cfg.Cfg.is_template then () else
-    let files = Codegen.compile_cfg_to_files ~fn_table ~closure_layout cfg in
+    let files =
+      Codegen.compile_cfg_to_files ~fn_table ~closure_layout
+        ~epilogue:(any_dyn_heap_use && is_public_entry name) cfg in
     Layout.register_function_files name files;
     let files =
       if any_dyn_heap_use && is_public_entry name

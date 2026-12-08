@@ -37,6 +37,8 @@ SUITES = [
     (["scripts/tests/test_partial_app.mcaml"], "build_partial_app", "tools/sim_check_partial_app.py"),
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
+    (["scripts/tests/test_mutual_tail.mcaml"], "build_mutual_tail", "tools/sim_check_mutual_tail.py"),
+    (["scripts/tests/test_mutual_tail_heap.mcaml"], "build_mutual_tail_heap", "tools/sim_check_mutual_tail.py"),
 ]
 
 
