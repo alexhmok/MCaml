@@ -76,9 +76,13 @@ let const_def_in_prefix (prefix : instr list) (v : vreg) : int option =
   !result
 
 (* Collect every (pre-call instrs, args) pair where a caller block
-   contains an [ICall(_, target, args)]. The prefix is per CALL SITE,
-   not per block, so two calls in one block each see only their own
-   preceding instructions. Templates are skipped. *)
+   contains an [ICall(_, target, args)], or ends in a cross-function
+   [TTail(target, args)] (3a: Mutual_tail turns a caller's tail-position
+   call into one, and Phase 3 usually reaches the caller before its
+   __for helper; the whole block is that site's prefix). The prefix is
+   per CALL SITE, not per block, so two calls in one block each see only
+   their own preceding instructions. Templates are skipped; the helper's
+   own self-[TTail] back-edges are not call sites. *)
 let collect_call_sites
     (fn_table : (string, cfg_func) Hashtbl.t)
     (target : string)
@@ -94,7 +98,12 @@ let collect_call_sites
                acc := (List.rev !before, args) :: !acc
            | _ -> ());
           before := i :: !before
-        ) b.instrs
+        ) b.instrs;
+        (match b.term with
+         | TTail (f, args) when f = target && cfg.fname <> target
+                                && block_is_reachable cfg b ->
+             acc := (b.instrs, args) :: !acc
+         | _ -> ())
       ) cfg.blocks
   ) fn_table;
   !acc

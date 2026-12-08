@@ -17,6 +17,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "sim"))
 import sim  # noqa: E402
+import layout  # noqa: E402
 
 VANILLA_CHAIN = 65536
 DEEP = 5000
@@ -109,6 +110,16 @@ def main() -> int:
     entry = sim.load("loop_then")
     check("loop_then entry file ends with its budget reset",
           entry[-1].startswith("scoreboard players set $tick_iters_loop_then"), True)
+
+    # A for-loop in tail position still unrolls (regression: Mutual_tail
+    # turned the helper call into a TTail before the unroller looked for
+    # call sites, leaving a tick-guarded loop).
+    w = run("for_tail")
+    check("for_tail says (0 to 3: 3 iterations)", w.say.count("tail loop"), 3)
+    guarded = sorted(flat for flat, path in layout.files(sim.DIR).items()
+                     if flat.startswith("for_tail__for") and any(
+                         "$tick_iters_" in l for l in sim.load(path)))
+    check("for_tail helper unrolled (no tick guard)", guarded, [])
 
     # Deep mutual recursion at the stock vanilla chain limit.
     w = run("even_deep", (DEEP,), chain_limit=VANILLA_CHAIN)

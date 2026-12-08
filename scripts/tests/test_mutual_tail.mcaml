@@ -73,3 +73,11 @@ fun finish(acc: int): int = acc * 2 + is_odd(acc)          (* not a leaf: not in
 fun loop_then(n: int, acc: int): int =
   if n = 0 then finish(acc) else loop_then(n - 1, acc + n)
 fun into_loop(n: int): int = loop_then(n, 0)                 (* n=10: 111 *)
+
+(* --- a counted for-loop in tail position: the caller's call to its
+       __for helper becomes a cross-function tail call, and the unroller
+       must still find that call site (Unroll.collect_call_sites reads
+       TTail sites too). Unrolled = no $tick_iters guard on the helper. --- *)
+fun for_tail(): unit =
+  let a = [| 0; 0; 0; 0 |] in
+  for i = 0 to 3 do cmd! "say tail loop" done
