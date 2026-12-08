@@ -4,4 +4,7 @@ let () =
     @ Test_codegen_cfg.suite @ Test_deadval.suite
     @ Test_dominators.suite @ Test_liveness.suite
     @ Test_source_include.suite @ Test_parser_g4b.suite
-    @ Test_partial_app.suite @ Test_srcloc.suite @ Test_tick_split.suite)
+    @ Test_partial_app.suite @ Test_srcloc.suite @ Test_tick_split.suite
+    @ Test_regalloc.suite @ Test_m3a.suite @ Test_unroll.suite
+    @ Test_sroa.suite @ Test_strength_reduce.suite
+    @ Test_closure_spec.suite)
