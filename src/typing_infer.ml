@@ -159,6 +159,7 @@ let rec infer env e =
       (* E3: syntactic values generalize (§13.10 decision 3); expansive
          RHSes — `ref e` above all — stay monomorphic. *)
       let s1 = if is_value e1 then generalize env x t1 else mono t1 in
+      !on_bind x t1;
       infer ((x, s1) :: env) e2
 
   | If (cond, e1, e2) ->
@@ -552,6 +553,7 @@ let rec infer env e =
       let arm_tys =
         List.map (fun (p, body) ->
           let binds = check_pattern tscrut p in
+          List.iter (fun (n, t) -> !on_bind n t) binds;
           infer (List.map (fun (n, t) -> (n, mono t)) binds @ env) body)
           arms
       in

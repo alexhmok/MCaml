@@ -1429,3 +1429,17 @@ let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
     | _ -> ()
   ) params;
   normalize_to (Some "$ret") body
+(* Forget every table and counter above (language server re-analysis in
+   one process; the compiler itself runs once per process). *)
+let reset () : unit =
+  counter := 0;
+  arr_counter := 0;
+  Hashtbl.reset dyn_env;
+  Hashtbl.reset closure_env;
+  Hashtbl.reset closure_ref_env;
+  Hashtbl.reset arr_env;
+  Hashtbl.reset arr_dims;
+  Hashtbl.reset global_arr_env;
+  Hashtbl.reset global_arr_dims;
+  Hashtbl.reset ref_env;
+  last_mark := None

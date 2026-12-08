@@ -18,3 +18,4 @@ val fun_schemes :
 val generalize_fun : string -> Ast.typ list -> Ast.typ -> unit
 val instantiate_fun :
   Ast.typ option ref list * Ast.typ list * Ast.typ -> Ast.typ list * Ast.typ
+val reset_state : unit -> unit

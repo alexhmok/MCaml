@@ -10,3 +10,9 @@ val record_fields : (string, string * int * Ast.typ) Hashtbl.t
 
 (* True once build_sigs has registered every top-level function. *)
 val sigs_complete : bool ref
+
+(* Language server: called with each let/pattern binder and its type. *)
+val on_bind : (string -> Ast.typ -> unit) ref
+
+(* Empty every table above (re-analysis in one process). *)
+val reset_tables : unit -> unit

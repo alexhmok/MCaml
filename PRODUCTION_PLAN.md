@@ -147,6 +147,13 @@ this file tracks the larger program of work.
   `linol`) running lex→parse→alpha→typing per edit: diagnostics (from
   the located errors; better with 1d), hover types (typing tables),
   go-to-definition (alpha binder → Loc). Plug into `tools/vscode-mcaml`.
+  *Done (lane/6d-lsp):* `lsp/mcaml_lsp.exe` (yojson, hand-rolled
+  JSON-RPC); diagnostics cover the front end through knormal/cfg_build;
+  `tools/test_lsp.py` in verify_canary. Open: hover for `let`s inside
+  `for` bodies (for-helpers are not typed), multi-error diagnostics
+  once 1d lands, errors from the whole-program passes (inline /
+  closure_spec / monomorphize / closure_layout — internal-error
+  invariants plus `MCAML_STRICT_HOT`) are not reported.
 - **6e. REPL.** DONE (sim backend: `tools/repl.py`, tested by
   `tools/test_repl.py`; RCON backend still open). Accumulate defs, wrap each expression in a temp entry
   function, recompile, run in sim, print `$ret`. Later the same loop over

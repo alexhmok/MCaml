@@ -1,11 +1,11 @@
 {
   "name": "vscode-mcaml",
   "displayName": "MCaml",
-  "description": "Syntax highlighting and a simulator debugger for MCaml, a small ML-like language that compiles to Minecraft .mcfunction files.",
-  "version": "0.3.0",
+  "description": "Syntax highlighting, a language server client and a simulator debugger for MCaml, a small ML-like language that compiles to Minecraft .mcfunction files.",
+  "version": "0.4.0",
   "publisher": "mcaml",
   "engines": {
-    "vscode": "^1.60.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages",
@@ -130,9 +130,29 @@
           }
         ]
       }
-    ]
+    ],
+    "configuration": {
+      "title": "MCaml",
+      "properties": {
+        "mcaml.server.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start the MCaml language server (diagnostics, hover types, go to definition)."
+        },
+        "mcaml.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to mcaml_lsp.exe (built by `dune build` at _build/default/lsp/mcaml_lsp.exe). Empty: look up mcaml_lsp.exe on PATH."
+        }
+      }
+    }
   },
   "activationEvents": [
-    "onDebug"
-  ]
+    "onDebug",
+    "onLanguage:mcaml"
+  ],
+  "main": "./extension.js",
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
 }

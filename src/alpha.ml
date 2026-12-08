@@ -225,3 +225,8 @@ let h env d =
 
       (* 2. Rename body using new param names *)
       Fun (name, params', ret, g env' body)
+
+(* Restart binder numbering (language server re-analysis). *)
+let reset () =
+  counter := 0;
+  Hashtbl.reset source_names
