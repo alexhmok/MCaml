@@ -44,6 +44,14 @@ def main() -> int:
         else:
             print(f"OK: {name} = {got}")
 
+    # The two shape checks below assert that an optimization FIRED, so
+    # they only apply when that pass ran. MCAML_O0=1 disables every
+    # optimization pass (Cfg.pass_disabled); the values above are still
+    # checked in every mode.
+    def pass_off(flag):
+        return (os.environ.get("MCAML_O0") == "1"
+                or os.environ.get(flag) == "1")
+
     # sr_legit must still be strength-reduced, not just correct: the
     # carrier lives in a $ref_sr_* slot in the emitted commands.
     fired = False
@@ -52,7 +60,9 @@ def main() -> int:
             with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
                 if "$ref_sr_" in f.read():
                     fired = True
-    if fired:
+    if pass_off("MCAML_NO_SR"):
+        print("SKIP: sr_legit carrier check (strength reduction disabled)")
+    elif fired:
         print("OK: sr_legit carrier present ($ref_sr_*)")
     else:
         print("FAIL: no $ref_sr_* slot in sr_legit_inner files — "
@@ -67,7 +77,9 @@ def main() -> int:
             with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
                 body += f.read()
     mults = body.count("*=")
-    if mults == 3:
+    if pass_off("MCAML_NO_UNROLL"):
+        print("SKIP: unroll_stale shape check (unrolling disabled)")
+    elif mults == 3:
         print("OK: unroll_stale unrolled to 3 multiplies")
     else:
         print(f"FAIL: unroll_stale has {mults} '*=' (want exactly 3)")
