@@ -32,6 +32,19 @@ server and compare with sim.py and the Lean model.
       scheduler (its checkers re-enter the loop by hand), so this is the
       only end-to-end test of cross-tick behaviour.
 
+  diff_server.py chain-cases [CASES_DIR]
+      maxCommandChainLength calibration: every c_*.mcfunction in CASES_DIR
+      (default verify/tests/chain_cost) declares `# cost: N`, the commands
+      one top-level run of it uses. Checks the server hits the limit at N
+      and not at N+1, and that sim.py counts exactly N.
+
+  diff_server.py chain BUILD_DIR --entry FN [--init FN ...] [--set SLOT=VAL ...]
+      The same check on a compiled program (tools/MANUAL_TEST.md step 8):
+      sim.py's count N for FN (after the init functions) must be vanilla's:
+      at limit N the run completes (every score and say line as an
+      unlimited run) and uses the whole quota; at N+1 it does not hit the
+      limit; at N-1 it is cut off.
+
 The server is started on demand and left running (verify/server/mcserver.py
 stop` shuts it down). Exit 1 on any mismatch.
 """
@@ -117,11 +130,33 @@ class Ground:
                 break
             time.sleep(0.01)
         lines = [m.group(1) for l in text.splitlines() if (m := SAY_RE.search(l))]
+        # maxCommandChainLength: vanilla logs this when a run used up its
+        # quota (also when the quota ran out exactly on the last command).
+        body = text[text.index(f"{tag}_begin"):text.index(f"{tag}_end")]
+        self.limit_hit = "Command execution stopped due to limit" in body
         b = lines.index(f"{tag}_begin")
         e = lines.index(f"{tag}_end")
         if "Unknown function" in out or "Unknown or incomplete" in out:
             raise RuntimeError(f"server could not run mcaml:{fn}: {out}")
         return lines[b + 1:e]
+
+    def set_chain_limit(self, n):
+        """Set maxCommandChainLength under this version's rule name."""
+        new, old, _ = next(r for r in mcserver.GAMERULES
+                           if r[1] == "maxCommandChainLength")
+        out = self.s.cmd(f"gamerule {new} {n}")
+        if "now set" not in out and "set to" not in out:
+            self.s.cmd(f"gamerule {old} {n}")
+
+    def run_limited(self, fn, n):
+        """Run fn with maxCommandChainLength n; return (say lines, whether
+        the run hit the limit). The rule is restored afterwards."""
+        self.set_chain_limit(n)
+        try:
+            says = self.run(fn)
+        finally:
+            self.set_chain_limit(2147483647)
+        return says, self.limit_hit
 
     def get(self, name):
         out = self.s.cmd(f"scoreboard players get {name} vars")
@@ -453,6 +488,73 @@ def mode_packed(a, g):
     return 1 if bad else 0
 
 
+# --------------------------------------------------- maxCommandChainLength
+def mode_chain_cases(a, g):
+    d = os.path.abspath(a.cases_dir)
+    files = g.install(d)
+    bad = 0
+    for fn in sorted(f for f in files if f.startswith("c_")):
+        want = int(re.search(r"^# cost: (\d+)", files[fn], re.M).group(1))
+        w = sim_run(d, [fn], {"$c256": 256})
+        w2 = sim.World(chain_limit=None)
+        sim.run_function(w2, fn)
+        hits = {}
+        for n in (want, want + 1):
+            g.reset(files)
+            hits[n] = g.run_limited(fn, n)[1]
+        ok = hits[want] and not hits[want + 1] and w2.chain_count == want
+        bad += not ok
+        print(f"  {'ok ' if ok else 'BAD'} {fn}: cost {want}; server hit limit "
+              f"at {want}: {hits[want]}, at {want + 1}: {hits[want + 1]}; "
+              f"sim counts {w2.chain_count}")
+    print(f"chain-cases: {sum(f.startswith('c_') for f in files)} cases, {bad} mismatches")
+    return 1 if bad else 0
+
+
+def mode_chain(a, g):
+    d = os.path.abspath(a.build_dir)
+    files = g.install(d)
+    sets = [kv.split("=") for kv in a.set]
+
+    def prepare():
+        g.reset(files)
+        for fn in a.init:
+            g.run(fn)
+        for k, v in sets:
+            g.s.cmd(f"scoreboard players set {k} vars {v}")
+
+    # sim's count N (unlimited) and its final state.
+    sim.DIR = d
+    w = sim.World(chain_limit=None)
+    for fn in a.init:
+        sim.run_function(w, fn)
+    for k, v in sets:
+        w.scores[k] = int(v)
+    sim.run_function(w, a.entry)
+    n = w.chain_count
+    prepare()
+    full_say = g.run(a.entry)
+    full = g.all_scores()
+    rc = 0
+    for lim, want_hit, want_full in ((n, True, True), (n + 1, False, True),
+                                      (n - 1, True, False)):
+        prepare()
+        says, hit = g.run_limited(a.entry, lim)
+        same = g.all_scores() == full and says == full_say
+        ok = hit == want_hit and (same == want_full or not want_full and same)
+        if not want_full and same:
+            note = " (the dropped command had no visible effect)"
+        else:
+            note = ""
+        rc |= not ok
+        print(f"  limit {lim}: server hit limit={hit} (want {want_hit}), "
+              f"result {'complete' if same else 'cut off'}{note}"
+              f"{'' if ok else '  MISMATCH'}")
+    print(f"{a.entry}: sim.py counts {n}; "
+          + ("server agrees" if rc == 0 else "server DISAGREES"))
+    return rc
+
+
 def gametime(g) -> int:
     return int(re.search(r"(-?\d+)", g.s.cmd("time query gametime")).group(1))
 
@@ -522,10 +624,19 @@ def main():
     t.add_argument("--expect", nargs="*", default=[], help="SLOT=VAL after")
     t.add_argument("--max-ticks", type=int, default=2000)
     t.add_argument("--max-seconds", type=float, default=180)
+    cc = sub.add_parser("chain-cases")
+    cc.add_argument("cases_dir", nargs="?",
+                    default=os.path.join(HERE, "tests", "chain_cost"))
+    ch = sub.add_parser("chain")
+    ch.add_argument("build_dir")
+    ch.add_argument("--entry", required=True)
+    ch.add_argument("--init", nargs="*", default=[])
+    ch.add_argument("--set", nargs="*", default=[], help="SLOT=VAL before entry")
     a = ap.parse_args()
     g = Ground(a.mc)
     return {"functions": mode_functions, "suite": mode_suite, "canary": mode_canary,
-            "packed": mode_packed, "ticks": mode_ticks}[a.mode](a, g)
+            "packed": mode_packed, "ticks": mode_ticks,
+            "chain-cases": mode_chain_cases, "chain": mode_chain}[a.mode](a, g)
 
 
 if __name__ == "__main__":

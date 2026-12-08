@@ -1,0 +1,254 @@
+"""Fuzzer AST: one tree serves the printer (MCaml source), the reference
+evaluator (oracle.py) and the shrinker (shrink.py).
+
+Types are plain values:
+  'int' 'bool' 'float' 'unit' 'list'         (list = int list; float = Q16.16)
+  ('arr', n)   ('mat', r, c)                 (int elements)
+  ('ref', 'int'|'bool')
+  ('adt', name)                              (monomorphic, declared per program)
+  ('opt',)                                   (`int op`, the polymorphic decl at int)
+  ('rec', name)  ('tup', (t1, t2, ...))      (int/bool components)
+  ('fn', n)                                  (n int args -> int)
+
+A Node is (kind, type, attrs, children): attrs are non-node data (names,
+literals, patterns), children the sub-expressions. Kinds and layouts are
+listed in print_expr below.
+"""
+
+
+class Node:
+    __slots__ = ("k", "t", "a", "c")
+
+    def __init__(self, k, t, a=(), c=()):
+        self.k = k
+        self.t = t
+        self.a = tuple(a)
+        self.c = list(c)
+
+    def copy(self):
+        return Node(self.k, self.t, self.a, [ch.copy() for ch in self.c])
+
+    def walk(self):
+        yield self
+        for ch in self.c:
+            yield from ch.walk()
+
+
+class Func:
+    def __init__(self, name, params, ret, body, kind="plain"):
+        self.name = name
+        self.params = params        # [(name, type)]
+        self.ret = ret
+        self.body = body
+        self.kind = kind            # plain | entry | rec | loop | mutual | walk
+
+    def copy(self):
+        return Func(self.name, list(self.params), self.ret, self.body.copy(),
+                    self.kind)
+
+
+class Program:
+    def __init__(self):
+        self.adts = []      # (name, [(ctor, [field types])])
+        self.recs = []      # (name, [(field, type)])
+        self.use_opt = False
+        self.globals = []   # (name, [ints])
+        self.funcs = []     # [Func], definition order
+        self.entries = []   # names of entry functions (all `(int,int,int) -> int`)
+
+    def copy(self):
+        p = Program()
+        p.adts = [(n, [(c, list(ts)) for c, ts in cs]) for n, cs in self.adts]
+        p.recs = [(n, list(fs)) for n, fs in self.recs]
+        p.use_opt = self.use_opt
+        p.globals = [(n, list(v)) for n, v in self.globals]
+        p.funcs = [f.copy() for f in self.funcs]
+        p.entries = list(self.entries)
+        return p
+
+    def func(self, name):
+        for f in self.funcs:
+            if f.name == name:
+                return f
+        return None
+
+    def adt(self, name):
+        for n, cs in self.adts:
+            if n == name:
+                return cs
+        if name == "op":
+            return OPT_CTORS
+        raise KeyError(name)
+
+    def rec(self, name):
+        for n, fs in self.recs:
+            if n == name:
+                return fs
+        raise KeyError(name)
+
+
+OPT_CTORS = [("No", []), ("So", ["int"])]
+
+
+def type_str(t):
+    if isinstance(t, str):
+        return t
+    tag = t[0]
+    if tag == "arr":
+        return f"arr[int, {t[1]}]"
+    if tag == "mat":
+        return f"mat[int, {t[1]}, {t[2]}]"
+    if tag == "ref":
+        return f"ref {t[1]}"
+    if tag in ("adt", "rec"):
+        return t[1]
+    if tag == "opt":
+        return "int op"
+    if tag == "tup":
+        return "(" + " * ".join(type_str(x) for x in t[1]) + ")"
+    if tag == "fn":
+        if t[1] == 1:
+            return "int -> int"
+        return "(" + ", ".join(["int"] * t[1]) + ") -> int"
+    raise ValueError(t)
+
+
+def adt_of(t):
+    """Constructor-bearing type name for match/ctor: ('adt',n) or ('opt',)."""
+    return "op" if t[0] == "opt" else t[1]
+
+
+# --- printing --------------------------------------------------------------
+
+def lit(n):
+    return f"({n})" if n < 0 else str(n)
+
+
+def print_pat(p):
+    tag = p[0]
+    if tag == "w":
+        return "_"
+    if tag == "v":
+        return p[1]
+    if tag == "i":
+        return str(p[1])            # MINUS INT is a pattern atom
+    if tag == "c":
+        if not p[2]:
+            return p[1]
+        return f"{p[1]}(" + ", ".join(print_pat(x) for x in p[2]) + ")"
+    if tag == "tup":
+        return "(" + ", ".join(print_pat(x) for x in p[1]) + ")"
+    if tag == "rec":
+        return "{ " + "; ".join(f"{f} = {print_pat(x)}" for f, x in p[1]) + " }"
+    if tag == "nil":
+        return "[]"
+    if tag == "cons":
+        return f"({print_pat(p[1])} :: {print_pat(p[2])})"
+    if tag == "b":
+        return "true" if p[1] else "false"
+    raise ValueError(p)
+
+
+def print_expr(n):
+    k, a, c = n.k, n.a, n.c
+    P = print_expr
+    if k == "int":
+        return lit(a[0])
+    if k == "bool":
+        return "true" if a[0] else "false"
+    if k == "float":                     # a = (value as a Python float,)
+        txt = repr(abs(a[0]))
+        return f"(-{txt})" if a[0] < 0 else txt
+    if k == "conv":                      # a = ("to_int"|"to_float",), c = [e]
+        return f"{a[0]}({P(c[0])})"
+    if k == "unit":
+        return "()"
+    if k == "var":
+        return a[0]
+    if k == "bin":                       # a = (op,), c = [l, r]
+        return f"({P(c[0])} {a[0]} {P(c[1])})"
+    if k == "if":
+        return f"(if {P(c[0])} then {P(c[1])} else {P(c[2])})"
+    if k == "let":                       # a = (name,), c = [e1, e2]
+        return f"(let {a[0]} = {P(c[0])} in {P(c[1])})"
+    if k == "letref":                    # a = (name,), c = [init, body]
+        return f"(let {a[0]} = ref {P(c[0])} in {P(c[1])})"
+    if k == "letarr":                    # a = (name,), c = elems + [body]
+        els = "; ".join(P(x) for x in c[:-1])
+        return f"(let {a[0]} = [| {els} |] in {P(c[-1])})"
+    if k == "letmat":                    # a = (name, rows, cols), c = elems + [body]
+        r, cl = a[1], a[2]
+        rows = []
+        for i in range(r):
+            rows.append("[| " + "; ".join(P(x) for x in c[i * cl:(i + 1) * cl]) + " |]")
+        return f"(let {a[0]} = [| {'; '.join(rows)} |] in {P(c[-1])})"
+    if k == "letfn":                     # a = (name,), c = [lam, body]
+        return f"(let {a[0]} = {P(c[0])} in {P(c[1])})"
+    if k == "seq":
+        return "(" + "; ".join(P(x) for x in c) + ")"
+    if k == "say":
+        return f'cmd! "say {a[0]}"'
+    if k == "call":                      # a = (fname,), c = args
+        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+    if k == "deref":
+        return f"(!{a[0]})"
+    if k == "assign":                    # a = (refname,), c = [e]
+        return f"({a[0]} := {P(c[0])})"
+    if k == "aget":                      # a = (arr,), c = [idx]
+        return f"{a[0]}[{P(c[0])}]"
+    if k == "aset":                      # a = (arr,), c = [idx, v]
+        return f"({a[0]}[{P(c[0])}] := {P(c[1])})"
+    if k == "mget":
+        return f"{a[0]}[{P(c[0])}, {P(c[1])}]"
+    if k == "mset":
+        return f"({a[0]}[{P(c[0])}, {P(c[1])}] := {P(c[2])})"
+    if k == "for":                       # a = (var,), c = [lo, hi, body]
+        return f"(for {a[0]} = {P(c[0])} to {P(c[1])} do {P(c[2])} done)"
+    if k == "ctor":                      # a = (C,), c = fields
+        if not c:
+            return a[0]
+        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+    if k == "match":                     # a = pats, c = [scrut] + bodies
+        arms = " ".join(f"| {print_pat(p)} -> {P(b)}" for p, b in zip(a, c[1:]))
+        return f"(match {P(c[0])} with {arms})"
+    if k == "tuple":
+        return "(" + ", ".join(P(x) for x in c) + ")"
+    if k == "record":                    # a = fields (source order), c = values
+        return "{ " + "; ".join(f"{f} = {P(x)}" for f, x in zip(a, c)) + " }"
+    if k == "field":                     # a = (field,), c = [e]
+        return f"({P(c[0])}).{a[0]}"
+    if k == "nil":
+        return "[]"
+    if k == "cons":
+        return f"({P(c[0])} :: {P(c[1])})"
+    if k == "lam":                       # a = params, c = [body]
+        ps = ", ".join(f"{p}: int" for p in a)
+        return f"(fun ({ps}) -> {P(c[0])})"
+    if k == "callv":                     # a = (var,), c = args
+        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+    if k == "pa":                        # partial application, a = (fname,), c = supplied
+        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+    raise ValueError(k)
+
+
+def print_program(p):
+    out = []
+    for name, ctors in p.adts:
+        cs = []
+        for cn, fts in ctors:
+            if fts:
+                cs.append(f"{cn} of " + " * ".join(type_str(t) for t in fts))
+            else:
+                cs.append(cn)
+        out.append(f"type {name} = " + " | ".join(cs))
+    if p.use_opt:
+        out.append("type 'a op = No | So of 'a")
+    for name, fields in p.recs:
+        out.append(f"type {name} = {{ " +
+                   "; ".join(f"{f} : {type_str(t)}" for f, t in fields) + " }")
+    for name, vals in p.globals:
+        out.append(f"val {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
+    for f in p.funcs:
+        ps = ", ".join(f"{n}: {type_str(t)}" for n, t in f.params)
+        out.append(f"fun {f.name}({ps}): {type_str(f.ret)} =\n  {print_expr(f.body)}")
+    return "\n".join(out) + "\n"

@@ -464,12 +464,12 @@ class Debugger:
             if r['show_cmd']:
                 self.stop(None, cmd=line)
             elif r.get('label_bp') and bp is not None:
-                self.stop(f'Breakpoint {bp["id"]}, ')
+                self.stop(f'Breakpoint {bp["id"]}, ', kind='breakpoint',
+                          bp=bp)
             else:
                 self.stop('')
             return
-        if world.chain_limit is not None \
-                and world.chain_count >= world.chain_limit:
+        if sim.would_overrun(world, line):
             # This command would overrun maxCommandChainLength: stop with
             # the call stack intact; the world is the state after the
             # last command that fit. Resuming drops the rest of the chain.
@@ -477,7 +477,7 @@ class Debugger:
                      f'{world.chain_limit} used up; next command would '
                      f'overrun:')
             self.out(f'  {name}: {line}')
-            self.stop('Stopped in ')
+            self.stop('Stopped in ', kind='chain-limit')
             return
         if self.mode == 'stepi':
             self.stop(None, cmd=line)
@@ -485,7 +485,7 @@ class Debugger:
         if not sp:
             return
         if bp is not None:
-            self.stop(f'Breakpoint {bp["id"]}, ')
+            self.stop(f'Breakpoint {bp["id"]}, ', kind='breakpoint', bp=bp)
         elif self.mode == 'step' or (
                 self.mode == 'next' and len(fs) <= self.mode_depth):
             self.stop('')
@@ -523,7 +523,11 @@ class Debugger:
             self.out(f'[say] {w.say[self.said]}')
             self.said += 1
 
-    def stop(self, reason, cmd=None, show_src=True) -> None:
+    def stop(self, reason, cmd=None, show_src=True, kind='step',
+             bp=None) -> None:
+        """Stop here and hand control to the user. [kind] ('step',
+        'breakpoint' with [bp], 'chain-limit') is for front ends that
+        report stops structurally (sim/dap.py); the CLI prints [reason]."""
         self.cur_ev = self.ev
         fs = self.frames()
         self.sel = len(fs) - 1
