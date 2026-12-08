@@ -106,7 +106,7 @@ this file tracks the larger program of work.
 
 ## 5. Verification
 
-- **5a. Differential fuzzing.** Generate random well-typed programs
+- **5a. Differential fuzzing.** DONE (`tools/fuzz/`, see CLAUDE.md). Generate random well-typed programs
   (ints, bools, ifs, lets, tail and non-tail calls, arrays, refs, ADTs,
   lambdas), compile with default vs `MCAML_O0=1` (and each `MCAML_NO_*`
   toggle), run both in `sim.py`, compare `$ret` and `say` output. Every

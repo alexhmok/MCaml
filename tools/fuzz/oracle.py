@@ -1,0 +1,251 @@
+"""Reference evaluator for fuzzer programs (mcast trees).
+
+Models MCaml's intended semantics directly in Python: int32 wrap on every
+arithmetic result, floor `/` and `%`, strict `&&`/`||`, left-to-right
+evaluation, arrays by reference (params alias the caller's storage),
+`for i = lo to hi` exclusive of hi with bounds evaluated once.
+
+run(prog, entry, args) -> (ret, says, globals) or raises Budget when the
+program does more work than the fuzzer wants to simulate.
+"""
+import sys
+
+
+class Budget(Exception):
+    pass
+
+
+def wrap(n):
+    n &= 0xFFFFFFFF
+    return n - (1 << 32) if n & 0x80000000 else n
+
+
+def fdiv(a, b):
+    return wrap(a // b)
+
+
+def fmod(a, b):
+    return wrap(a % b)
+
+
+class Closure:
+    def __init__(self, params, body, env):
+        self.params, self.body, self.env = params, body, env
+
+
+class Partial:
+    def __init__(self, fname, supplied):
+        self.fname, self.supplied = fname, supplied
+
+
+class Eval:
+    def __init__(self, prog, budget=200_000):
+        self.p = prog
+        self.funcs = {f.name: f for f in prog.funcs}
+        self.globals = {n: [wrap(x) for x in v] for n, v in prog.globals}
+        self.says = []
+        self.steps = 0
+        self.budget = budget
+        self.rec_fields = {n: [f for f, _ in fs] for n, fs in prog.recs}
+
+    def tick(self):
+        self.steps += 1
+        if self.steps > self.budget:
+            raise Budget()
+
+    def lookup(self, env, name):
+        if name in env:
+            return env[name]
+        return self.globals[name]
+
+    def call(self, fname, args):
+        self.tick()
+        f = self.funcs[fname]
+        env = {pn: a for (pn, _), a in zip(f.params, args)}
+        return self.ev(f.body, env)
+
+    def apply(self, fv, args):
+        self.tick()
+        if isinstance(fv, Closure):
+            env = dict(fv.env)
+            env.update(zip(fv.params, args))
+            return self.ev(fv.body, env)
+        return self.call(fv.fname, list(fv.supplied) + list(args))
+
+    def ev(self, n, env):
+        k, a, c = n.k, n.a, n.c
+        E = self.ev
+        if k == "int":
+            return wrap(a[0])
+        if k == "bool":
+            return a[0]
+        if k == "unit":
+            return None
+        if k == "var":
+            return self.lookup(env, a[0])
+        if k == "bin":
+            x = E(c[0], env)
+            y = E(c[1], env)
+            op = a[0]
+            if op == "+":
+                return wrap(x + y)
+            if op == "-":
+                return wrap(x - y)
+            if op == "*":
+                return wrap(x * y)
+            if op == "/":
+                return fdiv(x, y)
+            if op == "%":
+                return fmod(x, y)
+            if op == "<":
+                return x < y
+            if op == "<=":
+                return x <= y
+            if op == ">":
+                return x > y
+            if op == ">=":
+                return x >= y
+            if op == "=":
+                return x == y
+            if op == "!=":
+                return x != y
+            if op == "&&":
+                return bool(x) and bool(y)
+            if op == "||":
+                return bool(x) or bool(y)
+            raise ValueError(op)
+        if k == "if":
+            return E(c[1], env) if E(c[0], env) else E(c[2], env)
+        if k in ("let", "letfn"):
+            v = E(c[0], env)
+            env2 = dict(env)
+            env2[a[0]] = v
+            return E(c[1], env2)
+        if k == "letref":
+            v = E(c[0], env)
+            env2 = dict(env)
+            env2[a[0]] = [v]
+            return E(c[1], env2)
+        if k in ("letarr", "letmat"):
+            vals = [E(x, env) for x in c[:-1]]
+            if k == "letmat":
+                cols = a[2]
+                vals = [vals[i:i + cols] for i in range(0, len(vals), cols)]
+            env2 = dict(env)
+            env2[a[0]] = vals
+            return E(c[-1], env2)
+        if k == "seq":
+            r = None
+            for x in c:
+                r = E(x, env)
+            return r
+        if k == "say":
+            self.says.append(a[0])
+            return None
+        if k == "call":
+            args = [E(x, env) for x in c]
+            return self.call(a[0], args)
+        if k == "deref":
+            return self.lookup(env, a[0])[0]
+        if k == "assign":
+            v = E(c[0], env)
+            self.lookup(env, a[0])[0] = v
+            return None
+        if k == "aget":
+            i = E(c[0], env)
+            arr = self.lookup(env, a[0])
+            if not 0 <= i < len(arr):
+                raise IndexError(f"{a[0]}[{i}]")
+            return arr[i]
+        if k == "aset":
+            i = E(c[0], env)
+            v = E(c[1], env)
+            arr = self.lookup(env, a[0])
+            if not 0 <= i < len(arr):
+                raise IndexError(f"{a[0]}[{i}]")
+            arr[i] = v
+            return None
+        if k == "mget":
+            i = E(c[0], env)
+            j = E(c[1], env)
+            return self.lookup(env, a[0])[i][j]
+        if k == "mset":
+            i = E(c[0], env)
+            j = E(c[1], env)
+            v = E(c[2], env)
+            self.lookup(env, a[0])[i][j] = v
+            return None
+        if k == "for":
+            lo = E(c[0], env)
+            hi = E(c[1], env)
+            for i in range(lo, hi):
+                self.tick()
+                env2 = dict(env)
+                env2[a[0]] = i
+                E(c[2], env2)
+            return None
+        if k == "ctor":
+            return (a[0], tuple(E(x, env) for x in c))
+        if k == "tuple":
+            return tuple(E(x, env) for x in c)
+        if k == "record":
+            vals = {f: E(x, env) for f, x in zip(a, c)}
+            return ("rec", vals)
+        if k == "field":
+            return E(c[0], env)[1][a[0]]
+        if k == "nil":
+            return ()
+        if k == "cons":
+            h = E(c[0], env)
+            t = E(c[1], env)
+            return (h,) + t
+        if k == "lam":
+            return Closure(list(a), c[0], dict(env))
+        if k == "pa":
+            return Partial(a[0], [E(x, env) for x in c])
+        if k == "callv":
+            fv = self.lookup(env, a[0])
+            args = [E(x, env) for x in c]
+            return self.apply(fv, args)
+        if k == "match":
+            v = E(c[0], env)
+            for pat, body in zip(a, c[1:]):
+                b = {}
+                if self.pmatch(pat, v, b):
+                    env2 = dict(env)
+                    env2.update(b)
+                    return E(body, env2)
+            raise RuntimeError("match failure")
+        raise ValueError(k)
+
+    def pmatch(self, p, v, b):
+        tag = p[0]
+        if tag == "w":
+            return True
+        if tag == "v":
+            b[p[1]] = v
+            return True
+        if tag == "i":
+            return v == p[1]
+        if tag == "c":
+            if v[0] != p[1]:
+                return False
+            return all(self.pmatch(sp, sv, b) for sp, sv in zip(p[2], v[1]))
+        if tag == "tup":
+            return all(self.pmatch(sp, sv, b) for sp, sv in zip(p[1], v))
+        if tag == "rec":
+            return all(self.pmatch(sp, v[1][f], b) for f, sp in p[1])
+        if tag == "nil":
+            return v == ()
+        if tag == "cons":
+            return len(v) > 0 and self.pmatch(p[1], v[0], b) and self.pmatch(p[2], v[1:], b)
+        raise ValueError(p)
+
+
+def run(prog, entry, args, budget=200_000):
+    sys.setrecursionlimit(20000)
+    ev = Eval(prog, budget)
+    ret = ev.call(entry, [wrap(x) for x in args])
+    if isinstance(ret, bool):
+        ret = int(ret)
+    return ret, ev.says, {n: list(v) for n, v in ev.globals.items()}, ev.steps
