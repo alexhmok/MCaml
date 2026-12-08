@@ -469,8 +469,7 @@ class Debugger:
             else:
                 self.stop('')
             return
-        if world.chain_limit is not None \
-                and world.chain_count >= world.chain_limit:
+        if sim.would_overrun(world, line):
             # This command would overrun maxCommandChainLength: stop with
             # the call stack intact; the world is the state after the
             # last command that fit. Resuming drops the rest of the chain.
