@@ -23,13 +23,23 @@ python3 tools/pack_datapack.py \
 The packager copies every `*.mcfunction` from `--input` into
 `data/mcaml/function/` and synthesizes:
 
-- `pack.mcmeta` — `pack_format: 41` (1.20.5 baseline) with
-  `supported_formats: [41, 81]` so the same pack loads on 1.21.x.
+- `pack.mcmeta` — data formats 48 (1.21) through 121 (26.3), written in
+  both metadata styles (`pack_format`/`supported_formats` for 1.21.8 and
+  older, `min_format`/`max_format` for 1.21.9+). 48 is the floor because
+  the pack uses the singular `data/mcaml/function/` folder that 1.21
+  introduced.
 - `data/mcaml/function/init.mcfunction` — registers the `vars`
   scoreboard objective, zeroes the `mcaml:stk frames` and
-  `mcaml:tmp args` storage roots, and sets
-  `gamerule maxCommandChainLength 10000000` (override with
-  `--chain-length N`; `--chain-length 0` leaves the game rule alone).
+  `mcaml:tmp args` storage roots, and raises the command-chain game rule
+  to 10000000 (override with `--chain-length N`; `--chain-length 0`
+  leaves the game rule alone). The rule was renamed in 1.21.11:
+  `maxCommandChainLength` (1.21.10 and older) became
+  `max_command_sequence_length`, and a function file with one line that
+  doesn't parse fails to load entirely. So the base `init` uses the new
+  name and a pack **overlay**, `mcaml_legacy_gamerules/` (applied only
+  for formats up to 93), replaces it with an `init` using the old name.
+  Tested on real 1.21.4, 1.21.10, 1.21.11 and 26.3 servers:
+  `python3 verify/diff_server.py --mc <version> packed <build root>`.
   Raising the rule is load-bearing, not belt-and-braces: vanilla counts
   **every** command in a function chain against the limit, including
   `execute if/unless` lines whose conditions fail, and MCaml's

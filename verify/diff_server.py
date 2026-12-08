@@ -17,6 +17,13 @@ server and compare with sim.py and the Lean model.
       by verify/work/canary_isolated.py), each from a clean state: full
       score + say comparison, server vs sim.py.
 
+  diff_server.py [--mc VERSION] packed BUILD_ROOT
+      Package every canary build with tools/pack_datapack.py, load it into
+      the world, and check: no load errors; the #minecraft:load tag ran
+      (objective, $c256, chain-length game rule under the version's name);
+      every canary entry point matches sim.py; cross-tick loops finish.
+      MCVERIFY_PACKER=<path> tests another packer script (e.g. an old one).
+
   diff_server.py ticks BUILD_DIR --start FN --until SLOT=VAL
                  [--init FN ...] [--set SLOT=VAL ...] [--expect SLOT=VAL ...]
       Run FN, then let the REAL tick scheduler run (20 TPS) until SLOT holds
@@ -68,8 +75,8 @@ def storage_roots(files):
 class Ground:
     """The server plus helpers to reset state and read results."""
 
-    def __init__(self):
-        self.s = mcserver.Server().start()
+    def __init__(self, version: str = mcserver.VERSION):
+        self.s = mcserver.Server(version).start()
         self.log = os.path.join(self.s.dir, "stdout.log")
         self.installed = None
 
@@ -227,7 +234,7 @@ def canary_entries(checker_src: str) -> list[str]:
     """Entry functions a tools/sim_check_*.py checker runs: literal
     `run_function(w, "x")` calls plus `("x", <int>)` expectation tuples."""
     names = re.findall(r'run_function\(\s*\w+,\s*"([A-Za-z0-9_]+)"', checker_src)
-    names += re.findall(r'^\s*\("([A-Za-z0-9_]+)",\s*-?\d+\)', checker_src, re.M)
+    names += re.findall(r'\("([A-Za-z0-9_]+)",\s*-?[\d_]+\)', checker_src)
     out = []
     for n in names:
         if n != "__globals_init" and n not in out:
@@ -278,6 +285,174 @@ def mode_canary(a, g):
     return 1 if bad else 0
 
 
+PACKED = "mcaml_packed"
+
+
+def packer_init_lines() -> list[str]:
+    """The packer's init.mcfunction body (without the gamerule line), for
+    starting sim.py from the same state the load tag gives the server."""
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import pack_datapack
+    return [l for l in pack_datapack.INIT_MCFUNCTION.splitlines() if l.strip()]
+
+
+def sim_packed_world(d, entries, init_lines):
+    sim.DIR = d
+    w = sim.World()
+    for line in init_lines:
+        sim._exec_line(w, line, 0)
+    for fn in entries:
+        sim.run_function(w, fn)
+    return w
+
+
+def log_since(g, off):
+    with open(g.log) as f:
+        f.seek(off)
+        return f.read()
+
+
+def run_until(g, start, slot, want, max_ticks=2000, max_seconds=180):
+    """Run `start`, then let the real scheduler tick until slot == want.
+    Returns ticks taken, or None on timeout."""
+    t0, g0 = time.time(), gametime(g)
+    g.run(start)
+    g.s.cmd("tick unfreeze")
+    try:
+        while g.get(slot) != want:
+            if gametime(g) - g0 > max_ticks or time.time() - t0 > max_seconds:
+                return None
+            time.sleep(0.01)
+    finally:
+        g.s.cmd("tick freeze")
+    return gametime(g) - g0
+
+
+# (build, start, inputs, done slot, expected scores) for the cross-tick
+# loops the canary checkers drive by hand (tools/sim_check_{stress,suite}.py).
+TICK_CASES = [
+    ("build_s1", "stress_loop",
+     {"param_0": 1, "param_1": 5000, **{f"param_{i}": 0 for i in range(2, 7)}},
+     "$stress_done", {"$ret": 16392449}),
+    ("build_suite", "async_start", {}, "$async_done",
+     {"$ret": 1800030000, "$async_exit_runs": 1}),
+]
+
+
+def mode_packed(a, g):
+    """Package every canary build with tools/pack_datapack.py, exactly as a
+    user would, load it into the world, and check: no load errors; the
+    #minecraft:load tag ran (objective, $c256, chain-length game rule under
+    this version's name); every canary entry point matches sim.py started
+    from the same init; the cross-tick loops finish on the real scheduler."""
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import verify_canary as vc
+    init_lines = packer_init_lines()
+    world_packs = os.path.join(g.s.dir, "world", "datapacks")
+    dest = os.path.join(world_packs, PACKED)
+    g.s.cmd(f'datapack disable "file/{mcserver.PACK}"')
+    bad = total = 0
+    fmt = mcserver.data_pack_format(g.s.version)
+    print(f"== Minecraft {g.s.version} (data format {fmt})")
+    try:
+        for _srcs, outdir, checker in vc.SUITES:
+            d = os.path.join(a.build_root, os.path.basename(outdir))
+            if not os.path.isdir(d):
+                continue
+            name = os.path.basename(d)
+            packer = os.environ.get("MCVERIFY_PACKER",
+                                    os.path.join(REPO, "tools", "pack_datapack.py"))
+            r = subprocess.run([sys.executable, packer,
+                                "--input", d, "--name", PACKED, "--output", dest + "/"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"PACK FAIL {name}: {r.stderr.strip()}")
+                bad += 1
+                continue
+            files = load_dir(d)
+            # Clean slate, then /reload: the load tag must do all the setup.
+            g.s.cmd("scoreboard players reset * vars")
+            g.s.cmd("scoreboard objectives remove vars")
+            for sid, key in storage_roots(files):
+                g.s.cmd(f"data remove storage {sid} {key}")
+            off = os.path.getsize(g.log)
+            g.s.cmd("reload")
+            # The load tag runs on the next game TICK after a reload
+            # (ServerFunctionManager.tick); let the world tick until it has.
+            g.s.cmd("tick unfreeze")
+            t0 = time.time()
+            while g.get("$c256") != 256 and time.time() - t0 < 10:
+                time.sleep(0.05)
+            g.s.cmd("tick freeze")
+            text = log_since(g, off)
+            errs = [l.strip()[:200] for l in text.splitlines()
+                    if "ERROR" in l or "Failed to" in l or "Couldn't" in l
+                    or "missing following references" in l]
+            enabled = g.s.cmd("datapack list enabled")
+            rule = g.s.gamerule("max_command_sequence_length", "maxCommandChainLength")
+            m = re.search(r"(-?\d+)\s*$", rule.strip())
+            checks = {
+                "pack enabled": f"file/{PACKED}" in enabled,
+                "no load errors": not errs,
+                "objective vars": "[vars]" in g.s.cmd("scoreboard objectives list"),
+                "$c256 = 256": g.get("$c256") == 256,
+                "chain length = 10000000": bool(m) and int(m.group(1)) == 10_000_000,
+            }
+            failed = [k for k, ok in checks.items() if not ok]
+            if failed:
+                bad += 1
+                print(f"LOAD FAIL {name}: {failed}" + (f"\n   {errs[:5]}" if errs else ""))
+                continue
+            g.installed = None
+            init = ["__globals_init"] if "__globals_init" in files else []
+            entries = [e for e in canary_entries(open(os.path.join(REPO, checker)).read())
+                       if e in files and e not in TICK_DRIVEN]
+            for e in entries:
+                total += 1
+                g.s.cmd("scoreboard players reset * vars")
+                for sid, key in storage_roots(files):
+                    g.s.cmd(f"data remove storage {sid} {key}")
+                g.s.cmd("function #minecraft:load")
+                gs = g.run(e)
+                gv = g.all_scores()
+                w = sim_packed_world(d, init + [e], init_lines)
+                sv = dict(w.scores)
+                diffs = {k: (gv.get(k), sv.get(k)) for k in sorted(set(gv) | set(sv))
+                         if gv.get(k) != sv.get(k)}
+                if diffs or gs != list(w.say):
+                    bad += 1
+                    print(f"MISMATCH {name}:{e} (server, sim): {dict(list(diffs.items())[:8])}"
+                          + ("" if gs == list(w.say) else
+                             f"\n   say server={gs[:5]} sim={list(w.say)[:5]}"))
+            for build, start, inputs, done, expect in TICK_CASES:
+                if build != name:
+                    continue
+                total += 1
+                g.s.cmd("scoreboard players reset * vars")
+                for sid, key in storage_roots(files):
+                    g.s.cmd(f"data remove storage {sid} {key}")
+                g.s.cmd("function #minecraft:load")
+                for k, v in inputs.items():
+                    g.s.cmd(f"scoreboard players set {k} vars {v}")
+                ticks = run_until(g, start, done, 1)
+                got = {k: g.get(k) for k in expect}
+                if ticks is None or got != expect:
+                    bad += 1
+                    print(f"TICKS FAIL {name}:{start}: ticks={ticks} got={got} want={expect}")
+                else:
+                    print(f"  ticks {name}:{start}: done after {ticks} real ticks, {got}")
+            print(f"  {name}: pack loads cleanly, load tag ran, "
+                  f"{len(entries)} entry point(s) checked")
+    finally:
+        import shutil
+        shutil.rmtree(dest, ignore_errors=True)
+        g.s.cmd("reload")
+        g.s.cmd(f'datapack enable "file/{mcserver.PACK}"')
+        g.installed = None
+    print(f"{g.s.version}: {total} packed entry points + tick loops, {bad} failures")
+    return 1 if bad else 0
+
+
 def gametime(g) -> int:
     return int(re.search(r"(-?\d+)", g.s.cmd("time query gametime")).group(1))
 
@@ -322,6 +497,8 @@ def mode_ticks(a, g):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--mc", default=mcserver.VERSION,
+                    help="Minecraft server version (default %(default)s)")
     sub = ap.add_subparsers(dest="mode", required=True)
     f = sub.add_parser("functions")
     f.add_argument("build_dir")
@@ -334,6 +511,8 @@ def main():
     s.add_argument("--init", nargs="*", default=[])
     c = sub.add_parser("canary")
     c.add_argument("build_root", help="dir holding the canary build_* dirs")
+    pk = sub.add_parser("packed")
+    pk.add_argument("build_root", help="dir holding the canary build_* dirs")
     t = sub.add_parser("ticks")
     t.add_argument("build_dir")
     t.add_argument("--start", required=True)
@@ -344,9 +523,9 @@ def main():
     t.add_argument("--max-ticks", type=int, default=2000)
     t.add_argument("--max-seconds", type=float, default=180)
     a = ap.parse_args()
-    g = Ground()
+    g = Ground(a.mc)
     return {"functions": mode_functions, "suite": mode_suite, "canary": mode_canary,
-            "ticks": mode_ticks}[a.mode](a, g)
+            "packed": mode_packed, "ticks": mode_ticks}[a.mode](a, g)
 
 
 if __name__ == "__main__":

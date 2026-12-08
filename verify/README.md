@@ -204,14 +204,28 @@ Results (2026-12-08):
   vanilla reject the WHOLE function file (it then silently does not
   exist). Found: `add`/`remove` amounts must be >= 0 (the Lean parser now
   rejects negatives; codegen only emits non-negative amounts).
-* **Packer incompatible with 26.x**: `tools/pack_datapack.py`'s
-  `init.mcfunction` uses `gamerule maxCommandChainLength`, which 26.x
-  renamed to `max_command_sequence_length`; the line fails to parse, so
-  `init` fails to load and the `#minecraft:load` tag with it. On 26.3 a
-  packed datapack gets no `vars` objective and no `$c256`. (The pack
-  itself is accepted despite advertising formats 41-81; 26.3's data format
-  is 121.) Not fixed here: the right fix depends on which game versions the
-  packer should support.
+* **Packer broken on 1.21.11+ (FIXED 2026-12-08)**: its `init.mcfunction`
+  used `gamerule maxCommandChainLength`, renamed to
+  `max_command_sequence_length` in 1.21.11; the line failed to parse, so
+  `init` and the `#minecraft:load` tag failed to load (no `vars`
+  objective, no `$c256`). The packer now uses the new name and an overlay
+  for formats <= 93 with the old one (see tools/README.md).
+
+### Packed datapacks across versions (`packed` mode)
+
+`diff_server.py --mc <version> packed <build root>` packages every canary
+build with `tools/pack_datapack.py`, loads it into a real server, and
+checks: no load errors; the load tag ran (objective, `$c256`, chain-length
+rule = 10000000 under that version's name); every canary entry point
+matches sim.py; both cross-tick loops finish. `MCVERIFY_PACKER=<path>`
+tests another packer script. Results (2026-12-08):
+
+| Version (data format) | old packer | fixed packer |
+|---|---|---|
+| 26.3 (121) | init fails to load | 31/31 |
+| 1.21.11 (94) | init fails to load | 31/31 |
+| 1.21.10 (88) | 31/31 | 31/31 |
+| 1.21.4 (61) | not run | 31/31 |
 
 ## Results so far
 

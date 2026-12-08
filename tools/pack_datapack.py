@@ -22,13 +22,44 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-PACK_MCMETA = {
-    "pack": {
-        "pack_format": 41,
-        "supported_formats": [41, 81],
-        "description": "MCaml compiled output",
+# Supported data pack formats. MIN: 1.21 (48), the first release with the
+# singular `data/<ns>/function/` folder this packer writes (1.20.5/1.20.6,
+# formats 41-47, read `functions/` and would load no functions at all).
+# MAX: the newest format tested on a real server (26.3 = 121; see
+# verify/diff_server.py `packed`). Both metadata styles are written: 1.21.8
+# and older read `pack_format`/`supported_formats`, 1.21.9+ (format 82+)
+# read `min_format`/`max_format`.
+MIN_FORMAT = 48
+MAX_FORMAT = 121
+# Game rules were renamed to snake_case in 1.21.11 (format 94):
+# `maxCommandChainLength` became `max_command_sequence_length`, and the old
+# name no longer parses. A function file with one unparsable line fails to
+# load ENTIRELY, so init.mcfunction cannot simply try both names. The base
+# pack carries the new name; an overlay (applied only for formats up to
+# LEGACY_GAMERULE_MAX_FORMAT; 1.21.10 is 88) swaps in an init that uses the
+# old one. Each version sees exactly one init, with a name it understands.
+LEGACY_GAMERULE_MAX_FORMAT = 93
+LEGACY_OVERLAY_DIR = "mcaml_legacy_gamerules"
+
+
+def pack_mcmeta(with_legacy_overlay: bool) -> dict:
+    meta = {
+        "pack": {
+            "description": "MCaml compiled output",
+            "pack_format": MIN_FORMAT,
+            "supported_formats": [MIN_FORMAT, MAX_FORMAT],
+            "min_format": MIN_FORMAT,
+            "max_format": MAX_FORMAT,
+        }
     }
-}
+    if with_legacy_overlay:
+        meta["overlays"] = {"entries": [{
+            "directory": LEGACY_OVERLAY_DIR,
+            "formats": [MIN_FORMAT, LEGACY_GAMERULE_MAX_FORMAT],
+            "min_format": MIN_FORMAT,
+            "max_format": LEGACY_GAMERULE_MAX_FORMAT,
+        }]}
+    return meta
 
 # Vanilla counts EVERY command in a function chain against
 # maxCommandChainLength (default 65536), including `execute if/unless`
@@ -41,7 +72,8 @@ PACK_MCMETA = {
 # never sees this). Raise the rule at load. Overridable/skippable via
 # --chain-length.
 CHAIN_LENGTH_DEFAULT = 10_000_000
-CHAIN_LENGTH_LINE = "gamerule maxCommandChainLength {n}\n"
+CHAIN_LENGTH_LINE = "gamerule max_command_sequence_length {n}\n"
+CHAIN_LENGTH_LINE_LEGACY = "gamerule maxCommandChainLength {n}\n"
 
 INIT_MCFUNCTION = """\
 scoreboard objectives add vars dummy
@@ -99,11 +131,15 @@ def build_tree(staging: Path, name: str, input_dir: Path, sources: list[Path],
     tag_dir.mkdir(parents=True)
 
     (pack_root / "pack.mcmeta").write_text(
-        json.dumps(PACK_MCMETA, indent=2) + "\n"
+        json.dumps(pack_mcmeta(with_legacy_overlay=chain_length > 0), indent=2) + "\n"
     )
     init_text = INIT_MCFUNCTION
     if chain_length > 0:
-        init_text = CHAIN_LENGTH_LINE.format(n=chain_length) + init_text
+        init_text = CHAIN_LENGTH_LINE.format(n=chain_length) + INIT_MCFUNCTION
+        legacy_dir = pack_root / LEGACY_OVERLAY_DIR / "data" / "mcaml" / "function"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "init.mcfunction").write_text(
+            CHAIN_LENGTH_LINE_LEGACY.format(n=chain_length) + INIT_MCFUNCTION)
     (fn_dir / "init.mcfunction").write_text(init_text)
     has_globals = Path("__globals_init.mcfunction") in sources
     load_json = LOAD_JSON_WITH_GLOBALS if has_globals else LOAD_JSON
@@ -149,7 +185,8 @@ def main() -> None:
     ap.add_argument("--output", required=True, type=Path,
                     help="output path: .zip for zipped pack, dir for loose")
     ap.add_argument("--chain-length", type=int, default=CHAIN_LENGTH_DEFAULT,
-                    help="maxCommandChainLength set by init.mcfunction at "
+                    help="command-chain game rule (max_command_sequence_length; "
+                         "maxCommandChainLength before 1.21.11) set by init.mcfunction at "
                          f"load (default {CHAIN_LENGTH_DEFAULT}; 0 = leave "
                          "the game rule untouched)")
     args = ap.parse_args()
