@@ -57,7 +57,9 @@ def main() -> int:
         ("sr_down", 415),
         ("sr_step2", 180),
         ("sr_rows", 190),
-        ("sr_call", 80),
+        ("sr_call", 85),
+        ("sr_wrap", 64),
+        ("sr_reent", 2050),
     ]
     for name, want in checks:
         w = sim.World()
@@ -135,14 +137,30 @@ def main() -> int:
                    f"tick-split ref value wrong: {refs} after {ticks} ticks "
                    "(want one $ref_r_* = 6 and at least one tick)")
 
-    # P3: the step -1 / step +2 loops get a strength-reduction carrier.
+    # P3: the profitable step<>1 shapes get a strength-reduction
+    # carrier; the gate leaves lone multiplies alone.
     if pass_off("MCAML_NO_SR", "MCAML_NO_SR_STEP"):
-        print("SKIP: SR step<>1 carrier check (disabled)")
+        print("SKIP: SR step<>1 shape checks (disabled)")
     else:
-        for fn in ("sr_down_inner", "sr_step2_inner", "sr_rows_inner"):
+        for fn in ("sr_rows_inner", "sr_call_inner", "sr_wrap_inner"):
             t = text_of(build_dir, lambda f, fn=fn: f == fn)
             report("$ref_sr_" in t, f"{fn} strength-reduced ($ref_sr_*)",
                    f"no $ref_sr_* carrier in {fn}.mcfunction")
+        for fn in ("sr_down_inner", "sr_step2_inner"):
+            t = text_of(build_dir, lambda f, fn=fn: f == fn)
+            report("$ref_sr_" not in t, f"{fn} left alone by the P3 gate",
+                   f"{fn} strength-reduced despite a lone multiply")
+    # Every scoreboard literal must be an int32 (vanilla rejects others).
+    import re
+    bad = []
+    for flat, rel in layout.files(build_dir).items():
+        with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
+            for line in f:
+                for m in re.finditer(r"scoreboard players (?:set|add|remove) \S+ \S+ (-?\d+)", line):
+                    if not -2**31 <= int(m.group(1)) < 2**31:
+                        bad.append((flat, line.strip()))
+    report(not bad, "all scoreboard literals are int32",
+           f"out-of-range scoreboard literal(s): {bad[:3]}")
 
     print("OPT_PLAN " + ("PASSED" if ok else "FAILED"))
     return 0 if ok else 1

@@ -573,16 +573,55 @@ let no_sr_step = Cfg.pass_disabled "MCAML_NO_SR_STEP"
 (* The per-latch increment for a carrier of stride [stride_v] driven by a
    basic IV of step [step]: [stride_v] itself for step +1 (v1 output,
    unchanged), else a preheader temp holding [stride_v * step]. *)
+(* Per-run memo for [latch_increment]: one preheader temp per distinct
+   (stride slot, step) — or per distinct folded constant — shared by
+   every carrier and latch that needs it. *)
+let step_incs : (string, vreg) Hashtbl.t = Hashtbl.create 8
+
 let latch_increment (st : rewrite_state) (stride_v : vreg) (step : int)
   : vreg =
   if step = 1 then stride_v
   else begin
-    let k = fresh_tmp st in
-    st.pre <- IConst (k, step) :: st.pre;
-    let t = fresh_tmp st in
-    st.pre <- IBinOp (t, Ast.Mult, stride_v, k) :: st.pre;
-    t
+    (* Steps and products are scoreboard ints: wrap to int32 (a step
+       of [i - MIN_INT] is MIN_INT, not 2^31), exactly as the runtime
+       arithmetic the carrier replaces wraps. *)
+    let step = Const_fold.wrap32 step in
+    (* A constant stride (materialized as a preheader IConst) folds
+       stride * step at compile time. *)
+    let const_stride =
+      List.find_map (function
+        | IConst (d, k) when d = stride_v -> Some k
+        | _ -> None) st.pre
+    in
+    let key, emit =
+      match const_stride with
+      | Some k ->
+          let v = Const_fold.wrap32 (k * step) in
+          (Printf.sprintf "#%d" v, fun t -> st.pre <- IConst (t, v) :: st.pre)
+      | None ->
+          (Printf.sprintf "%s*%d" stride_v step, fun t ->
+             let k = fresh_tmp st in
+             st.pre <- IConst (k, step) :: st.pre;
+             st.pre <- IBinOp (t, Ast.Mult, stride_v, k) :: st.pre)
+    in
+    match Hashtbl.find_opt step_incs key with
+    | Some t -> t
+    | None ->
+        let t = fresh_tmp st in
+        emit t;
+        Hashtbl.replace step_incs key t;
+        t
   end
+
+(* P3 profitability gate (step <> +1 only; the v1 step = +1 rewrite is
+   unchanged). Per iteration, the rewrite replaces the derived IV's
+   defining arithmetic by a carrier copy plus a latch increment (about
+   two commands). A lone [iv * stride] or [iv + base] is itself about
+   two commands, so it only breaks even per iteration while paying a
+   fixed preheader cost per invocation; [iv * stride + base] (two
+   binops) is where it saves. *)
+let worth_reducing (d : derived_iv) : bool =
+  d.stride_vreg <> None && d.base_vreg <> None
 
 let carrier_name (n : int) : vreg = Printf.sprintf "$ref_sr_%d" n
 
@@ -772,6 +811,8 @@ let run ?fn_table (cfg : cfg_func) : bool =
     let table = analyze cfg in
     if table.deriveds = [] then false
     else begin
+      (* Increment temps live in THIS function's preheader. *)
+      Hashtbl.reset step_incs;
       let basics_by_iv : (vreg, basic_iv) Hashtbl.t = Hashtbl.create 4 in
       List.iter (fun b -> Hashtbl.replace basics_by_iv b.iv_vreg b)
         table.basics;
@@ -784,6 +825,7 @@ let run ?fn_table (cfg : cfg_func) : bool =
         match Hashtbl.find_opt basics_by_iv d.iv with
         | None -> ()
         | Some bi when bi.step <> 1 && no_sr_step -> ()  (* v1: step=1 only *)
+        | Some bi when bi.step <> 1 && not (worth_reducing d) -> ()
         | Some _ when not (List.exists
               (fun (u : derived_iv) ->
                  u.derived_dest = d.derived_dest)
