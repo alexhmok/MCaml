@@ -166,16 +166,18 @@ namespace St
   { s with ls := setL s.ls r l }
 end St
 
-/-- A macro index never survives resolution; should one appear, it is
-    read as `int.MIN`, which is out of range for every list. -/
-@[simp] def evIdx (s : St) : Idx → Val
-  | .lit v => lit v
-  | .slot k => s.get k
-  | .macro _ => lit (-2147483648)
+/-- The normalized index `ix` designates in a list of length `len`. A
+    macro index never survives resolution; should one appear, it is read as
+    `int.MIN`, which is out of range for every list. -/
+@[simp] def normIdx (s : St) (len : Val) : Idx → Val
+  | .lit v => nidx (lit v) len
+  | .fromEnd n => len - BitVec.ofNat 32 n
+  | .slot k => nidx (s.get k) len
+  | .macro _ => nidx (lit (-2147483648)) len
 
 /-- The normalized index an element path designates, and whether it is in
     range. -/
-@[simp] def locIdx (s : St) (p : EPath) : Val := nidx (evIdx s p.idx) (s.list p.root).len
+@[simp] def locIdx (s : St) (p : EPath) : Val := normIdx s (s.list p.root).len p.idx
 @[simp] def locOk (s : St) (p : EPath) : Bool :=
   inRange (locIdx s p) (s.list p.root).len
 
@@ -299,6 +301,46 @@ def fmod (a b : Val) : Val := a.smod b
   | [], s => s
   | (h, a) :: rest, s => bindArgs pc src rest (s.setIf pc h (src.get a))
 
+/-! ### Calls to recursive functions
+
+A call to a function on a call-graph cycle is not inlined: it is run by an
+ORACLE `O : Oracle`, `O g s` = the state after `g` runs from `s` (a state
+with no effects logged yet, `out = []`). The checker proves equivalence for
+EVERY oracle; `Mcf.Equiv` instantiates it with the depth-bounded semantics
+`oracleN` and closes the recursion by induction on the depth. -/
+abbrev Oracle := String → St → St
+
+/-- Slot list after a call, if `pc`: `rs` (the callee's final slots) else
+    the caller's; walks the caller's list, so the shape stays explicit. -/
+@[simp] def selSc (pc : Bool) (rs : List Val) (i : Nat) : List Val → List Val
+  | [] => []
+  | x :: xs => (bif pc then getAt rs i else x) :: selSc pc rs (i + 1) xs
+
+@[simp] def selLs (pc : Bool) (rs : List LSt) (i : Nat) : List LSt → List LSt
+  | [] => []
+  | l :: ls =>
+      ⟨bif pc then (getL rs i).len else l.len,
+       fun j k => bif pc then (getL rs i).has j k else l.has j k,
+       fun j k => bif pc then (getL rs i).val j k else l.val j k⟩ :: selLs pc rs (i + 1) ls
+
+/-- The caller's state after a call that ended in `r` (if `pc`): the
+    callee's slots and lists, the caller's `halted` flag, and the callee's
+    effects appended under `pc`. -/
+@[simp] def St.sel (pc : Bool) (r s : St) : St :=
+  ⟨selSc pc r.sc 0 s.sc, selLs pc r.ls 0 s.ls, s.halted,
+   s.out ++ r.out.map fun e => (pc && e.1, e.2)⟩
+
+/-- `s` with its `halted` flag replaced / or-ed with `pc`. Deliberately NOT
+    unfolded by the symbolic executor until `s` is an explicit `St.mk`
+    (`haltedTo_mk`, `orHalted_mk`): unfolding the record update earlier
+    would copy a callee's still-unexecuted `runList` into every field. -/
+def St.haltedTo (h : Bool) (s : St) : St := { s with halted := h }
+def St.orHalted (pc : Bool) (s : St) : St := { s with halted := s.halted || pc }
+
+theorem St.haltedTo_mk (h : Bool) (a b c d) : St.haltedTo h ⟨a, b, c, d⟩ = ⟨a, b, h, d⟩ := rfl
+theorem St.orHalted_mk (pc : Bool) (a b c d) :
+    St.orHalted pc ⟨a, b, c, d⟩ = ⟨a, b, c || pc, d⟩ := rfl
+
 /-- Outcome of one command: new state, the result and success its callback
     receives, and whether it was reached at all (`fired`). An `execute` whose
     intermediate condition fails runs nothing and fires no callback, so its
@@ -329,8 +371,8 @@ structure Outcome where
       ⟨s.setIf pc d r, r, true, true⟩
 
 mutual
-/-- One command under path condition `pc`. -/
-@[simp] def step (pc : Bool) : Cmd → St → Outcome
+/-- One command under path condition `pc`; `O` runs recursive calls. -/
+@[simp] def step (O : Oracle) (pc : Bool) : Cmd → St → Outcome
   | .set k v, s => ⟨s.setIf pc k (lit v), lit v, true, true⟩
   | .add k v, s => let r := s.get k + lit v; ⟨s.setIf pc k r, r, true, true⟩
   | .remove k v, s => let r := s.get k - lit v; ⟨s.setIf pc k r, r, true, true⟩
@@ -340,7 +382,7 @@ mutual
       -- Intermediate conditions gate the command; a gated-off chain fires
       -- nothing. Nested `run execute …` composes as one flattened chain.
       let mid := allHold s (condsOf subs)
-      let o := step (pc && mid) c s
+      let o := step O (pc && mid) c s
       let fired := mid && o.fired
       let r := bif o.ok then o.res else 0
       ⟨applyStores (pc && fired) r o.ok subs o.st, r, o.ok, fired⟩
@@ -357,14 +399,17 @@ mutual
       -- `ReturnFromCommandCustomModifier`: once reached, the frame is
       -- discarded BEFORE the inner command runs, so the function returns
       -- whether or not the inner command succeeds.
-      let o := step pc c s
-      ⟨{ o.st with halted := o.st.halted || pc }, o.res, o.ok, o.fired⟩
+      let o := step O pc c s
+      ⟨o.st.orHalted pc, o.res, o.ok, o.fired⟩
   | .call _ binds body, s =>
       -- Macro arguments are substituted when the call starts. A `return`
       -- inside the callee ends the callee only.
       let s1 := bindArgs pc s binds s
-      let s' := runList pc body { s1 with halted := false }
-      ⟨{ s' with halted := s.halted }, 0, true, true⟩
+      let s' := runList O pc body { s1 with halted := false }
+      ⟨s'.haltedTo s.halted, 0, true, true⟩
+  | .rcall g binds, s =>
+      let s1 := bindArgs pc s binds s
+      ⟨St.sel pc (O g { s1 with halted := false, out := [] }) s, 0, true, true⟩
   | .sget p, s =>
       let r := sread s p
       ⟨s, bif r.1 then r.2 else 0, r.1, true⟩
@@ -374,7 +419,7 @@ mutual
       ⟨s.setList root ((s.list root).append pc l.toElt), 0, true, true⟩
   | .sremove root ix, s =>
       let l := s.list root
-      let i := nidx (evIdx s ix) l.len
+      let i := normIdx s l.len ix
       let ok := inRange i l.len
       ⟨s.setList root (l.del (pc && ok) i), bif ok then 1 else 0, ok, true⟩
   | .effect t reads, s =>
@@ -382,9 +427,9 @@ mutual
 
 /-- Run commands in order under `pc`; once halted, later commands run under
     a false path condition (their effects are masked). -/
-@[simp] def runList (pc : Bool) : Cmds → St → St
+@[simp] def runList (O : Oracle) (pc : Bool) : Cmds → St → St
   | .nil, s => s
-  | .cons c cs, s => runList pc cs (step (pc && !s.halted) c s).st
+  | .cons c cs, s => runList O pc cs (step O (pc && !s.halted) c s).st
 end
 
 /-! ### Initial state -/
@@ -408,8 +453,34 @@ structure Init where
 
 /-- Run a function body over `n` slots and `nl` lists from a fresh,
     non-halted state. -/
-@[simp] def run (n nl : Nat) (p : Cmds) (I : Init) : St :=
-  runList true p ⟨initSlots I.sc 0 n, initLs I 0 nl, false, []⟩
+@[simp] def run (O : Oracle) (n nl : Nat) (p : Cmds) (I : Init) : St :=
+  runList O true p ⟨initSlots I.sc 0 n, initLs I 0 nl, false, []⟩
+
+/-! ### Depth-bounded semantics of recursive functions
+
+`mkSt` is an arbitrary non-halted state with `n` slots and `nl` lists and
+an empty effect log; `norm` rebuilds a state in that form (the identity on
+every state execution produces: `step` never changes the lengths). -/
+
+@[simp] def mkLs (len0 : Nat → Val) (ih : Nat → Val → Nat → Bool)
+    (iv : Nat → Val → Nat → Val) (r : Nat) : Nat → List LSt
+  | 0 => []
+  | n + 1 => ⟨len0 r, ih r, iv r⟩ :: mkLs len0 ih iv (r + 1) n
+
+@[simp] def mkSt (n nl : Nat) (sc len0 : Nat → Val) (ih : Nat → Val → Nat → Bool)
+    (iv : Nat → Val → Nat → Val) : St :=
+  ⟨initSlots sc 0 n, mkLs len0 ih iv 0 nl, false, []⟩
+
+def norm (n nl : Nat) (s : St) : St :=
+  mkSt n nl (getAt s.sc) (fun r => (getL s.ls r).len) (fun r => (getL s.ls r).has)
+    (fun r => (getL s.ls r).val)
+
+/-- The oracle that runs a recursive function's body `E g` with recursion
+    depth at most `d` (deeper calls leave the state unchanged). Every
+    terminating execution agrees with `oracleN E d` for all large `d`. -/
+def oracleN (n nl : Nat) (E : String → Cmds) : Nat → Oracle
+  | 0 => fun _ s => s
+  | d + 1 => fun g s => runList (oracleN n nl E d) true (E g) (norm n nl s)
 
 /-! ### Observational equality of storage lists (used by `Mcf.Equiv`) -/
 

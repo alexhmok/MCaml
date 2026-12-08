@@ -29,6 +29,7 @@ def cmp : Cmp → String
 
 def idx : Idx → String
   | .lit v => s!"(.lit {int v})"
+  | .fromEnd n => s!"(.fromEnd {n})"
   | .slot k => s!"(.slot {k})"
   | .macro m => s!"(.macro {m.quote})"
 
@@ -64,6 +65,7 @@ def cmdWith (bodyName : Cmds → String) : Cmd → String
   | .retRun c => s!"(.retRun {cmdWith bodyName c})"
   | .call n bs b =>
       s!"(.call {n.quote} {list (bs.map fun (h, a) => s!"({h}, {a})")} {bodyName b})"
+  | .rcall n bs => s!"(.rcall {n.quote} {list (bs.map fun (h, a) => s!"({h}, {a})")})"
   | .sget p => s!"(.sget {epath p})"
   | .sset r ls => s!"(.sset {r} {list (ls.map lit)})"
   | .sappend r l => s!"(.sappend {r} {lit l})"
@@ -103,6 +105,7 @@ partial def calledNames (cs : Cmds) : List String :=
 where
   go : Cmd → List String
     | .call n _ b => n :: calledNames b
+    | .rcall n _ => [n]
     | .exec _ c => go c
     | .retRun c => go c
     | _ => []
@@ -115,6 +118,7 @@ where
   go : Cmd → List String
     | .effect t _ => [t]
     | .call _ _ b => effectTexts b
+    | .rcall n _ => [s!"<call {n}>"]
     | .exec _ c => go c
     | .retRun c => go c
     | _ => []

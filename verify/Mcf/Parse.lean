@@ -28,15 +28,22 @@ instance {ε α} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α)
   | .ok _, .error _ => isFalse (by intro e; cases e)
   | .error _, .ok _ => isFalse (by intro e; cases e)
 
-/-- Interning tables: id = index (field id = index + 2, see `Mcf.Sem`).
-    `calls` counts macro call sites (hidden slot names). -/
+/-- Interning tables: id = index (field id = index + 2, see `Mcf.Sem`). -/
 structure Tab where
   slots : Array String := #[]
   roots : Array String := #[]
   fieldNames : Array String := #[]
   records : Array String := #[]
-  calls : Nat := 0
   deriving DecidableEq, Repr, Inhabited
+
+/-- What `resolvePair` produces. Instance search gives up on the nested
+    product in one go, so its decidable equality is built in steps (the
+    generated proof file `native_decide`s an equation about it). -/
+abbrev Bodies := List (String × Cmds × Cmds)
+instance : DecidableEq Bodies := inferInstance
+instance : DecidableEq (Tab × Bodies) := inferInstance
+instance : DecidableEq (Cmds × Tab × Bodies) := inferInstance
+instance : DecidableEq (Cmds × Cmds × Tab × Bodies) := inferInstance
 
 abbrev P := StateT Tab (Except String)
 
@@ -159,7 +166,9 @@ def parsePath (sid path : String) (macroOk : Bool) : P SPath := do
               if !macroOk then fail s!"macro index outside a macro line: '{path}'"
               if !isIdent m then fail s!"bad macro argument '{ix}'"
               pure (Idx.macro m)
-            else Idx.lit <$> parseInt ix
+            else do
+              let v ← parseInt ix
+              pure (if v < 0 then Idx.fromEnd v.natAbs else Idx.lit v)
           let root ← internRoot s!"{sid} {name}"
           if tl.isEmpty then pure (.elem ⟨root, idx, none⟩)
           else if tl.startsWith "." && isIdent (tl.drop 1).toString then
@@ -419,65 +428,151 @@ def substCmd (env : List (String × Nat)) : Cmd → Cmd
   | .sremove r ix => .sremove r (substIdx env ix)
   | c => c
 
-/-- Inline every call. `stack` = functions being expanded (recursion check). -/
-partial def resolveCmd (files : List (String × String)) (stack : List String) :
-    Cmd → P Cmd
+/-- Function names after `function` tokens (not `schedule function`,
+    which is an effect, not a call). -/
+def callTargets : List String → List String
+  | prev :: "function" :: t :: rest =>
+      let more := callTargets (t :: rest)
+      if prev != "schedule" && t.startsWith "mcaml:" then (t.drop 6).toString :: more else more
+  | "function" :: t :: rest =>
+      let more := callTargets (t :: rest)
+      if t.startsWith "mcaml:" then (t.drop 6).toString :: more else more
+  | _ :: rest => callTargets rest
+  | [] => []
+
+/-- The functions `g`'s file calls (a textual scan; no file: none). Used
+    only to decide which calls are oracle calls: any answer is sound. -/
+def calleesOf (files : List (String × String)) (g : String) : List String :=
+  match files.find? (·.1 == g) with
+  | none => []
+  | some (_, text) =>
+      (text.splitOn "\n" |>.flatMap fun l =>
+        callTargets ((l.splitOn " ").filter (· ≠ ""))).eraseDups
+
+/-- Every function reachable from `todo` (one or more calls away). -/
+partial def reachable (files : List (String × String)) (todo seen : List String) :
+    List String :=
+  match todo with
+  | [] => seen
+  | g :: rest =>
+      if seen.contains g then reachable files rest seen
+      else reachable files (calleesOf files g ++ rest) (g :: seen)
+
+/-- `g` is on a call-graph cycle (it can reach itself). -/
+def onCycle (files : List (String × String)) (g : String) : Bool :=
+  (reachable files (calleesOf files g) []).contains g
+
+/-- Inline every call, except calls to functions on a call-graph cycle
+    (`isRec`), which become oracle calls `rcall`. `stack` = functions being
+    expanded (a cycle the `isRec` test missed is still rejected). -/
+partial def resolveCmd (files : List (String × String)) (isRec : String → Bool)
+    (stack : List String) : Cmd → P Cmd
   | .call name _ _ => do
       let (g, args) := match name.splitOn "|" with
         | [g, rec] => (g, some rec)
         | _ => (name, none)
-      if stack.contains g then fail s!"recursive call to mcaml:{g} (calls are inlined)"
+      if stack.contains g && !isRec g then
+        fail s!"recursive call to mcaml:{g} (calls are inlined)"
       let (cmds, isMacro) ← parseFile (← lookup files g)
       match args, isMacro with
       | none, true => fail s!"macro function mcaml:{g} called without arguments"
       | none, false =>
-          let body ← cmds.mapM (resolveCmd files (g :: stack))
+          if isRec g then return .rcall g []
+          let body ← cmds.mapM (resolveCmd files isRec (g :: stack))
           pure (.call g [] (Cmds.ofList body))
       | some rec, _ =>
-          -- `rec` = "<sid>/<record>"; snapshot each macro argument.
+          -- `rec` = "<sid>/<record>"; snapshot each macro argument into a
+          -- hidden slot named after the CALLEE (not the call site): `g`'s
+          -- body cannot call `g` again unless `g` is an oracle call (whose
+          -- body is checked on its own), so one slot per callee argument
+          -- suffices, and two programs calling the same macro function
+          -- share it, which keeps their states comparable.
           let names := (cmds.flatMap macroIdxs).eraseDups
-          let t ← get
-          let site := t.calls
-          set { t with calls := site + 1 }
           let mut env : List (String × Nat) := []
           let mut binds : List (Nat × Nat) := []
           for m in names do
-            let h ← intern s!"$macro{site}_{m}"
+            let h ← intern s!"$macro:{g}.{m}"
             let src ← intern s!"@{rec}.{m}"
             env := env ++ [(m, h)]
             binds := binds ++ [(h, src)]
-          let body ← (cmds.map (substCmd env)).mapM (resolveCmd files (g :: stack))
+          if isRec g then return .rcall g binds
+          let body ← (cmds.map (substCmd env)).mapM (resolveCmd files isRec (g :: stack))
           pure (.call g binds (Cmds.ofList body))
-  | .exec subs c => do pure (.exec subs (← resolveCmd files stack c))
-  | .retRun c => do pure (.retRun (← resolveCmd files stack c))
+  | .exec subs c => do pure (.exec subs (← resolveCmd files isRec stack c))
+  | .retRun c => do pure (.retRun (← resolveCmd files isRec stack c))
   | c => pure c
 
 /-- Resolve an entry point. A macro function is checked as if called with
     `function mcaml:<f> with storage mcaml:tmp args` (MCaml's only macro
     calling convention): its macro arguments are the symbolic slots
     `@mcaml:tmp/args.<m>`. -/
-def resolveFn (files : List (String × String)) (f : String) : P Cmds := do
+def resolveFn (files : List (String × String)) (isRec : String → Bool) (f : String) :
+    P Cmds := do
   let (_, isMacro) ← parseFile (← lookup files f)
   let name := if isMacro then s!"{f}|mcaml:tmp/args" else f
   internRecord "mcaml:tmp args"
-  match ← resolveCmd files [] (.call name [] .nil) with
+  match ← resolveCmd files isRec [] (.call name [] .nil) with
   | .call _ [] body => return body
   | c => return .cons c .nil
+
+/-- The body of a recursive function `g`, as its oracle calls run it: macro
+    arguments read from the hidden slots the caller bound (`resolveCmd`). -/
+def resolveBody (files : List (String × String)) (isRec : String → Bool) (g : String) :
+    P Cmds := do
+  let (cmds, isMacro) ← parseFile (← lookup files g)
+  let mut env : List (String × Nat) := []
+  if isMacro then
+    for m in (cmds.flatMap macroIdxs).eraseDups do
+      env := env ++ [(m, ← intern s!"$macro:{g}.{m}")]
+  let body ← (cmds.map (substCmd env)).mapM (resolveCmd files isRec [g])
+  return Cmds.ofList body
+
+/-- Names of the oracle calls in a resolved program (inlined bodies
+    included). -/
+partial def rcallNames (cs : Cmds) : List String :=
+  cs.toList.flatMap go
+where
+  go : Cmd → List String
+    | .rcall g _ => [g]
+    | .call _ _ b => rcallNames b
+    | .exec _ c | .retRun c => go c
+    | _ => []
+
+/-- Resolve the bodies of every recursive function reachable from `todo`
+    (`done` = already resolved), reference and candidate side by side. -/
+partial def resolveBodies (refFiles candFiles : List (String × String))
+    (isRec : String → Bool) (todo : List String) (done : List (String × Cmds × Cmds)) :
+    P (List (String × Cmds × Cmds)) := do
+  match todo with
+  | [] => return done.reverse
+  | g :: rest =>
+      if done.any (·.1 == g) then return ← resolveBodies refFiles candFiles isRec rest done
+      let r ← resolveBody refFiles isRec g
+      let c ← resolveBody candFiles isRec g
+      resolveBodies refFiles candFiles isRec (rest ++ rcallNames r ++ rcallNames c)
+        ((g, r, c) :: done)
+
 /-- Resolve the reference and the candidate entry points against one shared
-    table (reference first, so its ids are stable). -/
+    table (reference first, so its ids are stable), plus the bodies of every
+    recursive function they reach: (name, reference body, candidate body).
+    A function is recursive if it is on a cycle on either side. -/
 def resolvePair (refFiles candFiles : List (String × String)) (f : String) :
-    Except String (Cmds × Cmds × Tab) :=
+    Except String (Cmds × Cmds × Tab × List (String × Cmds × Cmds)) :=
+  let isRec := fun g => onCycle refFiles g || onCycle candFiles g
   match (do
-      let r ← resolveFn refFiles f
-      let c ← resolveFn candFiles f
-      pure (r, c)).run {} with
-  | .ok ((r, c), t) => .ok (r, c, t)
+      let r ← resolveFn refFiles isRec f
+      let c ← resolveFn candFiles isRec f
+      let bs ← resolveBodies refFiles candFiles isRec (rcallNames r ++ rcallNames c) []
+      pure (r, c, bs)).run {} with
+  | .ok ((r, c, bs), t) => .ok (r, c, t, bs)
   | .error e => .error e
 
+/-- One side alone (concrete evaluation): the entry body, the table, and
+    the recursive functions' bodies. -/
 def resolveOne (files : List (String × String)) (f : String) :
-    Except String (Cmds × Tab) :=
-  match (resolveFn files f).run {} with
-  | .ok (r, t) => .ok (r, t)
+    Except String (Cmds × Tab × List (String × Cmds)) :=
+  match resolvePair files files f with
+  | .ok (r, _, t, bs) => .ok (r, t, bs.map fun (g, b, _) => (g, b))
   | .error e => .error e
 
 end Mcf.Parse

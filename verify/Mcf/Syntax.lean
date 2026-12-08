@@ -28,6 +28,10 @@ inductive Cmp where
     resolution; a resolved program never contains it. -/
 inductive Idx where
   | lit (v : Int)
+  /-- A negative literal `-n` (`n ≥ 1`): element `n` from the end. Kept
+      apart from `lit` so the index is `len - n` outright: a negative
+      literal under a `bif` made kernel checking of the proofs blow up. -/
+  | fromEnd (n : Nat)
   | slot (k : Nat)
   | macro (name : String)
   deriving Repr, DecidableEq, Inhabited
@@ -92,6 +96,10 @@ inductive Cmd where
       by the resolver (`Mcf.Parse.resolve`). `binds` = (hidden slot, source
       slot) pairs: the macro arguments, copied when the call starts. -/
   | call (name : String) (binds : List (Nat × Nat)) (body : Cmds)
+  /-- A call to a function on a call-graph cycle (`Mcf.Parse`): not inlined
+      but run through the oracle (`Mcf.Sem.step`); its body is verified
+      separately (`Mcf.Equiv.BodyEq`). `binds` as for `call`. -/
+  | rcall (name : String) (binds : List (Nat × Nat))
   /-- `data get storage <element path> 1` -/
   | sget (p : EPath)
   /-- `data modify storage <list> set value [<lit>, …]` -/

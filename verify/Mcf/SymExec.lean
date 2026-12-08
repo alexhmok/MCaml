@@ -29,11 +29,11 @@ All of it is ordinary tactic proof, re-checked by the kernel.
 namespace Mcf
 open Lean Meta Elab Tactic
 
-theorem runList_cons (pc : Bool) (c : Cmd) (cs : Cmds) (s : St) :
-    runList pc (.cons c cs) s = runList pc cs (step (pc && !s.halted) c s).st := by
+theorem runList_cons (O : Oracle) (pc : Bool) (c : Cmd) (cs : Cmds) (s : St) :
+    runList O pc (.cons c cs) s = runList O pc cs (step O (pc && !s.halted) c s).st := by
   simp [runList]
 
-theorem runList_nil (pc : Bool) (s : St) : runList pc .nil s = s := by
+theorem runList_nil (O : Oracle) (pc : Bool) (s : St) : runList O pc .nil s = s := by
   simp [runList]
 
 /-- Terms that are already atomic and are left alone. -/
@@ -80,7 +80,7 @@ def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
 
 /-- Pointwise form of `h : (fun xs => body) = c` (or `c = fun …`):
     `∀ xs, c xs = body`. -/
-def pointwise (h : FVarId) : TacticM Unit := withMainContext do
+def pointwise (h : FVarId) : TacticM FVarId := withMainContext do
   let ty ← instantiateMVars (← h.getType)
   let some (_, a, b) := ty.eq? | throwError "pointwise: not an equation {ty}"
   let (lam, c, lamOnLeft) := if a.isLambda then (a, b, true) else (b, a, false)
@@ -95,33 +95,102 @@ def pointwise (h : FVarId) : TacticM Unit := withMainContext do
     pure (← mkForallFVars xs eqTy, ← mkLambdaFVars xs (← mkExpectedTypeHint p eqTy))
   let name := (← h.getUserName).appendAfter "_pw"
   let g1 ← g.assert (`hc ++ name) newTy prf
-  let (_, g2) ← g1.intro1P
+  let (hc, g2) ← g1.intro1P
   let g3 ← g2.clear h
   replaceMainGoal [g3]
+  return hc
 
-/-- Generalize all non-atomic state components in the main goal. -/
-def generalizeState : TacticM Unit := do
-  let g ← getMainGoal
-  let ty ← instantiateMVars (← g.getType)
-  let comps ← stateComponents ty
-  -- dedupe structurally
-  let mut uniq : Array Lean.Expr := #[]
-  for c in comps do
-    unless uniq.contains c do uniq := uniq.push c
-  if uniq.isEmpty then return
-  -- `hName?` keeps the defining equation as a hypothesis; without it
-  -- `generalize` forgets what `x` stands for (sound but useless).
-  let mut args : Array GeneralizeArg := #[]
-  for e in uniq do
-    args := args.push { expr := e, xName? := some (← mkFreshUserName `v),
-                        hName? := some (← mkFreshUserName `hv) }
-  -- `generalize` introduces the variables, then the equations `e = x`.
-  let (fvars, g') ← g.generalize args (transparency := .reducible)
-  replaceMainGoal [g']
-  -- Function components: replace `h : (fun j k => …) = c` by its pointwise
-  -- form (a rewrite rule for applications only).
-  for i in [0:uniq.size] do
-    if uniq[i]!.isLambda then pointwise fvars[uniq.size + i]!
+/-- `(fun xs => body, proof : (fun xs => body) = c)` from a pointwise
+    equation `hc : ∀ xs, c xs = body`. -/
+def lamEqOf (hc : FVarId) : MetaM (Lean.Expr × Lean.Expr) := do
+  let ty ← instantiateMVars (← hc.getType)
+  forallTelescope ty fun xs eq => do
+    let some (_, _, body) := eq.eq? | throwError "lamEqOf: not an equation {eq}"
+    -- p : body = c xs, then one `funext` per argument, innermost first.
+    let mut p ← mkEqSymm (mkAppN (mkFVar hc) xs)
+    for i in (List.range xs.size).reverse do
+      p ← mkFunExt (← mkLambdaFVars #[xs[i]!] p)
+    return (← mkLambdaFVars xs body, p)
+
+/-- Hash-consing cache for `generalizeState`: a component already named by
+    an earlier step maps to a proof of `component = variable`. -/
+abbrev GenCache := Std.HashMap Lean.Expr Lean.Expr
+
+/-- Generalize all non-atomic state components in the main goal. A
+    component that an earlier step already named (structurally equal, see
+    `GenCache`) is rewritten to that name instead of getting a fresh one:
+    the reference and the candidate then share every common subcomputation,
+    and their final states are syntactically equal wherever they agree (a
+    32-bit multiplication compared bit by bit is a hard SAT problem; two
+    occurrences of one variable are not). -/
+def generalizeState (cache : GenCache) : TacticM GenCache := do
+  -- 0. Eta-reduce function components (`fun j k => c j k` is `c`; a
+  --    conditional write under a false path condition leaves such terms).
+  do
+    let g ← getMainGoal
+    let ty ← instantiateMVars (← g.getType)
+    let etas := (← stateComponents ty).filter fun c => c.isLambda && c.eta != c
+    unless etas.isEmpty do
+      let ty' := ty.replace fun x => if x.isLambda && etas.contains x then some x.eta else none
+      replaceMainGoal [← g.replaceTargetDefEq ty']
+  -- 1. Rewrite known components to their names until none is left.
+  let mut changed := true
+  while changed do
+    changed := false
+    let g ← getMainGoal
+    let ty ← instantiateMVars (← g.getType)
+    let comps ← stateComponents ty
+    let mut seen : Std.HashSet Lean.Expr := {}
+    for c in comps do
+      if seen.contains c then continue
+      seen := seen.insert c
+      if let some prf := cache.get? c then
+        let g ← getMainGoal
+        let r ← g.withContext do
+          let r ← g.rewrite (← instantiateMVars (← g.getType)) prf
+          g.replaceTargetEq r.eNew r.eqProof
+        replaceMainGoal [r]
+        changed := true
+  -- 2. Name the remaining components, INNERMOST FIRST: a component that
+  --    contains another (the halted flag `c` inside a slot's `bif c …`) is
+  --    named after the inner one, so its defining equation states it in
+  --    the form later steps produce (with the inner one's variable). The
+  --    equations are the cache keys, so they must be in that form.
+  let mut cache := cache
+  let mut rounds := 0
+  while true do
+    rounds := rounds + 1
+    let g ← getMainGoal
+    let ty ← instantiateMVars (← g.getType)
+    let comps ← stateComponents ty
+    let mut uniq : Array Lean.Expr := #[]
+    for c in comps do
+      unless uniq.contains c do uniq := uniq.push c
+    if uniq.isEmpty then break
+    -- Minimal components: no other component occurs inside.
+    let minimal := uniq.filter fun c =>
+      !(uniq.any fun d => d != c && (c.find? (· == d)).isSome)
+    let pick := if minimal.isEmpty then uniq else minimal
+    -- `hName?` keeps the defining equation as a hypothesis; without it
+    -- `generalize` forgets what `x` stands for (sound but useless).
+    let mut args : Array GeneralizeArg := #[]
+    for e in pick do
+      args := args.push { expr := e, xName? := some (← mkFreshUserName `v),
+                          hName? := some (← mkFreshUserName `hv) }
+    -- `generalize` introduces the variables, then the equations `e = x`.
+    let (fvars, g') ← g.generalize args (transparency := .reducible)
+    replaceMainGoal [g']
+    for i in [0:pick.size] do
+      if pick[i]!.isLambda then
+        -- Function components: replace `h : (fun j k => …) = c` by its
+        -- pointwise form (a rewrite rule for applications only).
+        let hc ← pointwise fvars[pick.size + i]!
+        let (lam, prf) ← withMainContext (lamEqOf hc)
+        cache := cache.insert lam prf
+      else
+        cache := cache.insert pick[i]! (mkFVar fvars[pick.size + i]!)
+    if rounds > 64 then break
+  return cache
 
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
 syntax "mc_step_simp" : tactic
@@ -129,8 +198,8 @@ macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
       simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
         applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, bindArgs, fdiv, fmod,
-        sread, swrite, pathExists, locIdx, locOk, evIdx, nidx, inRange,
+        applyStores, bindArgs, fdiv, fmod, St.sel, selSc, selLs, List.append_assoc, St.haltedTo_mk, St.orHalted_mk,
+        sread, swrite, pathExists, locIdx, locOk, normIdx, nidx, inRange,
         LSt.write, LSt.wfield, LSt.append, LSt.del, LSt.reset, Elt.has, Elt.val,
         lookupF, Lit.toElt, litHas, litVal, List.map_cons, List.map_nil, List.length_cons,
         List.length_nil,
@@ -142,58 +211,76 @@ macro_rules
         beq_self_eq_true,
         List.cons_append, List.nil_append])
 
+/-- Debug trace: one line per executed command, appended to the file
+    `$MCF_DEBUG_LOG` if set (Lean holds a command's own output until the
+    command ends, so a hung proof would show nothing). -/
+def dbgLog (msg : String) : IO Unit := do
+  if let some p ← IO.getEnv "MCF_DEBUG_LOG" then
+    let h ← IO.FS.Handle.mk p .append
+    h.putStrLn msg
+    h.flush
+
 /-- An innermost `runList pc cs s` with an explicit `cs` (`.cons`/`.nil`)
     whose state `s` contains no `runList`: callee bodies run before the
     caller continues. -/
 def innermostRun? (e : Lean.Expr) : MetaM (Option Lean.Expr) := do
-  let isRun (x : Lean.Expr) : Bool := x.isAppOfArity ``runList 3
+  let isRun (x : Lean.Expr) : Bool := x.isAppOfArity ``runList 4
   let cands ← collectSubterms e isRun
-  return cands.find? fun x => ((x.getArg! 2).find? (·.isAppOfArity ``runList 3)).isNone
+  for x in cands do
+    -- (`collectSubterms` visits shared subterms once; `Expr.find?` would
+    -- walk the state as a tree, exponential in the nesting of calls.)
+    if (← collectSubterms (x.getArg! 3) isRun (descend := false)).isEmpty then
+      return some x
+  return none
 
 /-- Rewrite one `runList` step (or the end of a list) at exactly instance `r`. -/
 def stepAt (r : Lean.Expr) : TacticM Unit := withMainContext do
   let g ← getMainGoal
-  let pc := r.getArg! 0
-  let cs := r.getArg! 1
-  let st := r.getArg! 2
-  let eq ← if cs.isAppOf ``Cmds.nil then mkAppM ``runList_nil #[pc, st]
-    else mkAppM ``runList_cons #[pc, cs.getArg! 0, cs.getArg! 1, st]
+  let o := r.getArg! 0
+  let pc := r.getArg! 1
+  let cs := r.getArg! 2
+  let st := r.getArg! 3
+  let eq ← if cs.isAppOf ``Cmds.nil then mkAppM ``runList_nil #[o, pc, st]
+    else mkAppM ``runList_cons #[o, pc, cs.getArg! 0, cs.getArg! 1, st]
   let res ← g.rewrite (← g.getType) eq
   let g' ← g.replaceTargetEq res.eNew res.eqProof
   replaceMainGoal (g' :: res.mvarIds)
 
 def symexecLoop (maxSteps : Nat) : TacticM Unit := do
   let mut fuel := maxSteps
+  -- Name the initial state first: otherwise the first command executed
+  -- inlines (beta-reduces) initial components such as the storage lists'
+  -- `fun j k => …` cells, while the other program, still at its start, gets
+  -- them named, and the two never match.
+  let mut cache : GenCache ← if (← getGoals).isEmpty then pure {} else generalizeState {}
   while fuel > 0 do
     fuel := fuel - 1
+    if (← getGoals).isEmpty then return
     let tr ← IO.monoMsNow
-    let dbg := (← getEnv).contains `Mcf.debugTiming
-    if dbg then IO.eprintln "A"
+    let dbg := (← IO.getEnv "MCF_DEBUG_LOG").isSome
     let tgt ← instantiateMVars (← getMainTarget)
-    if dbg then IO.eprintln "B"
     let some r ← withMainContext (innermostRun? tgt) | return
     -- A program chain constant (`ref_7`): unfold it ONE level.
-    let cs := r.getArg! 1
+    let cs := r.getArg! 2
     if cs.isConst && !cs.isConstOf ``Cmds.nil then
       let some cs' ← withMainContext (unfoldDefinition? cs) | throwError "mc_symexec: cannot unfold {cs}"
       let g ← getMainGoal
-      let r' := mkApp3 (r.getAppFn) (r.getArg! 0) cs' (r.getArg! 2)
+      let r' := mkApp4 (r.getAppFn) (r.getArg! 0) (r.getArg! 1) cs' (r.getArg! 3)
       let tgt' := tgt.replace fun x => if x == r then some r' else none
       replaceMainGoal [← g.replaceTargetDefEq tgt']
       continue
     unless cs.isAppOf ``Cmds.cons || cs.isAppOf ``Cmds.nil do
       throwError "mc_symexec: unexpected program term {cs}"
-    if dbg then IO.eprintln "C"
-    let isNil := (r.getArg! 1).isAppOf ``Cmds.nil
     stepAt r
-    let _ := isNil
     let t0 ← IO.monoMsNow
     try evalTactic (← `(tactic| mc_step_simp)) catch _ => pure ()
+    -- Both sides became syntactically equal: `simp` closed the goal.
+    if (← getGoals).isEmpty then return
     let t1 ← IO.monoMsNow
-    generalizeState
+    cache ← generalizeState cache
     let t2 ← IO.monoMsNow
-    if (← getEnv).contains `Mcf.debugTiming then
-      IO.eprintln s!"step: rw {t0 - tr}ms simp {t1 - t0}ms gen {t2 - t1}ms"
+    if dbg then
+      dbgLog s!"step {← ppExpr (if cs.isAppOf ``Cmds.cons then cs.getArg! 0 else cs)}: rw {t0 - tr}ms simp {t1 - t0}ms gen {t2 - t1}ms"
   if maxSteps ≥ 100000 then throwError "mc_symexec: out of fuel"
 
 elab "mc_symexec" : tactic => symexecLoop 100000

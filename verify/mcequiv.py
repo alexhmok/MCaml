@@ -38,6 +38,41 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MCVERIFY = os.path.join(HERE, ".lake", "build", "bin", "mcverify")
 LAKE = os.path.expanduser("~/.elan/bin/lake")
 WORK = os.path.join(HERE, "work")
+_LEAN_ENV = None
+
+
+def lean_cmd():
+    """`lean` with lake's environment, run directly: `lake env lean` under a
+    timeout leaves lean running when lake is killed."""
+    global _LEAN_ENV
+    if _LEAN_ENV is None:
+        r = subprocess.run([LAKE, "env", "printenv"], cwd=HERE, capture_output=True,
+                           text=True, check=True)
+        env = dict(os.environ)
+        for line in r.stdout.splitlines():
+            k, _, v = line.partition("=")
+            if k in ("LEAN_PATH", "LEAN_SYSROOT", "PATH", "LD_LIBRARY_PATH",
+                     "DYLD_LIBRARY_PATH"):
+                env[k] = v
+        lean = subprocess.run([LAKE, "env", "which", "lean"], cwd=HERE,
+                              capture_output=True, text=True, check=True).stdout.strip()
+        _LEAN_ENV = (lean, env)
+    return _LEAN_ENV
+
+
+def run_lean(path: str, wall: int):
+    """Run lean on `path`; returns (rc, output) or None on timeout (the
+    process group is killed)."""
+    lean, env = lean_cmd()
+    p = subprocess.Popen([lean, path], cwd=HERE, env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=wall)
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, 9)
+        p.communicate()
+        return None
 
 U32 = 1 << 32
 
@@ -130,13 +165,10 @@ def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = Fal
         return {"verdict": "effects_mismatch",
                 "reason": "effect sequences differ structurally; no concrete witness"}
     t0 = time.time()
-    try:
-        r = subprocess.run([LAKE, "env", "lean", out], cwd=HERE, capture_output=True,
-                           text=True, timeout=wall)
-        text = r.stdout + r.stderr
-        rc = r.returncode
-    except subprocess.TimeoutExpired:
+    lr = run_lean(out, wall)
+    if lr is None:
         return {"verdict": "timeout", "reason": f"wall clock {wall}s", "file": out}
+    rc, text = lr
     secs = round(time.time() - t0, 2)
     res = {"seconds": secs, "slots": len(names)}
     if keep:

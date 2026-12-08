@@ -103,12 +103,13 @@ def showList (t : Parse.Tab) (l : LSt) : String :=
 def cmdSlots (dir fn : String) : IO UInt32 := do
   match Parse.resolveOne (← loadDir dir) fn with
   | .error e => unsupported e
-  | .ok (_, t) => t.slots.forM IO.println; t.roots.forM (IO.println ∘ rootToken); return 0
+  | .ok (_, t, _) => t.slots.forM IO.println; t.roots.forM (IO.println ∘ rootToken); return 0
 
 def cmdEval (dir fn : String) : IO UInt32 := do
   match Parse.resolveOne (← loadDir dir) fn with
   | .error e => unsupported e
-  | .ok (prog, t0) =>
+  | .ok (prog, t0, bodies) =>
+    let body := fun g => ((bodies.find? (·.1 == g)).map (·.2)).getD .nil
     let stdin ← IO.getStdin
     repeat
       let line ← stdin.getLine
@@ -116,7 +117,9 @@ def cmdEval (dir fn : String) : IO UInt32 := do
       match parseTrial line.trimAscii.toString >>= fun a => initOf t0 a |>.map (·, a) with
       | .error e => IO.eprintln e; return 1
       | .ok ((init, t), _) =>
-        let s := run t.slots.size t.roots.size prog init
+        -- Recursive calls run at depth ≤ 10⁶ (far past any chain limit).
+        let O := oracleN t.slots.size t.roots.size body 1000000
+        let s := run O t.slots.size t.roots.size prog init
         let outs := (List.range t.slots.size).map fun k => s!"{t.slots[k]!}={toSigned (s.get k)}"
         let said := (s.out.filter (·.1)).map fun (_, txt, vs) =>
           if vs.isEmpty then txt else txt ++ " " ++ " ".intercalate (vs.map (toString ∘ toSigned))
@@ -137,17 +140,33 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
   let candAll := overlay refAll (← loadDir candDir)
   match Parse.resolvePair refAll candAll fn with
   | .error e => unsupported e
-  | .ok (r, c, t) =>
-    if Print.effectTexts r != Print.effectTexts c then
+  | .ok (r, c, t, bodies) =>
+    if Print.effectTexts r != Print.effectTexts c ||
+        bodies.any (fun (_, rb, cb) => Print.effectTexts rb != Print.effectTexts cb) then
       IO.println "EFFECTS_MISMATCH"
       t.slots.forM IO.println
       return 4
     -- Embed only the files each side actually reaches.
-    let used (all : List (String × String)) (p : Cmds) :=
-      let ns := fn :: Print.calledNames p
+    let used (all : List (String × String)) (p : Cmds) (bs : List Cmds) :=
+      let ns := fn :: Print.calledNames p ++ bodies.map (·.1) ++ bs.flatMap Print.calledNames
       all.filter (fun f => ns.contains f.1)
-    let rf := used refAll r
-    let cf := used candAll c
+    let rf := used refAll r (bodies.map (·.2.1))
+    let cf := used candAll c (bodies.map (·.2.2))
+    let budget := bud.getD "10"
+    let nb := bodies.length
+    let bodyDefs := (List.range nb).flatMap fun i =>
+      let (_, rb, cb) := bodies[i]!
+      Print.chain s!"rb{i}" rb ++ Print.chain s!"cb{i}" cb
+    let bodiesLit := "[" ++ ", ".intercalate ((List.range nb).map fun i =>
+      s!"({bodies[i]!.1.quote}, rb{i}_0, cb{i}_0)") ++ "]"
+    let bodyThms := (List.range nb).map fun i =>
+      s!"theorem body{i} : BodyEq {t.slots.size} {t.roots.size} rb{i}_0 cb{i}_0 := by\n  mc_body [Cmds.ofList] {budget}\n"
+    let bodiesOkPf := if nb == 0 then
+        "  intro b hb\n  simp only [bodies, List.mem_nil_iff] at hb"
+      else
+        "  intro b hb\n  simp only [bodies, List.mem_cons, List.mem_nil_iff, or_false] at hb\n" ++
+        s!"  rcases hb with {" | ".intercalate (List.replicate nb "rfl")}\n" ++
+        "\n".intercalate ((List.range nb).map (s!"  · exact body{·}"))
     let obs := obsSlots t.slots
     let consts := constSlots t.slots
     let roots := List.range t.roots.size
@@ -175,17 +194,20 @@ def candFiles : List (String × String) := {leanFiles cf}
 
 {"\n".intercalate (Print.chain "ref" r)}
 {"\n".intercalate (Print.chain "cand" c)}
+{"\n".intercalate bodyDefs}
 @[simp] def ref : Cmds := ref_0
 @[simp] def cand : Cmds := cand_0
-def tab : Parse.Tab := \{ slots := {strArr t.slots}, roots := {strArr t.roots}, fieldNames := {strArr t.fieldNames}, records := {strArr t.records}, calls := {t.calls} }
+def tab : Parse.Tab := \{ slots := {strArr t.slots}, roots := {strArr t.roots}, fieldNames := {strArr t.fieldNames}, records := {strArr t.records} }
 @[simp] def obs : List Nat := {obs}
 @[simp] def consts : List (Nat × Val) := {constsLit}
 @[simp] def roots : List Nat := {roots}
 @[simp] def flds : List Nat := {flds}
+/-- Recursive functions: (name, reference body, candidate body). -/
+def bodies : List (String × Cmds × Cmds) := {bodiesLit}
 
 /-- Everything the parser/resolver must produce, checked in ONE
     `native_decide` (each one compiles code). -/
-theorem checks : Parse.resolvePair refFiles candFiles {fn.quote} = .ok (ref, cand, tab) ∧
+theorem checks : Parse.resolvePair refFiles candFiles {fn.quote} = .ok (ref, cand, tab, bodies) ∧
     obs = obsSlots tab.slots ∧ consts = constSlots tab.slots ∧
     roots = List.range tab.roots.size ∧ flds = fieldIds tab ∧
     tab.slots.size = {n} ∧ tab.roots.size = {nl} := by
@@ -194,9 +216,15 @@ theorem checks : Parse.resolvePair refFiles candFiles {fn.quote} = .ok (ref, can
 theorem equiv : EquivSpec {n} {nl} ref cand obs consts roots flds := by
   {tac}
 
+{"\n".intercalate bodyThms}
+theorem bodiesOk : ∀ b ∈ bodies, BodyEq {n} {nl} b.2.1 b.2.2 := by
+{bodiesOkPf}
+
 theorem verified : Verified refFiles candFiles {fn.quote} :=
-  ⟨ref, cand, tab, obs, consts, roots, flds, checks.1, checks.2.1, checks.2.2.1,
-    checks.2.2.2.1, checks.2.2.2.2.1, by rw [checks.2.2.2.2.2.1, checks.2.2.2.2.2.2]; exact equiv⟩
+  ⟨ref, cand, tab, obs, consts, roots, flds, bodies, checks.1, checks.2.1, checks.2.2.1,
+    checks.2.2.2.1, checks.2.2.2.2.1,
+    by rw [checks.2.2.2.2.2.1, checks.2.2.2.2.2.2]; exact equiv,
+    by rw [checks.2.2.2.2.2.1, checks.2.2.2.2.2.2]; exact bodiesOk⟩
 
 #print axioms verified
 "
