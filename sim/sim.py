@@ -149,6 +149,11 @@ class World:
             _default_chain_limit() if chain_limit == "default" else chain_limit)
         # Commands counted in the current/last top-level run.
         self.chain_count: int = 0
+        # `time query gametime`. The sim has no clock: each top-level run
+        # (a fresh command chain) is modelled as starting a new game tick.
+        self.gametime: int = 0
+        # Call depth of the running execute chain, for `if function`.
+        self.cur_depth: int = 0
         # One record per top-level run cut off by the limit:
         # {"function": entry name, "at": file the cut hit, "limit": n}.
         self.chain_aborts: list[dict] = []
@@ -799,6 +804,11 @@ def _compile_plain(cmd: str):
             if r is _NOT_FIRED:
                 raise _ReturnFromFunction((False, 0))
             raise _ReturnFromFunction((True, 0 if r is None else r))
+        return op
+
+    if cmd == 'time query gametime':
+        def op(world, depth, macros):
+            return world.gametime
         return op
 
     if cmd.startswith('say '):
@@ -1574,7 +1584,17 @@ _GENERAL: dict = {}
 # Cheap pre-filter: a line without one of these words cannot fork.
 _GENERAL_HINT = re.compile(
     r' (?:as|at|positioned|rotated|facing|in|align|anchored|on|summon|'
-    r'entity) |(?<!execute) store (?:result|success) ')
+    r'entity) |(?<!execute) store (?:result|success) '
+    r'| (?:if|unless) function ')
+
+
+def _if_function(world: World, fname: str) -> int:
+    """`execute if function`: run it (one call deeper than the chain);
+    1 iff it returned a nonzero value (measured on 26.3: running off the
+    end, `return fail` and `return 0` all fail the condition)."""
+    run_function(world, fname, world.cur_depth + 1)
+    res = world.fn_result
+    return 1 if res is not None and res[0] and res[1] != 0 else 0
 _CTX_WORDS = frozenset(('as', 'at', 'positioned', 'rotated', 'facing', 'in',
                         'align', 'anchored', 'on', 'summon'))
 
@@ -1721,7 +1741,17 @@ def _parse_general(text: str):
                 if t is None:
                     return None
                 kind, i = t
-                if kind == 'entity':
+                if kind == 'function':
+                    # Runs the function; passes iff it returned a nonzero
+                    # value (no return / `return fail` / 0 fail).
+                    general = True
+                    t = _token(text, i)
+                    if t is None or not t[0].startswith('mcaml:'):
+                        return None
+                    i = t[1]
+                    count = (lambda fname: lambda world:
+                             _if_function(world, fname))(t[0][6:])
+                elif kind == 'entity':
                     general = True
                     t = _token(text, i)
                     sel = t and _compile_selector(t[0])
@@ -1853,6 +1883,7 @@ def _parse_general(text: str):
 
     def op(world, depth, macros):
         saved = (world.executor, world.position)
+        world.cur_depth = depth
         try:
             srcs = [saved]
             for st in stages_t:
@@ -2282,6 +2313,7 @@ def run_function(world: World, name: str, depth: int = 0,
     if depth == 0:
         # A top-level run is a fresh command chain (and re-checks files).
         _FRESH.clear()
+        world.gametime += 1
         world.chain_count = 0
         world.chain_overrun = False
         world.fn_result = None
