@@ -326,8 +326,12 @@ let clone_cfg (cfg : cfg_func) : cfg_func =
 type resolved_param = { idx : int; lam_fname : string; caps : vreg list }
 
 let mangle (callee_name : string) (resolved : resolved_param list) : string =
-  callee_name ^
-  String.concat "" (List.map (fun r -> Printf.sprintf "__clo%d_%s" r.idx r.lam_fname) resolved)
+  let n =
+    callee_name ^
+    String.concat "" (List.map (fun r -> Printf.sprintf "__clo%d_%s" r.idx r.lam_fname) resolved)
+  in
+  Srcloc.register_derived ~derived:n ~from:callee_name Srcloc.Clone;
+  n
 
 (* Directly-applied-only check result, cached per (callee, idx). [None]
    = OK to specialize; [Some reason] = disqualified, with why. *)

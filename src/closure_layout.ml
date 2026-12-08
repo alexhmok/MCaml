@@ -84,7 +84,8 @@ let compute (table : (string, Cfg.cfg_func) Hashtbl.t) : t =
           | None ->
               failwith
                 (Printf.sprintf
-                   "closure_layout: lambda helper %s referenced by an \
+                   "internal error: closure_layout: lambda helper %s \
+                    referenced by an \
                     IClosureMake has no fn_table entry" fname)
         in
         let n_args = List.length helper.Cfg.params - n_captured in
@@ -109,6 +110,6 @@ let code_of (t : t) (fname : string) : int =
   | None ->
       failwith
         (Printf.sprintf
-           "closure_layout: %s has no assigned code — internal error, \
+           "internal error: closure_layout: %s has no assigned code — \
             the whole-program table should be a superset of every \
             surviving IClosureMake" fname)

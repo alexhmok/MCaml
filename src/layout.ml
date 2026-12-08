@@ -201,7 +201,7 @@ let finalize (files : (string * string list) list)
         | None, None ->
             failwith
               (Printf.sprintf
-                 "mcaml: internal: no nested-layout path for file '%s'" n))
+                 "internal error: no nested-layout path for file '%s'" n))
       files;
     let seen : (string, string) Hashtbl.t = Hashtbl.create 256 in
     List.map (fun (n, cmds) ->
@@ -210,7 +210,7 @@ let finalize (files : (string * string list) list)
        | Some other ->
            failwith
              (Printf.sprintf
-                "mcaml: internal: files '%s' and '%s' both nest to '%s'"
+                "internal error: files '%s' and '%s' both nest to '%s'"
                 other n p)
        | None -> Hashtbl.add seen p n);
       (p, List.map rewrite_cmd cmds)) files

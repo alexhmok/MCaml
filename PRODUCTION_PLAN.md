@@ -48,6 +48,9 @@ this file tracks the larger program of work.
   alpha/knormal/codegen/closure_layout read like compiler internals
   ("match lowering: no refutable column"). Sweep the user-reachable ones
   into plain-language messages; mark truly-internal ones `internal error:`.
+  _Done (branch `lane/1c-messages`): every user-reachable `failwith` is
+  pinned by a broken program in `tools/verify_canary.py` BROKEN; the
+  canary also fails if any of them reports `internal error`._
 - **1d. One error per run.** No error recovery: typing stops at the first
   error. Collecting per-function errors (type each def independently,
   report all) is cheap and helps the LSP (6d).

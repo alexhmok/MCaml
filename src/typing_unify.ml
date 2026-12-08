@@ -119,7 +119,7 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
      TVar-vs-TParam pairing doesn't silently destructive-bind. *)
   | TParam p, _ | _, TParam p ->
       raise (Error (Printf.sprintf
-        "internal: unsubstituted type parameter '%s reached \
+        "internal error: unsubstituted type parameter '%s reached \
          unification — this is a compiler bug" p))
   | TVar r1, TVar r2 when r1 == r2 -> ()
   | TVar r, t | t, TVar r ->

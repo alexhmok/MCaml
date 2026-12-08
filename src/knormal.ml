@@ -297,16 +297,28 @@ let seq_alloc (dest : string option) (ks : kexpr list)
 
 (* Indexing shape (Index1/Index2/IndexSet1/IndexSet2): resolve the base
    expression to its user-level name and compile-time storage id. [tag]
-   is the arm name, reconstructing each arm's error prefix verbatim. *)
+   is the source-level form of the access (`a[i]`, `m[i, j] := v`, …),
+   used as the error-message prefix. *)
 let resolve_arr_base (tag : string) (base : expr) : string * string =
   let name = match base with
     | Var n -> n
-    | _ -> failwith (tag ^ ": base must be an array-bound variable")
+    | _ ->
+        failwith
+          (Printf.sprintf
+             "%s: only a named array can be indexed — bind the array \
+              with `let a = [| ... |] in ...` (or take it as an array \
+              parameter) and index that name" tag)
   in
   let id =
     try Hashtbl.find arr_env name
     with Not_found ->
-      failwith (tag ^ ": base must be an array-bound variable: " ^ name)
+      let u = Srcloc.user_var name in
+      failwith
+        (Printf.sprintf
+           "%s: '%s' does not name an array literal or array parameter \
+            — arrays are compile-time storage, so they cannot be \
+            aliased (`let b = a`) or chosen at run time (`if ... then a \
+            else b`); index the original array directly" tag u)
   in
   (name, id)
 
@@ -314,7 +326,10 @@ let resolve_arr_base (tag : string) (base : expr) : string * string =
 let matrix_cols (tag : string) (name : string) : int =
   match Hashtbl.find_opt arr_dims name with
   | Some (_, Some c) -> c
-  | _ -> failwith (tag ^ ": " ^ name ^ " is not a matrix")
+  | _ ->
+      failwith
+        (Printf.sprintf "internal error: %s: '%s' has no matrix shape" tag
+           (Srcloc.user_var name))
 
 (* Unit-typed store shape (IndexSet1/IndexSet2/dyn array_set): the write
    is the whole result; a provided ambient dest is still bound to
@@ -367,8 +382,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       if scaled < -2147483648.0 || scaled > 2147483647.0 then
         failwith
           (Printf.sprintf
-             "Phase N: float literal %g out of Q16.16 range \
-              (representable range is approximately [-32768, 32768))"
+             "float literal %g is out of range: floats are Q16.16 \
+              fixed point and must lie in [-32768, 32768)"
              f);
       let i = int_of_float scaled in
       bind_or_unit dest (KInt i)
@@ -387,7 +402,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          would corrupt every downstream field read. *)
       let (_, fields, tag) = Hashtbl.find Typing.ctor_info x in
       if fields <> [] then
-        failwith ("constructor " ^ x ^ " expects arguments (knormal)");
+        failwith ("internal error: constructor " ^ x
+                  ^ " used without its arguments survived typing");
       (match dest with
        | Some d -> KLet(d, KUnit, KAdtAlloc(d, tag, []))
        | None -> KUnit)
@@ -428,7 +444,10 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          fill loop, deferred to a later session). *)
       (match v_expr with
        | Int 0 -> ()
-       | _ -> failwith "array_make: v1 only supports initializer 0");
+       | _ -> failwith
+                 "array_make(n, v): only the initial value 0 is \
+                  supported — write array_make(n, 0) and fill the \
+                  elements with array_set");
       let len_slot = "$dyn_len_" ^ x in
       Hashtbl.replace dyn_env x len_slot;
       let k_body = normalize_to dest e2 in
@@ -458,7 +477,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       KSeq(k1, k2)
 
   | Ref _ ->
-      failwith "ref literal must be bound with let: let r = ref e in ..."
+      failwith
+        "a ref cell must be bound to a name before it is used: write \
+         `let r = ref e in ...`"
 
   (* Phase F (F2 completion), generalized by the §13.12 decision-8
      follow-up: let-binding anything knormal can prove closure-valued —
@@ -479,24 +500,41 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Deref (Var r) ->
       let slot =
         try Hashtbl.find ref_env r
-        with Not_found -> failwith ("!" ^ r ^ ": not a ref-bound variable")
+        with Not_found ->
+          failwith
+            (Printf.sprintf
+               "!%s: '%s' is not bound by `let %s = ref ... in`; `!` \
+                reads a ref cell through the name it was bound to"
+               (Srcloc.user_var r) (Srcloc.user_var r) (Srcloc.user_var r))
       in
       bind_or_unit dest (KVar slot)
 
-  | Deref _ -> failwith "!: operand must be a ref-bound variable"
+  | Deref _ ->
+      failwith
+        "`!` can only be applied to a name bound by `let r = ref ... in` \
+         — bind the ref cell first and write `!r`"
 
   | RefSet (Var r, v) ->
       let slot =
         try Hashtbl.find ref_env r
-        with Not_found -> failwith (r ^ " := ...: not a ref-bound variable")
+        with Not_found ->
+          failwith
+            (Printf.sprintf
+               "%s := ...: '%s' is not bound by `let %s = ref ... in`; \
+                `:=` writes a ref cell through the name it was bound to"
+               (Srcloc.user_var r) (Srcloc.user_var r) (Srcloc.user_var r))
       in
       (* Compute v into the slot. Ignore ambient dest — RefSet is unit. *)
       normalize_to (Some slot) v
 
-  | RefSet _ -> failwith ":= : lhs must be a ref-bound variable"
+  | RefSet _ ->
+      failwith
+        "the left side of `:=` must be a name bound by `let r = ref ... \
+         in` (or an array element `a[i]`) — bind the ref cell first and \
+         write `r := v`"
 
   | For _ ->
-      failwith "for: must be lifted by for_lift before knormal"
+      failwith "internal error: `for` loop survived for_lift"
 
   | Let (x, Array elems, e2) ->
       (* Array-literal-bound-to-name: `let x = [| .. |] in e2`.
@@ -508,6 +546,18 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let peel_arr e =
         match Ast.strip_loc e with Array _ as a -> a | _ -> e in
       let elems = List.map peel_arr elems in
+      (* A matrix's rows must be literals: a named array used as an
+         element is compile-time storage, not a value that can be
+         copied into another literal. *)
+      List.iter (fun e -> match Ast.strip_loc e with
+        | Var n when Hashtbl.mem arr_env n ->
+            failwith
+              (Printf.sprintf
+                 "array literal element '%s' is itself an array: write \
+                  every row of a matrix literal as an array literal \
+                  `[| ... |]` — a named array cannot be used as a row"
+                 (Srcloc.user_var n))
+        | _ -> ()) elems;
       (* Detect matrix literal shape: outer Array of inner Arrays.
          Flatten row-major. 3D+ is unsupported. *)
       let is_matrix =
@@ -526,7 +576,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
                      List.iter
                        (fun el -> match Ast.strip_loc el with
                           | Array _ ->
-                              failwith "nested arrays beyond 2D not supported"
+                              failwith
+                                "internal error: 3D array literal \
+                                 survived typing"
                           | _ -> ())
                        row_elems;
                      row_elems
@@ -535,7 +587,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
                         by wrapping — but the plan says outer being Array of
                         Arrays is the matrix signal. If a non-Array sneaks in,
                         that's a type error upstream. *)
-                     failwith "matrix literal: all rows must be array literals")
+                     failwith
+                       "internal error: matrix literal row is not an \
+                        array literal (should be a type error)")
               elems
           in
           let n_rows = List.length rows in
@@ -574,10 +628,14 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Array _ ->
       (* Bare array literal used as an expression (not `let x = [|..|]`).
          Not supported in Milestone 1 — arrays aren't first-class. *)
-      failwith "bare array literal must be bound with let"
+      failwith
+        "an array literal must be bound with let (`let a = [| ... |] \
+         in ...`): arrays are compile-time storage, not values, so they \
+         cannot be returned, passed inline or used inside an expression \
+         — bind it first and pass or index the name"
 
   | Index1 (base, idx) ->
-      let (_, id) = resolve_arr_base "Index1" base in
+      let (_, id) = resolve_arr_base "a[i]" base in
       (match dest with
        | None ->
            (* Pure read with discarded result — no-op. *)
@@ -592,8 +650,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
                   KSeq(k_idx, KLet(d, KUnit, KArrGet(d, id, t_idx))))))
 
   | Index2 (base, i, j) ->
-      let (name, id) = resolve_arr_base "Index2" base in
-      let cols = matrix_cols "Index2" name in
+      let (name, id) = resolve_arr_base "m[i, j]" base in
+      let cols = matrix_cols "m[i, j]" name in
       (match dest with
        | None -> KUnit
        | Some d ->
@@ -620,7 +678,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
                               KLet(d, KUnit, KArrGet(d, id, t_flat)))))))))))
 
   | IndexSet1 (base, idx, v) ->
-      let (_, id) = resolve_arr_base "IndexSet1" base in
+      let (_, id) = resolve_arr_base "a[i] := v" base in
       let assign =
         match idx with
         | Int k ->
@@ -640,8 +698,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       set_result dest assign
 
   | IndexSet2 (base, i, j, v) ->
-      let (name, id) = resolve_arr_base "IndexSet2" base in
-      let cols = matrix_cols "IndexSet2" name in
+      let (name, id) = resolve_arr_base "m[i, j] := v" base in
+      let cols = matrix_cols "m[i, j] := v" name in
       let assign =
         match i, j with
         | Int ki, Int kj ->
@@ -698,7 +756,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       set_result dest assign
 
   | App ("array_make", _) ->
-      failwith "array_make must appear as the rhs of a let binding"
+      failwith
+        "array_make(...) must be bound directly with let: write `let a \
+         = array_make(n, 0) in ...` and use the name a"
 
   | Match (scrut, arms) ->
       (* Phase D / D5: decision-tree pattern compilation (Maranget).
@@ -736,8 +796,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      defensive correctness; a loud failure here means for_lift missed
      a case, which is itself a bug worth surfacing loudly. *)
   | Lambda (_, _) ->
-      failwith "internal: raw Lambda reached knormal — for_lift should \
-                have converted it to Closure; this is a compiler bug"
+      failwith "internal error: raw Lambda reached knormal — for_lift \
+                should have converted it to Closure"
 
   (* Phase F (F2 completion): closure construction. Lowers uniformly to
      KClosureMake regardless of the eventual Known/Escaping
@@ -772,15 +832,13 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Closure (fname, captured_exprs) ->
       List.iter (fun e -> match e with
         | Var name when Hashtbl.mem arr_env name ->
+            let u = Srcloc.user_var name in
             failwith (Printf.sprintf
-              "closure '%s' captures '%s', a static array/matrix — \
-               capturing an arr[..]/mat[..]-typed free variable in a \
-               closure is not supported in v1 (monomorphization is \
-               call-site-driven and has no way to specialize an \
-               indirectly-dispatched closure against an array shape); \
-               pass '%s' as an explicit argument to a helper function \
-               instead of capturing it in a lambda"
-              fname name name)
+              "a lambda in '%s' uses the array '%s' from its \
+               surroundings, but lambdas cannot capture static arrays or \
+               matrices; pass '%s' as an explicit argument to a named \
+               helper function instead"
+              (Srcloc.user_fun fname) u u)
         | _ -> ()
       ) captured_exprs;
       let (temps, ks) = normalize_each captured_exprs in
@@ -865,7 +923,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let decl =
         match fields with
         | (f0, _) :: _ -> record_decl_of_field f0
-        | [] -> failwith "knormal: empty record literal survived typing"
+        | [] -> failwith "internal error: empty record literal survived typing"
       in
       let with_temps = List.map (fun (f, e) -> (f, new_temp (), e)) fields in
       let ks =
@@ -925,13 +983,18 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          function instantiated at TFun). Fail loudly rather than
          silently emitting a bogus KCall against a nonexistent global
          function named after a local vreg. *)
+      let u = Srcloc.user_var f in
       failwith (Printf.sprintf
-        "closure application through '%s': knormal cannot prove this \
-         local holds a closure (supported sources: lambda literal, \
-         function parameter, HOF-factory return, closure-holding ref \
-         deref, alias of one of those) — bind the closure to '%s' \
-         through one of those shapes"
-        f f)
+        "cannot call '%s': the compiler cannot tell which function it \
+         holds. A local can be called when it is bound to a lambda, is a \
+         function parameter, is the result of a function whose declared \
+         return type is a function, is `!r` of a ref holding a function, \
+         or is an alias of one of these; calling the function returned \
+         by another local closure (e.g. `let h = g(1) in h(2)` where g \
+         is itself a local) is not supported — write a named top-level \
+         function with annotated parameter and return types that \
+         returns the closure, and call that"
+        u)
 
   | App (f, args) ->
       let rec bind_args args acc = match args with
@@ -1050,8 +1113,8 @@ and compile_match (dest : string option) (occs : string list)
   match rows with
   | [] ->
       failwith
-        "match lowering: empty pattern matrix — typing exhaustiveness \
-         invariant broken"
+        "internal error: match lowering: empty pattern matrix — typing \
+         exhaustiveness invariant broken"
   | (ps, binds, body) :: _ when List.for_all is_irrefutable ps ->
       (* First row matches unconditionally: discharge its binders
          against the occurrence vregs and emit the arm body. *)
@@ -1071,7 +1134,8 @@ and compile_match (dest : string option) (occs : string list)
       let col =
         let rec find i = function
           | [] ->
-              failwith "match lowering: no refutable column (unreachable)"
+              failwith
+                "internal error: match lowering: no refutable column"
           | p :: rest -> if is_irrefutable p then find (i + 1) rest else i
         in
         find 0 first_ps
@@ -1126,7 +1190,8 @@ and compile_match (dest : string option) (occs : string list)
            in
            if default_rows = [] then
              failwith
-               "match lowering: int column without a default row — \
+               "internal error: match lowering: int column without a \
+                default row — \
                 typing exhaustiveness invariant broken";
            let else_k = compile_match dest occs_rest default_rows in
            List.fold_right
@@ -1173,7 +1238,8 @@ and compile_match (dest : string option) (occs : string list)
              else begin
                if default_rows = [] then
                  failwith
-                   "match lowering: incomplete ctor column without a \
+                   "internal error: match lowering: incomplete ctor \
+                    column without a \
                     default row — typing exhaustiveness invariant broken";
                (heads, compile_match dest occs_rest default_rows)
              end
@@ -1218,7 +1284,8 @@ and compile_match (dest : string option) (occs : string list)
              | (f0, _) :: _ -> record_decl_of_field f0
              | [] ->
                  failwith
-                   "match lowering: empty record pattern survived typing"
+                   "internal error: match lowering: empty record \
+                    pattern survived typing"
            in
            let ar = List.length decl in
            let to_vec fields =
@@ -1261,7 +1328,8 @@ and compile_match (dest : string option) (occs : string list)
            in
            if nil_rows = [] then
              failwith
-               "match lowering: list column without a [] or default \
+               "internal error: match lowering: list column without \
+                a [] or default \
                 row — typing exhaustiveness invariant broken";
            let then_k = compile_match dest occs_rest nil_rows in
            let else_k =
@@ -1309,7 +1377,8 @@ and compile_match (dest : string option) (occs : string list)
              else begin
                if default_rows = [] then
                  failwith
-                   "match lowering: list column without a :: or \
+                   "internal error: match lowering: list column \
+                    without a :: or \
                     default row — typing exhaustiveness invariant \
                     broken";
                compile_match dest occs_rest default_rows
