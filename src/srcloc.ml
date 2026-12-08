@@ -60,6 +60,13 @@ let with_loc (l : t) (f : unit -> 'a) : 'a =
        | _ -> last_exn := Some (e, l));
       Printexc.raise_with_backtrace e bt
 
+let keep_last_exn (f : unit -> 'a) : 'a =
+  let saved = !last_exn in
+  let restore () = last_exn := saved in
+  match f () with
+  | v -> restore (); v
+  | exception e -> restore (); raise e
+
 let loc_of_exn (e : exn) : t option =
   match !last_exn with
   | Some (e', l) when e' == e -> Some l
@@ -109,3 +116,19 @@ let rec is_lifted (n : string) : bool =
   | Some (_, Lifted) -> true
   | Some (p, Clone) -> is_lifted p
   | None -> false
+
+(* Source order of two locations, for sorting diagnostics: position in
+   the include-expanded text (so an included file's errors sort where
+   the include line is), then column. *)
+let compare (a : t) (b : t) : int =
+  let key l =
+    let m = !line_map in
+    let n = Array.length m in
+    let rec find i =
+      if i >= n then l.line - 1
+      else if m.(i) = (l.file, l.line) then i
+      else find (i + 1)
+    in
+    (find 0, l.col)
+  in
+  Stdlib.compare (key a) (key b)

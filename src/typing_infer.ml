@@ -693,17 +693,111 @@ let infer (env : (string * typ) list) (e : expr) : typ =
    helper borrows by slot name (For_lift.ref_captures_of, threaded in
    by main.ml). They participate in inference only; generalization
    still uses [params] alone. *)
+(* for_lift's pre-typing oracle: the type [infer] gives [e] now, without
+   keeping any binding it made. Its env is imprecise (match binders are
+   int, calls are typed before build_sigs), so a kept binding could pin
+   a parameter's tvar to a wrong type, or — when the def turns out to
+   be ill-typed — make callers report follow-on errors (1d). Typing
+   proper re-derives every real constraint. *)
+let infer_speculative (env : (string * typ) list) (e : expr) : typ =
+  let mark = !trail in
+  let was = !trailing in
+  trailing := true;
+  let finish () = undo_to mark; trailing := was; if not was then trail := mark in
+  match infer env e with
+  | t -> let t = zonk_keep t in finish (); t
+  | exception ex -> finish (); raise ex
+
 let type_fun_def ?(extra_env : (string * typ) list = [])
     (name : string) (params : (string * typ) list)
     (ret : typ) (body : expr) : unit =
-  let tbody = infer (extra_env @ params) body in
-  (* A return-type mismatch is reported at the body's location. *)
-  let at_body f =
-    match body with Loc (l, _) -> Srcloc.with_loc l f | _ -> f () in
-  at_body (fun () ->
-    try unify ret tbody
-    with Unify_fail _ ->
-      raise (Error (Printf.sprintf
-        "fun %s: declared return type %s does not match body type %s"
-        name (string_of_typ ret) (string_of_typ tbody))));
-  generalize_fun name (List.map snd params) ret
+  let check params ret =
+    let tbody = infer (extra_env @ params) body in
+    (* A return-type mismatch is reported at the body's location. *)
+    let at_body f =
+      match body with Loc (l, _) -> Srcloc.with_loc l f | _ -> f () in
+    at_body (fun () ->
+      try unify ret tbody
+      with Unify_fail _ ->
+        raise (Error (Printf.sprintf
+          "fun %s: declared return type %s does not match body type %s"
+          name (string_of_typ ret) (string_of_typ tbody))))
+  in
+  (* Trail every tvar write so a failure can be rolled back (below). *)
+  let mark = !trail in
+  trailing := true;
+  match check params ret with
+  | () ->
+      trailing := false;
+      trail := mark;
+      generalize_fun name (List.map snd params) ret
+  | exception (Error _ as e) ->
+      (* The driver keeps typing later defs to report every def's first
+         error (PRODUCTION_PLAN 1d), so nothing this failed inference
+         did may leak into them:
+         - every tvar it bound is unbound again — including tvars other
+           defs share with this one (a forward or mutually recursive
+           call unified a caller's param with this def's raw signature);
+         - later call sites get a scheme that does not depend on it:
+           fully written annotations (no type variable anywhere) are
+           kept, so a caller's own mismatch against them is still
+           reported, and every other position is a fresh quantified
+           variable. If the body types once the annotations are
+           dropped, the error was a clash with them (e.g. `n: bool`
+           used as an int), so they are dropped too — otherwise every
+           call site would repeat it.
+         Re-raising the same exception value keeps its location. *)
+      let bt = Printexc.get_raw_backtrace () in
+      undo_to mark;
+      let fresh_all = List.map (fun (n, _) -> (n, fresh_tvar ())) params in
+      let fresh_ret = fresh_tvar () in
+      (* Recursive calls must see the unannotated signature too. *)
+      let saved_sig = Hashtbl.find_opt fun_sigs name in
+      Hashtbl.replace fun_sigs name (List.map snd fresh_all, fresh_ret);
+      let body_ok_unannotated =
+        Srcloc.keep_last_exn (fun () ->
+          match check fresh_all fresh_ret with
+          | () -> true
+          | exception Error _ -> false)
+      in
+      (match saved_sig with
+       | Some sg -> Hashtbl.replace fun_sigs name sg
+       | None -> Hashtbl.remove fun_sigs name);
+      undo_to mark;
+      trailing := false;
+      trail := mark;
+      (* for_lift's typing oracle ran over this body before typing
+         proper and may already have solved its unannotated params/ret
+         (e.g. `y + 1` binds y to int) — bindings older than [mark].
+         Unbind each such position's whole link chain too, so callers
+         sharing these tvars see them unconstrained again. *)
+      let rec unlink = function
+        | TVar r ->
+            (match !r with
+             | Some t -> r := None; unlink t
+             | None -> ())
+        | _ -> ()
+      in
+      List.iter (fun (_, t) -> unlink t) params;
+      unlink ret;
+      let rec annotated = function
+        | TVar _ -> false
+        | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+            annotated t
+        | TTuple ts | TAdt (_, ts) -> List.for_all annotated ts
+        | TFun (ps, r) -> List.for_all annotated (r :: ps)
+        | TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ -> true
+      in
+      let qs = ref [] in
+      let safe t =
+        if annotated t && not body_ok_unannotated then t
+        else begin
+          let r = ref None in
+          qs := r :: !qs;
+          TVar r
+        end
+      in
+      let ps = List.map (fun (_, t) -> safe t) params in
+      let r = safe ret in
+      Hashtbl.replace fun_schemes name (!qs, ps, r);
+      Printexc.raise_with_backtrace e bt
