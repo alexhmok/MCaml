@@ -1,25 +1,30 @@
-(* ref_fold.ml — block-local forwarding and dead-store elimination for
-   [$ref_*] slots (optimizer plan P2 companion).
+(* ref_fold.ml — block-local constant forwarding for [$ref_*] slots
+   (optimizer plan P2 companion).
 
    M3a treats every reserved vreg as opaque: a ref is a global
    scoreboard slot that any call may write, so const_fold never learns
    its value and copy_prop never forwards through it. Inside one block,
    between two "barriers" (any instruction that may run other code —
    calls, closure applies, raw commands, region brackets, heap/object
-   ops), nothing but the block's own instructions can touch a ref, so:
+   ops), nothing but the block's own instructions can touch a ref, so
+   after a ref is written with a value known at compile time
+   ([IConst ($ref_x, k)], or a ref-destination copy/binop whose operands
+   are block-local constants, which this pass first turns into such an
+   IConst), a later read [ICopy (d, $ref_x)] in the block becomes
+   [IConst (d, k)].
 
-     - forwarding: after [IConst ($ref_x, k)] / [ICopy ($ref_x, v)]
-       (v a non-reserved vreg not redefined since), later reads of
-       [$ref_x] in the block read [k] / [v] instead;
-     - dead stores: a write to [$ref_x] followed, in the same block and
-       with no barrier in between, by another write to [$ref_x] and no
-       read of it, is deleted.
+   Only CONSTANTS are forwarded, and no ref write is ever deleted:
+   tick_split may later cut the block into [__cont] files run on later
+   ticks, and between ticks other functions reuse the [$rN] slots. A
+   rematerialized constant is safe across such a cut; forwarding a ref
+   read to the vreg it was copied from (or dropping a ref write as
+   dead) would leave the value living only in a [$rN] slot, or the ref
+   stale, across the cut — breaking the documented guarantee that refs
+   carry values across tick boundaries.
 
-   The last write before a barrier or the end of the block always
-   stays, so every ref still holds its value wherever other code can
-   observe it. This is what lets the P2 dot chain (test_full_chain)
-   fold to [$ret = 70]: after inlining and SROA the accumulator ref is
-   the only thing left between the constants.
+   This is what lets the P2 dot chain (test_full_chain) fold to
+   [$ret = 70]: after inlining and SROA the accumulator ref is the only
+   thing left between the constants.
 
    Runs only in [Optimize.finish] (the P2 driver path), so
    [MCAML_NO_INLINE2=1] also turns it off; [MCAML_NO_REF_FOLD=1] turns
@@ -39,7 +44,7 @@ let transparent = function
   | IArrSetStatic _ | IArrSet _ -> true
   | _ -> false
 
-type known = KConst of int | KVar of vreg
+type known = KConst of int
 
 (* Forwarding. Returns true if anything changed. *)
 let forward_block (b : block) : bool =
@@ -82,16 +87,8 @@ let forward_block (b : block) : bool =
           | ICopy (d, s) when is_ref s && not (is_ref d) ->
               (match Hashtbl.find_opt tbl s with
                | Some (KConst k) -> IConst (d, k)
-               | Some (KVar v) -> ICopy (d, v)
                | None -> i)
-          | _ ->
-              map_instr_operands ~def:Fun.id
-                ~use:(fun u ->
-                  if is_ref u then
-                    match Hashtbl.find_opt tbl u with
-                    | Some (KVar v) -> v
-                    | _ -> u
-                  else u) i
+          | _ -> i
         in
         if i' <> i then changed := true;
         (* Update knowledge from the definition. *)
@@ -108,18 +105,10 @@ let forward_block (b : block) : bool =
                    | Some k -> Hashtbl.replace consts d k
                    | None -> ())
               | _ -> ());
-             (* Anything forwarded from [d] is stale now. *)
-             let stale =
-               Hashtbl.fold (fun r k acc ->
-                 match k with KVar v when v = d -> r :: acc | _ -> acc)
-                 tbl [] in
-             List.iter (Hashtbl.remove tbl) stale;
              if is_ref d then begin
                Hashtbl.remove tbl d;
                match i' with
                | IConst (_, k) -> Hashtbl.replace tbl d (KConst k)
-               | ICopy (_, v) when not (is_reserved v) ->
-                   Hashtbl.replace tbl d (KVar v)
                | _ -> ()
              end
          | None -> ());
@@ -129,43 +118,14 @@ let forward_block (b : block) : bool =
   b.instrs <- out;
   !changed
 
-(* Dead-store elimination, backward walk. [pending] = refs that will be
-   overwritten later in the block before any read or barrier. *)
-let dse_block (b : block) (term_uses : vreg list) : bool =
-  let changed = ref false in
-  let pending : (vreg, unit) Hashtbl.t = Hashtbl.create 8 in
-  ignore term_uses;
-  let rev = List.rev b.instrs in
-  let kept =
-    List.fold_left (fun acc i ->
-      if not (transparent i) then begin
-        Hashtbl.reset pending; i :: acc
-      end else
-        match instr_def i with
-        | Some d when is_ref d && Hashtbl.mem pending d
-                      && not (List.mem d (instr_uses i)) ->
-            changed := true; acc
-        | _ ->
-            (match instr_def i with
-             | Some d when is_ref d -> Hashtbl.replace pending d ()
-             | _ -> ());
-            List.iter (fun u -> if is_ref u then Hashtbl.remove pending u)
-              (instr_uses i);
-            i :: acc) [] rev
-  in
-  b.instrs <- kept;
-  !changed
-
 let run (cfg : cfg_func) : bool =
   if disabled || cfg.is_template then false
   else
     Array.fold_left (fun acc (b : block) ->
       if block_is_reachable cfg b then
         (* Guard conds are read by every instruction of the block; a
-           ref used as a guard cond is never forwarded or dropped. *)
+           block guarded by a ref is left alone. *)
         if List.exists (fun (c, _) -> is_ref c) b.guards then acc
         else
-          let c1 = forward_block b in
-          let c2 = dse_block b (term_uses b.term) in
-          c1 || c2 || acc
+          forward_block b || acc
       else acc) false cfg.blocks

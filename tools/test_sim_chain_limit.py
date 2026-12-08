@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Tests sim.py's maxCommandChainLength emulation.
 
-Model under test (see sim.py): one count per executed function line,
-including `execute if/unless` lines whose guards fail and each
-`function` line itself; the count restarts at every top-level
-run_function; past the limit the rest of the chain is dropped and the
-run is recorded in World.chain_aborts.
+Model under test (see sim.py; measured on a vanilla 26.3 server,
+2026-12-08): 1 per function invocation (the top-level run included), 1
+per execute subcommand (`if`/`unless`/`store`, counted even after an
+earlier condition failed), 1 for the terminal command when reached
+(`return <n>` and the `function` line itself are free), nothing for `#`
+lines; the count restarts at every top-level run_function; past the
+limit the rest of the chain is dropped and the run is recorded in
+World.chain_aborts. The per-form costs are pinned by the hand-written
+cases in verify/tests/chain_cost/ (`# cost: N` headers, the numbers the
+server measured; `verify/diff_server.py chain-cases` re-measures them).
 
     python3 tools/test_sim_chain_limit.py
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,21 +52,42 @@ def main() -> int:
         if r.returncode != 0:
             print(r.stderr.decode())
             return 1
+        # Per-form costs measured on the server.
+        cases = os.path.join(REPO, "verify", "tests", "chain_cost")
+        sim.DIR = cases
+        for f in sorted(os.listdir(cases)):
+            if not f.startswith("c_"):
+                continue
+            fn = f[:-len(".mcfunction")]
+            with open(os.path.join(cases, f)) as fh:
+                want = int(re.search(r"^# cost: (\d+)", fh.read(), re.M)[1])
+            w = sim.World(chain_limit=None)
+            sim.run_function(w, fn)
+            check(w.chain_count == want,
+                  f"{fn}: counted {w.chain_count}, server measured {want}")
+            for limit, aborted in ((want + 1, False), (want, False),
+                                   (want - 1, True)):
+                w = sim.World(chain_limit=limit)
+                sim.run_function(w, fn)
+                # At exactly its cost a run completes, except that a free
+                # trailing `return <n>` is still dropped once the quota
+                # is used up (vanilla checks the quota before EVERY
+                # command; measured: a dropped `return 7` leaves an
+                # `execute store … run function` without a result).
+                if limit == want and w.chain_aborts and \
+                        w.chain_aborts[0]["command"].startswith("return "):
+                    continue
+                check(bool(w.chain_aborts) == aborted,
+                      f"{fn} at limit {limit}: aborts={w.chain_aborts}")
         sim.DIR = work
-        fib_lines = len(sim.load("fib"))
-
-        # fib(1): no recursion, so every line of fib.mcfunction runs once —
-        # the guarded-out recursive branch included.
         w = sim.World(chain_limit=None)
         w.scores["param_0"] = 1
         sim.run_function(w, "fib")
-        check(w.chain_count == fib_lines,
-              f"fib(1) counted {w.chain_count}, want {fib_lines} "
-              "(failed guards must count)")
+        fib_count = w.chain_count
 
         # Exact boundary: limit == count runs to completion; count-1 drops
         # the last line (the base case's $ret write).
-        for limit, aborted in ((fib_lines, False), (fib_lines - 1, True)):
+        for limit, aborted in ((fib_count, False), (fib_count - 1, True)):
             w = sim.World(chain_limit=limit)
             w.scores["param_0"] = 1
             w.scores["$ret"] = -99
@@ -71,7 +98,7 @@ def main() -> int:
                   f"limit {limit}: $ret={w.scores['$ret']}")
 
         # Each top-level run is a fresh chain.
-        w = sim.World(chain_limit=fib_lines)
+        w = sim.World(chain_limit=fib_count)
         for _ in range(3):
             w.scores["param_0"] = 1
             sim.run_function(w, "fib")
@@ -129,19 +156,19 @@ def main() -> int:
         # intact (here: first line of fib_call2, before its saves — the
         # slots are still live in the scoreboard), then reports the drop.
         # The limit is tuned to the optimized build's command count up to
-        # that point (481 since scalar LICM shortened sum_to's loop; it
-        # was 500): retune it when an optimizer change shifts the count.
+        # that point (712 since scalar LICM shortened sum_to's loop; 741
+        # before): retune it when an optimizer change shifts the count.
         o = subprocess.run([sys.executable, "sim/debug.py", work, "driver",
-                            "10", "--chain-limit", "481"], cwd=REPO,
+                            "10", "--chain-limit", "712"], cwd=REPO,
                            input="run\nbt\ninfo locals\nup\nprint n\nc\n",
                            capture_output=True, text=True)
         out = o.stdout
-        want = ["[chain limit reached] maxCommandChainLength 481 used up",
+        want = ["[chain limit reached] maxCommandChainLength 712 used up",
                 "  fib_call2: data modify storage mcaml:stk frames append",
                 "Stopped in fib at test_all.mcaml:35",
                 "#5  fib", "#6  driver at test_all.mcaml:47",
                 "n = 5  ($r0)", "#1  fib", "n = 6",
-                "[chain limit] maxCommandChainLength 481 exceeded in "
+                "[chain limit] maxCommandChainLength 712 exceeded in "
                 "mcaml:fib_call2",
                 "call stack: driver > driver_call2 > fib",
                 "[program exited] driver returned"]

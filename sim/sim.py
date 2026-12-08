@@ -58,14 +58,37 @@ class _ChainLimit(Exception):
         self.stack: list[str] = []
 
 
-# maxCommandChainLength emulation. Vanilla counts EVERY command executed
-# in one top-level function run (a /function from chat or a datapack
-# tick/load tag, or one `schedule`d function firing) against the game
-# rule, including `execute if/unless` lines whose conditions fail and
-# each `function` line itself; past the limit the remainder of the chain
-# is silently dropped. The default is what tools/pack_datapack.py's
-# init.mcfunction sets at load (10,000,000); vanilla's own default is
-# 65536. MCAML_SIM_CHAIN_LIMIT overrides it (0 = unlimited).
+# maxCommandChainLength emulation (calibrated on a vanilla 26.3 headless
+# server, 2026-12-08: verify/diff_server.py chain-cases / chain,
+# tools/MANUAL_TEST.md step 8; per-form costs in verify/tests/chain_cost/). Vanilla gives every top-level run (a /function from chat, RCON
+# or a command block, a datapack tick/load tag entry, or one `schedule`d
+# function firing) a fresh quota of commands, and charges:
+#   * 1 per function INVOCATION (the top-level run itself, and each
+#     `function` call, plain, `with storage`, or as an execute/return-run
+#     terminal); the `function` line costs nothing on top;
+#   * 1 per execute SUBCOMMAND (`if`, `unless`, `store …`) — every
+#     subcommand of the flattened chain (nested `run execute …` included),
+#     even after an earlier condition has failed: `execute if A unless B
+#     run cmd` costs 2 when A is false, not 1;
+#   * 1 for the terminal command when the chain reaches it (all gates
+#     passed), including a terminal condition (`execute store success …
+#     if score …`) and a command that fails; `return <n>` costs 0, and
+#     `run` / `return run` are free wrappers around the command they run;
+#   * nothing for `#` comment lines.
+# A plain command line therefore costs 1, as before. Before each command
+# (even a free one such as `return 0`) vanilla checks the quota; once it
+# is used up the rest of the chain is silently dropped ("Command
+# execution stopped due to limit" in the server log — printed even when
+# the quota runs out exactly on the last command). Execute subcommands
+# have no side effects, so dropping mid-line leaves the world as it was
+# after the last complete command. The sim raises _ChainLimit BEFORE the
+# first command that does not fit; World.chain_count is then the limit.
+# Not modelled: entity selectors (`execute as/at @e…` fork once per
+# entity; the sim charges such a line like a plain command).
+#
+# The default limit is what tools/pack_datapack.py's init.mcfunction sets
+# at load (10,000,000); vanilla's own default is 65536.
+# MCAML_SIM_CHAIN_LIMIT overrides it (0 = unlimited).
 CHAIN_LIMIT_PACK_DEFAULT = 10_000_000
 CHAIN_LIMIT_VANILLA = 65536
 
@@ -764,6 +787,153 @@ def _compile_execute(rest: str):
     return op
 
 
+# --- command quota (maxCommandChainLength) shape of a line ---
+
+# Terminal kinds: costs 1 / a function call (the callee charges 1) /
+# `return <n>` (free) / `return run <cmd>` (costs 1; ends the function).
+_T_CMD, _T_CALL, _T_RET, _T_RETRUN = 0, 1, 2, 3
+_RE_RET_VAL = re.compile(r'return -?\d+$')
+_X_STORES = (_RE_X_STORE_RS, _RE_X_STORE_SS, _RE_X_STORE_RST)
+_X_CONDS = ((_RE_X_IF_M, True), (_RE_X_UNLESS_M, False),
+            (_RE_X_IF_CMP, True), (_RE_X_UNLESS_CMP, False),
+            (_RE_X_IF_DATA, True), (_RE_X_UNLESS_DATA, False))
+_SHAPES: dict = {}
+
+
+def _cost_shape(text: str) -> tuple:
+    """(stages, terminal kind, gates) of a command line (no leading `$`)
+    as vanilla's command quota sees it: [stages] execute subcommands
+    charged unconditionally, the terminal's kind, and the gates
+    ((polarity, pred) pairs) that must all pass for the terminal to be
+    reached. Parses the same forms _compile_execute does."""
+    shape = _SHAPES.get(text)
+    if shape is not None:
+        return shape
+    orig = text
+    stages = 0
+    gates: list = []
+    kind = None
+    retrun = False
+    while kind is None:
+        if text.startswith('return run '):
+            text = text[11:]
+            retrun = True
+            continue
+        if not text.startswith('execute '):
+            break
+        rest = text[8:]
+        conds = []
+        while rest:
+            for rx in _X_STORES:
+                m = rx.match(rest)
+                if m:
+                    stages += 1
+                    rest = m.group(m.lastindex)
+                    break
+            else:
+                break
+        tail = None
+        while rest:
+            for rx, pol in _X_CONDS:
+                m = rx.match(rest)
+                if m:
+                    conds.append((pol, _compile_cond(m.group(1))))
+                    tail = (m.group(2) or '').strip()
+                    break
+            else:
+                break
+            if not tail:
+                rest = ''
+                break
+            if tail.startswith('run '):
+                rest = tail[4:]
+                break
+            rest = tail
+        if not rest:
+            # No `run`: the last condition is the terminal command.
+            if conds:
+                stages += len(conds) - 1
+                gates.extend(conds[:-1])
+            kind = _T_CMD
+            break
+        stages += len(conds)
+        gates.extend(conds)
+        if rest.startswith('run '):
+            rest = rest[4:]
+        text = rest
+    if kind is None:
+        kind = (_T_RET if _RE_RET_VAL.match(text)
+                else _T_CALL if text.startswith('function ')
+                else _T_RETRUN if retrun
+                else _T_CMD)
+    shape = (stages, kind, tuple(gates))
+    _SHAPES[orig] = shape
+    return shape
+
+
+def _gates_pass(world: World, gates: tuple) -> bool:
+    for want, pred in gates:
+        if pred(world) is not want:
+            return False
+    return True
+
+
+def would_overrun(world: World, line: str) -> bool:
+    """True if running function line [line] now would hit the chain limit
+    (the debugger stops before such a line)."""
+    limit = world.chain_limit
+    if limit is None:
+        return False
+    stages, kind, gates = _cost_shape(line[1:] if line.startswith('$')
+                                      else line)
+    n = world.chain_count + stages
+    if n > limit:
+        return True
+    if not _gates_pass(world, gates):
+        return False
+    return n + (kind != _T_RET) > limit
+
+
+def _overrun(world: World, line: str):
+    world.chain_count = world.chain_limit
+    world.chain_overrun = True
+    raise _ChainLimit(line)
+
+
+def _run_costed(world: World, line: str, op, stages: int, kind: int,
+                gates: tuple, depth: int, macros: dict | None):
+    """Run a function line that is not a plain command, charging the
+    quota as vanilla does (see the maxCommandChainLength notes above)."""
+    limit = world.chain_limit
+    if stages:
+        if limit is not None and world.chain_count + stages > limit:
+            _overrun(world, line)
+        world.chain_count += stages
+    if kind == _T_CALL:
+        return op(world, depth, macros)   # the callee charges its call
+    if limit is not None and world.chain_count >= limit \
+            and _gates_pass(world, gates):
+        _overrun(world, line)
+    if kind == _T_RET:
+        return op(world, depth, macros)
+    try:
+        r = op(world, depth, macros)
+    except (_CommandFailed, _ReturnFromFunction):
+        world.chain_count += 1
+        raise
+    if r is not _NOT_FIRED:
+        world.chain_count += 1
+    return r
+
+
+def _charge_call(world: World, name: str) -> None:
+    """A function invocation costs 1 (checked before its first line)."""
+    if world.chain_limit is not None \
+            and world.chain_count >= world.chain_limit:
+        _overrun(world, f"function mcaml:{name}")
+    world.chain_count += 1
+
+
 # --- line dispatch ---
 
 _OPS: dict = {}
@@ -844,7 +1014,8 @@ def _function(name: str, fresh_ok: bool = True) -> list:
         is_macro = l.startswith('$')
         # Static op: the line as run without macros (`$` dropped).
         op = _compile_dispatch(l[1:] if is_macro else l)
-        entries.append((l, pending, op, is_macro))
+        entries.append((l, pending, op, is_macro)
+                       + _cost_shape(l[1:] if is_macro else l))
         pending = None
     _FUNCS[path] = (key, entries)
     _FRESH[(DIR, name)] = entries
@@ -857,28 +1028,26 @@ def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
     return [(e[0], e[1]) for e in _function(name, fresh_ok=False)]
 
 
-def _count(world: World, line: str) -> None:
-    world.chain_count += 1
-    if world.chain_limit is not None and world.chain_count > world.chain_limit:
-        world.chain_count -= 1          # the dropped command never ran
-        world.chain_overrun = True
-        raise _ChainLimit(line)
-
-
 def _run_traced(world: World, name: str, depth: int,
                 macros: dict | None) -> None:
     tr = TRACE
     entries = _function(name)
+    _charge_call(world, name)
     tr.enter(world, name, depth)
     try:
-        for idx, (line, marker, op, is_macro) in enumerate(entries):
+        for idx, (line, marker, op, is_macro, stages, kind, gates) \
+                in enumerate(entries):
             if is_macro and macros:
                 line = _apply_macros(line, macros)
                 op = _compile_line(line)
             tr.line(world, name, idx, line, marker, depth)
-            _count(world, line)
             try:
-                op(world, depth, macros)
+                if stages or kind:
+                    _run_costed(world, line, op, stages, kind, gates,
+                                depth, macros)
+                else:
+                    _count(world, line)
+                    op(world, depth, macros)
             except _CommandFailed:
                 pass                # vanilla logs the error, runs on
     except _ReturnFromFunction:
@@ -888,6 +1057,15 @@ def _run_traced(world: World, name: str, depth: int,
         raise
     finally:
         tr.exit(world, name, depth)
+
+
+def _count(world: World, line: str) -> None:
+    """Charge a plain command (cost 1)."""
+    world.chain_count += 1
+    if world.chain_limit is not None and world.chain_count > world.chain_limit:
+        world.chain_count -= 1          # the dropped command never ran
+        world.chain_overrun = True
+        raise _ChainLimit(line)
 
 
 def run_function(world: World, name: str, depth: int = 0,
@@ -900,7 +1078,7 @@ def run_function(world: World, name: str, depth: int = 0,
         try:
             _run_body(world, name, depth, macros)
         except _ChainLimit as e:
-            stack = list(reversed(e.stack))   # outermost first
+            stack = list(reversed(e.stack)) or [name]   # outermost first
             world.chain_aborts.append(
                 {"function": name, "at": stack[-1], "stack": stack,
                  "command": e.command, "limit": world.chain_limit})
@@ -919,17 +1097,47 @@ def _run_body(world: World, name: str, depth: int,
         return
     entries = _function(name)
     limit = world.chain_limit
+    _charge_call(world, name)
     try:
-        for line, _marker, op, is_macro in entries:
+        for line, _marker, op, is_macro, stages, kind, gates in entries:
             if is_macro and macros:
                 line = _apply_macros(line, macros)
                 op = _compile_line(line)
-            world.chain_count += 1
-            if limit is not None and world.chain_count > limit:
-                world.chain_count -= 1      # the dropped command never ran
-                world.chain_overrun = True
-                raise _ChainLimit(line)
             try:
+                if kind == _T_CALL:
+                    # The callee charges its invocation.
+                    if stages:
+                        c = world.chain_count + stages
+                        if limit is not None and c > limit:
+                            _overrun(world, line)
+                        world.chain_count = c
+                    op(world, depth, macros)
+                    continue
+                if kind:
+                    _run_costed(world, line, op, stages, kind, gates,
+                                depth, macros)
+                    continue
+                if stages:
+                    # Guarded command: the subcommands, then 1 for the
+                    # terminal if reached. Near the limit, the exact path.
+                    c = world.chain_count + stages
+                    if limit is not None and c >= limit:
+                        _run_costed(world, line, op, stages, kind, gates,
+                                    depth, macros)
+                        continue
+                    world.chain_count = c
+                    try:
+                        if op(world, depth, macros) is not _NOT_FIRED:
+                            world.chain_count = c + 1
+                    except _CommandFailed:
+                        world.chain_count = c + 1
+                        raise
+                    continue
+                world.chain_count += 1
+                if limit is not None and world.chain_count > limit:
+                    world.chain_count -= 1  # the dropped command never ran
+                    world.chain_overrun = True
+                    raise _ChainLimit(line)
                 op(world, depth, macros)
             except _CommandFailed:
                 pass                # vanilla logs the error, runs on

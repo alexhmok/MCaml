@@ -169,6 +169,8 @@ python3 verify/diff_server.py functions BUILD_DIR  # server / sim.py / Lean, per
 python3 verify/diff_server.py suite BUILD_DIR --init __globals_init --entry run_all
 python3 verify/diff_server.py canary BUILD_ROOT    # every canary entry point
 python3 verify/diff_server.py ticks BUILD_DIR --start FN --until SLOT=VAL ...
+python3 verify/diff_server.py chain-cases          # maxCommandChainLength costs
+python3 verify/diff_server.py chain BUILD_DIR --entry FN [--init FN ...] [--set SLOT=VAL ...]
 python3 verify/server/mcserver.py stop
 ```
 
@@ -200,6 +202,16 @@ Results (2026-12-08):
 * `ticks`: both cross-tick loops complete on the real scheduler with the
   expected results: `stress_loop` in 9 ticks ($ret 16392449), `async_sum`
   in 23 ticks ($ret 1800030000, exit branch ran once).
+* `chain-cases` / `chain` (maxCommandChainLength): the sim's
+  one-count-per-line model was wrong. Vanilla charges 1 per function
+  invocation, 1 per execute subcommand (even after a failed condition)
+  and 1 per reached terminal command (`return <n>` free); sim.py now
+  models this and agrees with the server on all 30 cases in
+  `tests/chain_cost/` and on every compiled entry point tried (test_all
+  `driver(10)` 6786 commands, graph `bfs_step` 67653). Details:
+  tools/MANUAL_TEST.md step 8.
+* int32 wrap: `tests/int32_wrap.mcaml` (`suite … --entry wrap_check`)
+  returns 0 on the server, default and `MCAML_O0=1` builds.
 * Load-time rules the models did not have: a single invalid line makes
   vanilla reject the WHOLE function file (it then silently does not
   exist). Found: `add`/`remove` amounts must be >= 0 (the Lean parser now

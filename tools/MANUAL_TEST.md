@@ -166,35 +166,72 @@ This is the gate that catches what `sim.py` cannot:
    and `MCAML_NO_INLINE=1` whenever you're verifying a change to the
    corresponding pass.
 
-8. **Calibrate the sim's chain-length model** (do once per MC version;
-   results go in sim.py's chain-limit comment). sim.py counts one
-   command per executed function line — failed `execute if/unless`
-   guards and each `function` line included — and restarts the count
-   per top-level run. Check that against vanilla with `test_all.mcaml`:
+8. **Calibrate the sim's chain-length model** (do once per MC version).
+   **Done on a headless vanilla 26.3 server, 2026-12-08** (automated —
+   no game client needed; see `verify/README.md` for the server):
 
    ```
-   python3 -c "import sys; sys.path.insert(0,'sim'); import sim; \
-     sim.DIR='build'; w=sim.World(chain_limit=None); \
-     w.scores['param_0']=10; sim.run_function(w,'driver'); print(w.chain_count)"
+   python3 verify/server/mcserver.py start
+   python3 verify/diff_server.py chain-cases            # per-form costs
+   python3 verify/diff_server.py chain BUILD --entry driver --set param_0=10
+   python3 verify/diff_server.py chain BUILD_GRAPH \
+       --init __globals_init graph_spawn bfs_start --entry bfs_step
+   python3 verify/server/mcserver.py stop
    ```
 
-   prints the sim's count N for `driver(10)`. In-game:
+   `chain-cases` runs every `verify/tests/chain_cost/c_*.mcfunction`
+   (each declares `# cost: N`) at limit N and N+1; `chain` takes sim.py's
+   count N for a compiled entry point and checks that the server uses
+   exactly N commands: at limit N the run completes (all scores and `say`
+   lines as an unlimited run) and the log says "Command execution stopped
+   due to limit"; at N+1 there is no such line; at N-1 it is cut off.
+   (Vanilla prints the line whenever the quota reaches 0, even on the
+   last command, so "used exactly N" = message at N, none at N+1.)
 
-   ```
-   /gamerule maxCommandChainLength <N>     (max_command_sequence_length on 1.21.11+)
-   /scoreboard players set $ret vars -99
-   /scoreboard players set param_0 vars 10
-   /function mcaml:driver
-   /scoreboard players get $ret vars      (sim: 1 = completed)
-   ```
+   **Measured model** (now sim.py's; table pinned by the chain_cost cases):
 
-   then repeat with `<N-1>` (sim: `$ret` stays -99 — the final write is
-   dropped, and the server log shows "Command execution stopped due to
-   limit"). If vanilla needs a different N, the per-line model is off
-   (e.g. `function` calls or macro lines costing extra) — note the
-   observed N. Known open discrepancy: graph-viz `bfs_step` froze
-   in-game at 65536 (2026-07-10) but the sim counts ~6k for it.
-   Restore the gamerule to 10000000 afterwards.
+   | Charged | Cost |
+   |---|---|
+   | each function invocation (the top-level `/function`, a scheduled function firing, every `function` call incl. `with storage`, as an execute or `return run` terminal) | 1 |
+   | the `function` line itself | 0 |
+   | each execute subcommand (`if`, `unless`, `store …`) of the flattened chain (nested `run execute …` included) — **also those after an earlier condition failed** | 1 |
+   | the terminal command, if every gate passed (incl. a terminal `if` condition and a command that fails, e.g. `/=` by 0) | 1 |
+   | `return <n>` | 0 |
+   | `run` / `return run` wrappers; `#` comment lines | 0 |
+   | a macro (`$`) line | as its expansion |
+
+   So `execute if A unless B run cmd` costs 3 when A and B pass and 2
+   when either fails (the sim used to charge 1 per line). The quota is
+   per top-level run: each RCON/chat `/function` and each scheduled
+   function firing gets a fresh one (two functions scheduled for the
+   same tick each get the full limit). Before every command, even a free
+   one, vanilla checks the quota; once used up the rest of the chain is
+   dropped silently (a dropped `return 7` even leaves an `execute store …
+   run function` without a result). Subcommands have no side effects, so
+   the world is the state after the last complete command.
+
+   Results: all 30 chain_cost cases match; `test_all` `driver(10)` uses
+   6786 (same with `MCAML_DEBUG_INFO=1` markers: `#` lines are free),
+   7592 at `MCAML_O0=1`, 4918 with `MCAML_OUTLINE_ARMS=1`; `feature_tour`
+   `tour` 1325; graph `graph_spawn` 306 — sim.py agrees on every one.
+   **graph-viz `bfs_step` discrepancy explained:** its first step uses
+   67653 commands on the server (> 65536, hence the July freeze at the
+   vanilla default) and the sim now counts 67653 too (`dijkstra_step`:
+   70425). The old per-line model counted 6001: `viz_edge`'s dispatch is
+   hundreds of two-condition guard lines, each costing 2–3, called from
+   the 28-iteration edge scan. Entity selectors (`execute as @e…`, which
+   fork per entity) are still not modelled.
+
+   int32 wrap (TODO.md) — **confirmed** on the same server: `+= -= *=`
+   and `add`/`remove` wrap two's-complement, `MIN_INT / -1 = MIN_INT`,
+   `MIN_INT % -1 = 0`, floor `/` `%` on negatives; sim.py and
+   `const_fold` agree (`verify/tests/int32_wrap.mcaml`, `wrap_check`
+   returns 0 on the server, default and `MCAML_O0=1` builds).
+
+   To re-check on a game client instead: `/gamerule
+   max_command_sequence_length <N>` (`maxCommandChainLength` before
+   1.21.11), set inputs, `/function mcaml:<entry>`, compare with N-1;
+   restore the rule to 10000000 afterwards.
 
 9. **Nested file layout (`MCAML_NESTED_FILES=1`) — not yet validated
    in-game.** The sim and every repo check pass on the nested layout,
