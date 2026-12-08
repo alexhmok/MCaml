@@ -20,7 +20,10 @@ import sim  # noqa: E402
 import layout  # noqa: E402
 
 VANILLA_CHAIN = 65536
-DEEP = 5000
+# Per-level chain cost under sim's measured model (2c): new 14 (17 at
+# MCAML_O0=1), old frame-helper lowering 22 (25 at O0). 3500 levels: new
+# 49015 / 59518 commands, old 77000+ -- over vanilla's 65536 either way.
+DEEP = 3500
 
 
 def main() -> int:
@@ -119,7 +122,10 @@ def main() -> int:
     guarded = sorted(flat for flat, path in layout.files(sim.DIR).items()
                      if flat.startswith("for_tail__for") and any(
                          "$tick_iters_" in l for l in sim.load(path)))
-    check("for_tail helper unrolled (no tick guard)", guarded, [])
+    if os.environ.get("MCAML_O0") == "1" or os.environ.get("MCAML_NO_UNROLL") == "1":
+        print("   (unroller disabled: for_tail unroll check skipped)")
+    else:
+        check("for_tail helper unrolled (no tick guard)", guarded, [])
 
     # Deep mutual recursion at the stock vanilla chain limit.
     w = run("even_deep", (DEEP,), chain_limit=VANILLA_CHAIN)
