@@ -32,3 +32,13 @@ fun adt_binder(p0: int, p1: int, p2: int): int =
    | (s, k) -> for i = 0 to k do r := !r + area(s) done);
   !r
 (* expect: adt_binder(2, 3, 2) ret=12 say= *)
+
+(* the binder's type is only partly resolved: `[]` leaves the element
+   type open, so `t` is `'a list` when the loop captures it *)
+fun open_list_binder(p0: int, p1: int, p2: int): int =
+  let r = ref 1 in
+  (match (let x = p0 in []) with
+   | h :: t -> for i = 0 to 2 do (match t with | [] -> r := 5 | _ -> ()) done
+   | [] -> r := 2);
+  !r
+(* expect: open_list_binder(0, 0, 0) ret=2 say= *)
