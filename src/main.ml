@@ -831,7 +831,10 @@ let () =
 
     let final_files = split_and_guard all_files guarded_funs in
     let final_files = dedupe_files final_files in
-    write_files out_dir final_files
+    write_files out_dir final_files;
+    (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
+       stdout matches a default build). *)
+    if Srcloc.debug_info then Debuginfo.write out_dir
   with
   | Lexer.SyntaxError m ->
       Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2

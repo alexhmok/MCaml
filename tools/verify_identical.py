@@ -106,6 +106,9 @@ def main() -> int:
                     if args.strip_comments:
                         stripped = {}
                         for k, v in b[2].items():
+                            # MCAML_DEBUG_INFO's variable-map sidecar.
+                            if k == "debuginfo.json":
+                                continue
                             lines = v.split(b"\n")
                             keep = [l for l in lines if not l.startswith(b"#")]
                             comments += len(lines) - len(keep)

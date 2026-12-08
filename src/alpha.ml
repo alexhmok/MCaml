@@ -4,9 +4,16 @@ open Ast
 module M = Map.Make(String)
 
 let counter = ref 0
+
+(* Renamed binder -> source name, for MCAML_DEBUG_INFO's variable map
+   (debuginfo.ml). Read-only bookkeeping: never consulted by a pass. *)
+let source_names : (string, string) Hashtbl.t = Hashtbl.create 256
+
 let new_name x =
   incr counter;
-  Printf.sprintf "%s_%d" x !counter
+  let n = Printf.sprintf "%s_%d" x !counter in
+  if Srcloc.debug_info then Hashtbl.replace source_names n x;
+  n
 
 (* Validate that a top-level `val` or `fun` binder name is a valid
    Minecraft resource location path segment: `[a-z_][a-z0-9_]*`.

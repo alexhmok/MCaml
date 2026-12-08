@@ -47,4 +47,6 @@ module M :
     val add_seq : (key * 'a) Seq.t -> 'a t -> 'a t
     val of_seq : (key * 'a) Seq.t -> 'a t
   end
+(* Renamed binder -> source name; filled only under MCAML_DEBUG_INFO=1. *)
+val source_names : (string, string) Hashtbl.t
 val h : string M.t -> Ast.def -> Ast.def

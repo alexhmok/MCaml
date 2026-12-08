@@ -167,6 +167,13 @@ let alloc (cfg : Cfg.cfg_func) : unit =
 
   cfg.slot_count <- !next_id;
 
+  (* MCAML_DEBUG_INFO: snapshot the vreg -> slot map at each marker while
+     vreg names are still pre-allocation. Read-only. *)
+  if Srcloc.debug_info then
+    Debuginfo.record cfg liveness
+      ~reachable:(fun l -> block_start.(l) >= 0)
+      (fun v -> Hashtbl.find_opt map v);
+
   (* Step 4: rewrite operands in place. *)
   let rw (v : string) : string =
     if is_reserved v then v

@@ -127,7 +127,7 @@ this file tracks the larger program of work.
 
 ## 6. Tooling (in flight)
 
-- **6a. Variable map sidecar.** With `MCAML_DEBUG_INFO=1`, write
+- **6a. Variable map sidecar.** DONE (`debuginfo.ml`; semantics: a variable is listed at line L iff its vreg is live at a marker for L). With `MCAML_DEBUG_INFO=1`, write
   `<out>/debuginfo.json`: per function, per physical slot `$rN`, the
   source variable(s) it holds and over which marker/line ranges
   (regalloc reuses slots, so it must be range-based). Source names come

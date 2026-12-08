@@ -1,0 +1,11 @@
+(* MCAML_DEBUG_INFO=1 variable map: physical slot -> source variable per
+   marker line, written to <out>/debuginfo.json. See debuginfo.ml. *)
+
+(* Called by Regalloc_cfg.alloc (debug builds only) with the pre-rewrite
+   CFG, its liveness, a reachability test on block labels and the
+   vreg -> slot assignment. Read-only. *)
+val record :
+  Cfg.cfg_func -> Liveness.instr_liveness ->
+  reachable:(int -> bool) -> (string -> string option) -> unit
+
+val write : string -> unit
