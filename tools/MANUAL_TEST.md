@@ -257,7 +257,8 @@ This is the gate that catches what `sim.py` cannot:
 
    ```sh
    cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml \
-     | MCAML_NESTED_FILES=1 MCAML_OUTLINE_ARMS=1 ./mcaml -o build/
+     | MCAML_NESTED_FILES=1 MCAML_OUTLINE_ARMS=1 \
+       MCAML_CHAIN_TARGET=10000000 ./mcaml -o build/
    python3 tools/pack_datapack.py --input build/ --name mcaml_graph \
        --output <save>/datapacks/mcaml_graph.zip
    ```

@@ -20,11 +20,10 @@
        vec_scale_into) and one dot call. Four samples × three classes =
        12 full pipeline evaluations per iter.
 
-     - Measured expansion (counting inline commands in every
-       monomorphized clone reachable from the for-helper's body):
-       ~1700 Minecraft commands per iteration. The default
-       MCAML_LOOP_ITER_LIMIT=1024 would therefore pack ~1.7 million
-       commands into a single tick — ~26x the 65 536 per-tick chain
+     - Measured expansion (vanilla's maxCommandChainLength charge,
+       which counts every execute subcommand, not just lines): ~2300
+       commands per iteration. An unguarded run of all 500 iterations
+       is over a million commands — far past the 65 536 per-tick chain
        ceiling a single /function invocation can execute.
 
      - The compiler's Phase-5 tick_guard prepends a per-iteration budget
@@ -32,15 +31,18 @@
        + `return 0` once the counter hits LOOP_ITER_LIMIT. Next tick the
        scheduled continuation resumes with the loop's in-flight params
        (because params live on the [vars] scoreboard and scoreboard state
-       persists across ticks). To fit under the 65k/tick ceiling on this
-       particular loop, compile with a tighter bound:
+       persists across ticks). The per-loop limit is computed from the
+       body's chain cost (MCAML_TICK_COMMANDS / per-iteration cost,
+       src/cost.ml), so the default build already fits each tick under
+       the vanilla ceiling (~25 iterations, ~55 000 commands per tick;
+       the loop spans ~20 ticks; tools/sim_check_ticks.py pins it):
 
-         MCAML_LOOP_ITER_LIMIT=30 ./mcaml -o build < demo_classifier.mcaml
+         ./mcaml -o build < demo_classifier.mcaml
 
-       30 iters * ~1700 commands ≈ 51 000 commands per tick, safely under
-       the Minecraft ceiling. With 500 iterations total the loop spans
-       ~17 ticks. Bump to 60 iters/tick for faster throughput if your
-       server can sustain it.
+       (This header used to prescribe MCAML_LOOP_ITER_LIMIT=30, sized
+       with the old one-command-per-line estimate; at the real cost 30
+       iterations overrun 65 536. MCAML_LOOP_ITER_LIMIT still overrides
+       the computed limit uniformly.)
 
      - tick_split (Phase 4) is wired in too but doesn't fire on this
        program: the heavy work lives behind the for-helper's tail

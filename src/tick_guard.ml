@@ -29,7 +29,9 @@
    actually overflowed.
 
    The per-loop LIMIT is also computed per-function: each guarded loop
-   has its own per-iteration body cost (from [Cost.estimate_block]),
+   has its own per-iteration body cost (the chain-cost upper bound of
+   one pass over its entry file, callees included — [Cost.file_cost],
+   computed by main.ml; MCAML_COST_MODEL=lines: [Cost.estimate_block]),
    and the limit is [MCAML_TICK_COMMANDS / body_cost] so that executing
    [limit] iterations of that particular body fits within a single
    [maxCommandChainLength] worth of commands. A cheap loop (~5 cmd/iter)
@@ -73,7 +75,10 @@
    live in [<fname>__body] so it fires on every iteration; otherwise the
    counter would only ever reach 1 and the loop would never split. *)
 
-let default_tick_commands = 60000
+(* Default = the chain target (MCAML_CHAIN_TARGET, default vanilla's
+   65536) minus 5536 of headroom for the caller's chain and the guard:
+   60000 at the default target. *)
+let default_tick_commands () = max 1 (Cost.chain_target () - 5536)
 let default_iter_limit_fallback = 1024
 
 let tick_commands () : int =
@@ -81,13 +86,15 @@ let tick_commands () : int =
     let s = Sys.getenv "MCAML_TICK_COMMANDS" in
     let n = int_of_string s in
     if n < 1 then 1 else n
-  with Not_found | Failure _ -> default_tick_commands
+  with Not_found | Failure _ -> default_tick_commands ()
 
 let legacy_iter_limit_override () : int option =
   try
     let s = Sys.getenv "MCAML_LOOP_ITER_LIMIT" in
     let n = int_of_string s in
-    Some (if n < 1 then 1 else n)
+    (* >= 2: the guard yields when the counter REACHES the limit, so 1
+       would reschedule the loop forever without running an iteration. *)
+    Some (if n < 2 then 2 else n)
   with Not_found | Failure _ -> None
 
 (* Per-loop iter limit. If the legacy MCAML_LOOP_ITER_LIMIT is set, it
@@ -107,7 +114,13 @@ let compute_limit ~(body_cost : int) : int =
       let budget = tick_commands () in
       let per_iter = max 1 (body_cost + guard_overhead) in
       let n = budget / per_iter in
-      max 1 (min max_limit n)
+      (* The guard yields when the counter REACHES the limit, so a
+         limit of L runs L-1 iterations per tick and L = 1 never runs
+         one (the loop reschedules itself forever). The chain model
+         clamps to 2: an iteration that alone exceeds the budget still
+         makes progress, one per tick. The line model keeps its
+         historical clamp. *)
+      max (if Cost.legacy () then 1 else 2) (min max_limit n)
 
 let disabled () : bool =
   try Sys.getenv "MCAML_NO_TICK_GUARD" = "1" with Not_found -> false
@@ -167,10 +180,10 @@ let prepend_to (files : (string * string list) list) (target : string)
     (fun (n, cmds) -> if n = target then (n, extra @ cmds) else (n, cmds))
     files
 
-(* [guarded] is now a list of (function_name, per_iter_body_cost). The
-   per-iter cost comes from [Cost.estimate_block] over the reachable
-   blocks of the CFG; main.ml computes it just before emitting the
-   CFG to files, where it still has the CFG in scope. *)
+(* [guarded] is a list of (function_name, per_iter_body_cost). main.ml
+   computes the cost: [Cost.file_cost] of the guarded entry file (chain
+   model), or [Cost.estimate_block] over the reachable CFG blocks under
+   MCAML_COST_MODEL=lines. *)
 let run ~(guarded : (string * int) list) (files : (string * string list) list)
     : (string * string list) list =
   if disabled () || guarded = [] then files

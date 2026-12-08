@@ -30,7 +30,10 @@ SUITES = [
     (["lib/math.mcaml", "scripts/tests/mc_test_suite_phase_e.mcaml"], "build_e", "tools/sim_check_phase_e.py"),
     (["lib/math.mcaml", "scripts/tests/stress_test.mcaml"], "build_s1", "tools/sim_check_stress.py"),
     (["lib/math.mcaml", "scripts/tests/stress_test_2.mcaml"], "build_s2", "tools/sim_check_stress2.py"),
-    (["scripts/demos/graph_world.mcaml", "scripts/demos/graph_algos.mcaml"], "build_graph", "tools/sim_check_graph.py"),
+    # The graph demo's steps call tick_guarded loops from a wrapper, so it
+    # is only correct when no step has to yield: it is built for the
+    # packer's raised chain limit (GRAPH_ENV; README "graph demo").
+    (["scripts/demos/graph_world.mcaml", "scripts/demos/graph_algos.mcaml"], "build_graph", "tools/sim_check_graph.py", "GRAPH_ENV"),
     (["scripts/tests/multirun_guard.mcaml"], "build_multirun", "tools/sim_check_multirun.py"),
     (["scripts/tests/test_nested_ref.mcaml"], "build_nestedref", "tools/sim_check_nested_ref.py"),
     (["scripts/tests/test_closure_flow.mcaml"], "build_closure_flow", "tools/sim_check_closure_flow.py"),
@@ -38,6 +41,9 @@ SUITES = [
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
 ]
+
+# tools/pack_datapack.py raises maxCommandChainLength to 10,000,000.
+GRAPH_ENV = {"MCAML_CHAIN_TARGET": "10000000"}
 
 
 FUZZ_SMOKE_SEEDS = [100000, 100001, 100002, 100003, 100004, 100006, 100007,
@@ -132,14 +138,15 @@ def main() -> int:
 
 def run_all() -> bool:
     ok = check_error_exits()
-    for sources, label, checker in SUITES:
+    for sources, label, checker, *extra in SUITES:
+        senv = dict(os.environ, **(GRAPH_ENV if extra else {}))
         outdir = os.path.join(ROOT, label)
         # Wipe stale output so files removed by a compiler change can't
         # linger from a previous run and mask a hash difference.
         wipe(outdir)
         src = b"".join(open(s, "rb").read() for s in sources)
         r = subprocess.run(["./mcaml", "-o", outdir], input=src,
-                           capture_output=True)
+                           capture_output=True, env=senv)
         if r.returncode != 0:
             print(f"COMPILE FAIL {label}:\n{r.stderr.decode()}")
             ok = False
@@ -157,7 +164,7 @@ def run_all() -> bool:
         wipe(nl_dir)
         nl = subprocess.run(["./mcaml", "-o", nl_dir], input=src,
                             capture_output=True,
-                            env=dict(os.environ, MCAML_NO_LOCS="1"))
+                            env=dict(senv, MCAML_NO_LOCS="1"))
         if nl.returncode != 0 or canary_hash(nl_dir) != h:
             print(f"FAIL {label}: MCAML_NO_LOCS=1 build differs "
                   f"(rc={nl.returncode}) — a pass mishandles Ast.Loc")
@@ -168,7 +175,7 @@ def run_all() -> bool:
         wipe(dbg_dir)
         dbg = subprocess.run(["./mcaml", "-o", dbg_dir], input=src,
                              capture_output=True,
-                             env=dict(os.environ, MCAML_DEBUG_INFO="1"))
+                             env=dict(senv, MCAML_DEBUG_INFO="1"))
         hd = hashlib.sha256()
         n_comments = 0
         if dbg.returncode == 0:
@@ -218,6 +225,13 @@ def run_all() -> bool:
     ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # Stock-vanilla ticks: tick-spreading entry points fit each chain
+    # under 65536 (the compiler's chain cost model, src/cost.ml).
+    d = subprocess.run(["python3", "tools/sim_check_ticks.py"],
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])

@@ -156,11 +156,17 @@ Build and pack:
 
 ```sh
 python3 tools/gen_graph_viz.py        # only after editing the generator
-cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml | ./mcaml -o build_graph
+cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml \
+  | MCAML_CHAIN_TARGET=10000000 ./mcaml -o build_graph
 python3 tools/sim_check_graph.py build_graph
 python3 tools/pack_datapack.py --input build_graph --name mcaml_graph \
     --output dist/mcaml_graph.zip
 ```
+
+`MCAML_CHAIN_TARGET` matches the packer's raised chain limit (10,000,000):
+one `<algo>_step` runs a whole logical step in one chain (up to ~314,000
+commands), and at the stock-vanilla target the loops inside a step
+yield mid-step and corrupt it (see `scripts/demos/graph_algos.mcaml`).
 
 In-game (drop the zip into the save's `datapacks/`, then):
 
