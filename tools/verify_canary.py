@@ -7,6 +7,10 @@ Usage:  python3 tools/verify_canary.py
 Exit 0 iff all ten suites compile and pass. Compare hashes across
 commits to prove a refactor is byte-identical.
 
+Builds go to a private temporary folder per run (removed on success,
+kept and printed on failure), so several checkouts can run the gate at
+once. MCAML_CANARY_DIR=<dir> builds there instead and keeps it.
+
 Files are found recursively, so MCAML_NESTED_FILES=1 python3
 tools/verify_canary.py runs every check against the nested layout (the
 hashes then differ from a flat build's; a flat build hashes exactly as
@@ -14,22 +18,24 @@ before, since sorted relative paths equal sorted names there).
 """
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUITES = [
-    (["lib/math.mcaml", "scripts/tests/mc_test_suite.mcaml"], "/tmp/build_suite", "tools/sim_check_suite.py"),
-    (["lib/math.mcaml", "scripts/tests/mc_test_suite_phase_d.mcaml"], "/tmp/build_d", "tools/sim_check_phase_d.py"),
-    (["lib/math.mcaml", "scripts/tests/mc_test_suite_phase_e.mcaml"], "/tmp/build_e", "tools/sim_check_phase_e.py"),
-    (["lib/math.mcaml", "scripts/tests/stress_test.mcaml"], "/tmp/build_s1", "tools/sim_check_stress.py"),
-    (["lib/math.mcaml", "scripts/tests/stress_test_2.mcaml"], "/tmp/build_s2", "tools/sim_check_stress2.py"),
-    (["scripts/demos/graph_world.mcaml", "scripts/demos/graph_algos.mcaml"], "/tmp/build_graph", "tools/sim_check_graph.py"),
-    (["scripts/tests/multirun_guard.mcaml"], "/tmp/build_multirun", "tools/sim_check_multirun.py"),
-    (["scripts/tests/test_nested_ref.mcaml"], "/tmp/build_nestedref", "tools/sim_check_nested_ref.py"),
-    (["scripts/tests/test_closure_flow.mcaml"], "/tmp/build_closure_flow", "tools/sim_check_closure_flow.py"),
-    (["scripts/tests/test_partial_app.mcaml"], "/tmp/build_partial_app", "tools/sim_check_partial_app.py"),
-    (["scripts/tests/regression_optimizer_closures.mcaml"], "/tmp/build_regr", "tools/sim_check_regression.py"),
+    (["lib/math.mcaml", "scripts/tests/mc_test_suite.mcaml"], "build_suite", "tools/sim_check_suite.py"),
+    (["lib/math.mcaml", "scripts/tests/mc_test_suite_phase_d.mcaml"], "build_d", "tools/sim_check_phase_d.py"),
+    (["lib/math.mcaml", "scripts/tests/mc_test_suite_phase_e.mcaml"], "build_e", "tools/sim_check_phase_e.py"),
+    (["lib/math.mcaml", "scripts/tests/stress_test.mcaml"], "build_s1", "tools/sim_check_stress.py"),
+    (["lib/math.mcaml", "scripts/tests/stress_test_2.mcaml"], "build_s2", "tools/sim_check_stress2.py"),
+    (["scripts/demos/graph_world.mcaml", "scripts/demos/graph_algos.mcaml"], "build_graph", "tools/sim_check_graph.py"),
+    (["scripts/tests/multirun_guard.mcaml"], "build_multirun", "tools/sim_check_multirun.py"),
+    (["scripts/tests/test_nested_ref.mcaml"], "build_nestedref", "tools/sim_check_nested_ref.py"),
+    (["scripts/tests/test_closure_flow.mcaml"], "build_closure_flow", "tools/sim_check_closure_flow.py"),
+    (["scripts/tests/test_partial_app.mcaml"], "build_partial_app", "tools/sim_check_partial_app.py"),
+    (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
 ]
 
 
@@ -74,7 +80,7 @@ BROKEN = [
 
 
 def check_error_exits() -> bool:
-    outdir = "/tmp/build_err"
+    outdir = os.path.join(ROOT, "build_err")
     ok = True
     for label, src, needle in BROKEN:
         wipe(outdir)
@@ -95,10 +101,32 @@ def check_error_exits() -> bool:
     return ok
 
 
+ROOT = ""
+
+
 def main() -> int:
+    global ROOT
     os.chdir(REPO)
+    fixed = os.environ.get("MCAML_CANARY_DIR")
+    if fixed:
+        os.makedirs(fixed, exist_ok=True)
+        ROOT = os.path.abspath(fixed)
+    else:
+        ROOT = tempfile.mkdtemp(prefix="mcaml_canary_")
+    ok = run_all()
+    if fixed:
+        print(f"build outputs in {ROOT}")
+    elif ok:
+        shutil.rmtree(ROOT, ignore_errors=True)
+    else:
+        print(f"build outputs kept in {ROOT}")
+    return 0 if ok else 1
+
+
+def run_all() -> bool:
     ok = check_error_exits()
-    for sources, outdir, checker in SUITES:
+    for sources, label, checker in SUITES:
+        outdir = os.path.join(ROOT, label)
         # Wipe stale output so files removed by a compiler change can't
         # linger from a previous run and mask a hash difference.
         wipe(outdir)
@@ -106,7 +134,7 @@ def main() -> int:
         r = subprocess.run(["./mcaml", "-o", outdir], input=src,
                            capture_output=True)
         if r.returncode != 0:
-            print(f"COMPILE FAIL {outdir}:\n{r.stderr.decode()}")
+            print(f"COMPILE FAIL {label}:\n{r.stderr.decode()}")
             ok = False
             continue
         c = subprocess.run(["python3", checker, outdir], capture_output=True)
@@ -124,7 +152,7 @@ def main() -> int:
                             capture_output=True,
                             env=dict(os.environ, MCAML_NO_LOCS="1"))
         if nl.returncode != 0 or canary_hash(nl_dir) != h:
-            print(f"FAIL {outdir}: MCAML_NO_LOCS=1 build differs "
+            print(f"FAIL {label}: MCAML_NO_LOCS=1 build differs "
                   f"(rc={nl.returncode}) — a pass mishandles Ast.Loc")
             ok = False
         # MCAML_DEBUG_INFO=1 may only ADD `#` source-marker comments:
@@ -144,13 +172,13 @@ def main() -> int:
                 n_comments += len(lines) - len(keep)
                 hd.update(b"\n".join(keep))
         if dbg.returncode != 0 or hd.hexdigest() != h or n_comments == 0:
-            print(f"FAIL {outdir}: MCAML_DEBUG_INFO=1 build differs from "
+            print(f"FAIL {label}: MCAML_DEBUG_INFO=1 build differs from "
                   f"default beyond comments (rc={dbg.returncode}, "
                   f"{n_comments} comment lines)")
             ok = False
         tail = c.stdout.decode().strip().splitlines()[-1:] or ["<no output>"]
         status = "PASS" if c.returncode == 0 else "FAIL"
-        print(f"{status} {outdir}  ({tail[0]})")
+        print(f"{status} {label}  ({tail[0]})")
         print(f"  hash {canary_hash(outdir)}")
     # 6a/6b: debuginfo.json + sim/debug.py driven by scripted sessions.
     d = subprocess.run(["python3", "tools/test_debugger.py"],
@@ -164,7 +192,7 @@ def main() -> int:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
-    return 0 if ok else 1
+    return ok
 
 
 if __name__ == "__main__":

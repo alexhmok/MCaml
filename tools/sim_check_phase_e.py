@@ -29,6 +29,8 @@ Run after any compiler change, BEFORE re-packaging the in-game pack:
     python3 tools/sim_check_phase_e.py build_phase_e
 """
 import os
+import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -181,8 +183,9 @@ def main() -> int:
 
     # --- layer 3: compile-time rejection probes ------------------------
     mcaml = os.path.join(REPO, "mcaml")
+    reject_out = tempfile.mkdtemp(prefix="mcaml_phase_e_reject_")
     for name, src, needle in REJECTS:
-        r = subprocess.run([mcaml, "-o", "/tmp/phase_e_reject_out"],
+        r = subprocess.run([mcaml, "-o", reject_out],
                            input=src.encode(), capture_output=True)
         msg = (r.stdout + r.stderr).decode()
         rejected = r.returncode != 0 or "Error" in msg
@@ -194,6 +197,7 @@ def main() -> int:
                   f"message match={found}\n       got: {msg.strip()[:120]}")
             ok = False
 
+    shutil.rmtree(reject_out, ignore_errors=True)
     print("PHASE E SUITE PASSED" if ok else "PHASE E SUITE FAILED")
     return 0 if ok else 1
 
