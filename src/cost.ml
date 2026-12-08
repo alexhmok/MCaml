@@ -185,6 +185,21 @@ let estimate_func (cfg : cfg_func) : int =
    every consumer (tick_split weights, tick_guard per-iteration costs,
    the outliner's arm-size cap), byte-for-byte. *)
 
+(* MCAML_CHAIN_TARGET: the maxCommandChainLength the tick passes plan
+   for — the single knob both default budgets derive from
+   (Tick_guard: target - 5536, Tick_split: target - 15536; explicit
+   MCAML_TICK_COMMANDS / MCAML_TICK_BUDGET still win). Default 65536,
+   stock vanilla; a pack loaded through tools/pack_datapack.py runs with
+   10,000,000. *)
+let default_chain_target = 65536
+
+let chain_target () : int =
+  match Sys.getenv_opt "MCAML_CHAIN_TARGET" with
+  | Some s -> (match int_of_string_opt s with
+               | Some n when n >= 16 -> n
+               | _ -> default_chain_target)
+  | None -> default_chain_target
+
 type model = Lines | Chain
 
 let model () : model =
@@ -249,36 +264,62 @@ let line_cost ~(callee : string -> int) (line : string) : int =
 
 let cap = 1 lsl 40
 
-(* [file_cost files] prices one invocation of a file's lines (its own
-   invocation charge excluded), recursing into callees present in
-   [files]; unknown callees (builtins, files of other programs) and
-   re-entered files cost 0 beyond their invocation. Memoized; query
-   order is deterministic, so so is every result. *)
+(* [file_cost files root] prices one invocation of [root]'s lines (its
+   own invocation charge excluded), recursing into callees present in
+   [files]; unknown callees (builtins, files of other programs) cost 0
+   beyond their invocation. A call that re-enters a file on the current
+   path — [root] included, so a loop's own `return run function` back-
+   edge and a recursive `<f>_call<N>` — costs its invocation only.
+
+   A file's cost depends on which files were cut on the way to it (the
+   set of files on the current path). A result that cut nothing is
+   memoized for every query; one that cut files K is reused only while
+   every file in K is on the path again — then it cut at least what it
+   cut before, and at most it misses further cuts, which can only make
+   it larger: the reuse stays an upper bound and never charges less than
+   a fresh walk would (the old single memo could reuse a value with a
+   cut that no longer applied, and priced the root's own back-edge as a
+   whole extra iteration). Deterministic. *)
 let file_cost (files : (string * string list) list) : string -> int =
   let table = Hashtbl.create 64 in
   List.iter (fun (n, cmds) -> Hashtbl.replace table n cmds) files;
-  let memo = Hashtbl.create 64 in
-  let active = Hashtbl.create 16 in
-  let rec cost name =
-    match Hashtbl.find_opt memo name with
-    | Some c -> c
-    | None ->
-        if Hashtbl.mem active name then 0
-        else match Hashtbl.find_opt table name with
-          | None -> 0
+  let clean = Hashtbl.create 64 in
+  fun root ->
+    (* name -> (cost, files cut while pricing it). Reusable while every
+       cut file is still active (then the same cuts would happen). *)
+    let local = Hashtbl.create 64 in
+    let active = Hashtbl.create 16 in
+    let rec cost name : int * string list =
+      if Hashtbl.mem active name then (0, [ name ])
+      else match Hashtbl.find_opt clean name with
+      | Some c -> (c, [])
+      | None ->
+        match Hashtbl.find_opt local name with
+        | Some (c, cuts) when List.for_all (Hashtbl.mem active) cuts ->
+            (c, cuts)
+        | _ ->
+          match Hashtbl.find_opt table name with
+          | None -> (0, [])
           | Some cmds ->
               Hashtbl.add active name ();
+              let cuts = ref [] in
+              let callee f =
+                let c, k = cost f in
+                cuts := List.filter (fun x -> x <> name) k @ !cuts;
+                c in
               (* An unguarded `return …` ends the file: later lines
                  never run. *)
               let rec sum acc = function
                 | [] -> acc
                 | l :: rest ->
-                    let acc = min cap (acc + line_cost ~callee:cost l) in
+                    let acc = min cap (acc + line_cost ~callee l) in
                     if String.starts_with ~prefix:"return " l then acc
                     else sum acc rest in
               let c = sum 0 cmds in
               Hashtbl.remove active name;
-              Hashtbl.replace memo name c;
-              c
-  in
-  cost
+              let cuts = List.sort_uniq compare !cuts in
+              if cuts = [] then Hashtbl.replace clean name c
+              else Hashtbl.replace local name (c, cuts);
+              (c, cuts)
+    in
+    fst (cost root)

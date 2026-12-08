@@ -90,10 +90,48 @@ let check_split_by_chain_cost () =
       Tick_split.run [ ("main", cmds) ])) in
   Alcotest.(check int) "legacy chunks" 1 (List.length legacy)
 
+let check_calls_not_split () =
+  (* A caller of a heavy synchronous function must never be cut around
+     the call (the continuation would read a clobbered $ret / $rN a tick
+     later): its own lines are cheap, whatever the callee costs. *)
+  let heavy = List.init 100 (fun i -> Printf.sprintf "say %d" i) in
+  let caller = [ "scoreboard players operation param_0 vars = $r0 vars";
+                 "function mcaml:heavy";
+                 "scoreboard players operation $r0 vars = $ret vars";
+                 "function mcaml:heavy";
+                 "scoreboard players operation $r1 vars = $ret vars" ] in
+  let out = with_env "MCAML_TICK_BUDGET" "20" (fun () ->
+    Tick_split.run [ ("heavy", heavy); ("caller", caller) ]) in
+  Alcotest.(check (list string)) "caller untouched" caller
+    (List.assoc "caller" out);
+  Alcotest.(check bool) "no caller continuation" false
+    (List.mem_assoc "caller__cont1" out)
+
+let check_self_call_cut () =
+  (* A loop's own back-edge (and a recursive call) costs its invocation
+     only: one iteration, not two. *)
+  let f = [ "say a"; "execute if score $r0 vars matches 1 run return run function mcaml:f" ] in
+  let g = [ "say b"; "function mcaml:f"; "function mcaml:g" ] in
+  let cost = Cost.file_cost [ ("f", f); ("g", g) ] in
+  Alcotest.(check int) "loop = one iteration" (1 + 2) (cost "f");
+  (* g: say(1) + call f (1 + 3) + self call (1) *)
+  Alcotest.(check int) "recursion cut" 6 (cost "g");
+  Alcotest.(check int) "f again" 3 (cost "f");
+  (* tick_split must not cut a loop body before its back-edge because it
+     priced the back-edge as a second iteration (12 <= 15 own cost). *)
+  let body = List.init 10 (fun i -> Printf.sprintf "say %d" i)
+             @ [ "execute if score $r0 vars matches 1 run return run function mcaml:lp" ] in
+  let out = with_env "MCAML_TICK_BUDGET" "15" (fun () ->
+    Tick_split.run [ ("lp", body) ]) in
+  Alcotest.(check int) "loop body not split" 1 (List.length out)
+
 let suite =
   [ ("cost chain model", [
       Alcotest.test_case "matches server-measured costs" `Quick
         check_measured_costs;
       Alcotest.test_case "tick_split cuts by chain cost" `Quick
         check_split_by_chain_cost;
+      Alcotest.test_case "calls weigh their invocation only" `Quick
+        check_calls_not_split;
+      Alcotest.test_case "self call priced once" `Quick check_self_call_cut;
     ]) ]

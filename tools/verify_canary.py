@@ -43,7 +43,7 @@ SUITES = [
 ]
 
 # tools/pack_datapack.py raises maxCommandChainLength to 10,000,000.
-GRAPH_ENV = {"MCAML_TICK_COMMANDS": "9000000", "MCAML_TICK_BUDGET": "9000000"}
+GRAPH_ENV = {"MCAML_CHAIN_TARGET": "10000000"}
 
 
 def mcfunctions(outdir: str) -> list:

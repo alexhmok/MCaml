@@ -11,13 +11,15 @@ later tick (sim/ticks.py), each tick a fresh chain. A chain abort
 anywhere fails the check. Where the result is pinned (the async loop,
 S8, msum, the classifier's votes) it is checked too.
 
-The graph demo is checked for chain aborts only. Its <algo>_step
-functions call tick_guarded loops from a wrapper (README "Known hazard:
-calling a long-running loop from a wrapper"): once a step needs more
-than one tick its loop yields mid-step and the step carries on with a
-partial loop, so the demo's results are only meaningful when the chain
-limit is raised (tools/pack_datapack.py sets 10,000,000) and the demo is
-compiled for it — which is how verify_canary.py builds it.
+The graph demo is not a stock-vanilla program: one <algo>_step runs a
+whole logical step in one chain (up to ~314,000 commands, most of it in
+synchronous calls that tick_split must not cut around), and its steps
+call tick_guarded loops from a wrapper (README "Known hazard: calling a
+long-running loop from a wrapper"), so yielding loops corrupt it. It is
+checked at the packer's target instead: built with
+MCAML_CHAIN_TARGET=10000000 and run at chain limit 10,000,000, each
+algorithm must finish without an abort AND end in exactly the state
+(scores, recolor stream, heap) of an unguarded, unsplit reference build.
 
 Builds always use the default optimizer (MCAML_O0 / MCAML_NO_* are
 ignored): a loop whose body calls another loop is priced with ONE
@@ -29,6 +31,7 @@ per-loop design, not checked here.
 
     python3 tools/sim_check_ticks.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -41,6 +44,7 @@ import sim  # noqa: E402
 import ticks  # noqa: E402
 
 VANILLA = sim.CHAIN_LIMIT_VANILLA
+PACK = sim.CHAIN_LIMIT_PACK_DEFAULT
 # MCAML_BIN: compiler to test (default: this checkout's ./mcaml).
 MCAML = os.environ.get("MCAML_BIN", os.path.join(REPO, "mcaml"))
 MAX_TICKS = 20000
@@ -54,6 +58,7 @@ def build(label, sources, env=None):
     src = b"".join(open(os.path.join(REPO, s), "rb").read() for s in sources)
     keep = {k: v for k, v in os.environ.items()
             if not k.startswith(("MCAML_TICK", "MCAML_LOOP_ITER",
+                                 "MCAML_CHAIN_TARGET",
                                  "MCAML_NO_", "MCAML_O0",
                                  "MCAML_COST_MODEL"))}
     r = subprocess.run([MCAML, "-o", out], input=src,
@@ -161,13 +166,21 @@ def main() -> int:
         check("classifier", got == want, f"votes {got} != {want}")
         check("classifier", t.tick >= 1, "never yielded")
 
-        # Graph demo steppers: chain aborts only (see the docstring).
-        d = build("graph", ["scripts/demos/graph_world.mcaml",
-                            "scripts/demos/graph_algos.mcaml"])
+        # Graph demo at the packer's target, values against a reference.
+        srcs = ["scripts/demos/graph_world.mcaml",
+                "scripts/demos/graph_algos.mcaml"]
+        ref = build("graph_ref", srcs, {"MCAML_NO_TICK_GUARD": "1",
+                                        "MCAML_NO_TICK_SPLIT": "1"})
+        d = build("graph", srcs, {"MCAML_CHAIN_TARGET": str(PACK)})
         for algo in ("bfs", "dfs", "dijkstra", "prim", "kruskal", "ek"):
+            want = graph_state(*drive(f"graph_ref {algo}", ref,
+                                      ["graph_spawn", f"{algo}_start"],
+                                      limit=None)[:1])
             w, t, big = drive(f"graph {algo}", d,
-                              ["graph_spawn", f"{algo}_start"])
-            report(f"graph {algo}", t, big)
+                              ["graph_spawn", f"{algo}_start"], limit=PACK)
+            report(f"graph {algo} (target {PACK})", t, big)
+            check(f"graph {algo}", graph_state(w) == want,
+                  "end state differs from the unguarded reference")
     finally:
         if not fails:
             shutil.rmtree(WORK, ignore_errors=True)
@@ -178,6 +191,13 @@ def main() -> int:
     print("TICKS " + ("PASSED" if not fails else "FAILED")
           + f" (stock vanilla chain limit {VANILLA})")
     return 1 if fails else 0
+
+
+def graph_state(w):
+    return json.dumps([{k: w.scores.get(k) for k in ("$graph_done",
+                                                     "$graph_flow")},
+                       w.viz, w.storage.get("mcaml:heap", {})],
+                      sort_keys=True, default=str)
 
 
 def _wrap(v):

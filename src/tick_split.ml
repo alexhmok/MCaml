@@ -5,7 +5,7 @@
    command count exceeds [MCAML_TICK_BUDGET] (default 50000), cuts the
    file into a chain of continuation files linked by
    [schedule function mcaml:<name>__cont<N> 1t]. "Count" is the
-   maxCommandChainLength charge ([Cost.line_cost], callees included;
+   maxCommandChainLength charge of the file's OWN lines ([Cost.line_cost]; a call weighs its invocation, an arm dispatch its arm;
    MCAML_COST_MODEL=lines: one per line). Helper files
    ([<fname>_call<N>], [<aid>_get]) are left strictly alone: the §1.5
    safety argument says their bodies must execute as one atomic unit
@@ -21,14 +21,17 @@
    self-loops; plan §1.6) is a follow-up session; this file handles
    only straight-line overflow. *)
 
-let default_budget = 50000
+(* Default = the chain target (MCAML_CHAIN_TARGET, default vanilla's
+   65536) minus 15536 of headroom for the caller's chain: 50000 at the
+   default target. *)
+let default_budget () = max 2 (Cost.chain_target () - 15536)
 
 let budget () : int =
   try
     let s = Sys.getenv "MCAML_TICK_BUDGET" in
     let n = int_of_string s in
     if n < 2 then 2 else n
-  with Not_found | Failure _ -> default_budget
+  with Not_found | Failure _ -> default_budget ()
 
 (* Name-based helper detection. Mirrors the naming convention of every
    atomic helper file [Codegen_cfg]/[Codegen_helpers] generate. A user
@@ -113,11 +116,16 @@ let is_helper_file (name : string) : bool =
    exactly the same commands as a default build. *)
 let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
 
-(* Weighted splitting. A command's weight is what it can charge against
-   maxCommandChainLength in this tick: [Cost.line_cost] — its execute
-   subcommands, its terminal, and for a `function` terminal the callee's
-   whole cost (arm files included, so a parent splits as its flat form
-   would be counted), as an upper bound with every guard passing.
+(* Weighted splitting. A command's weight is its OWN charge against
+   maxCommandChainLength: [Cost.line_cost] — its execute subcommands and
+   its terminal, as an upper bound with every guard passing. A
+   `function` line weighs its invocation only, never its callee: a cut
+   cannot make a callee cheaper, and cutting a caller around a call is
+   exactly the $ret / live-slot hazard (the continuation runs a tick
+   later, after other code may have clobbered [$ret] and [$rN]). The
+   one exception is an arm dispatch, which runs a piece of this
+   function's own body: it weighs its arm subtree, so a parent splits as
+   its flat form would.
 
    Under MCAML_COST_MODEL=lines (the historical model) the weight is 1,
    except an arm dispatch, which also weighs its arm file (and that
@@ -209,16 +217,24 @@ let run (files : (string * string list) list)
   (* Memoized total weight of an arm file. Arm dispatches form a tree
      (each arm file is minted once, under one parent), so no cycles. *)
   let memo = Hashtbl.create 64 in
-  let chain_cost =
-    if Cost.legacy () then None
-    else Some (Cost.file_cost files) in
   let rec weigh c =
-    match chain_cost with
-    | Some callee -> Cost.line_cost ~callee c
-    | None ->
+    if not (Cost.legacy ()) then
+      (* Own cost only: a `function` line costs its invocation, except
+         an arm dispatch, which runs part of this function's own body. *)
+      Cost.line_cost ~callee:(fun f ->
+        if is_arm_file f && Hashtbl.mem table f then arm_weight f else 0) c
+    else
     match arm_target c with
     | Some t when Hashtbl.mem table t -> 1 + file_weight t
     | _ -> 1
+  and arm_weight t =
+    match Hashtbl.find_opt memo t with
+    | Some w -> w
+    | None ->
+        let w = List.fold_left (fun acc c -> acc + weigh c) 0
+          (Hashtbl.find table t) in
+        Hashtbl.add memo t w;
+        w
   and file_weight t =
     match Hashtbl.find_opt memo t with
     | Some w -> w

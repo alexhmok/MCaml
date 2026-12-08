@@ -2,16 +2,16 @@
    Compile concatenated after the generated world layer:
 
        cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml \
-         | MCAML_TICK_COMMANDS=9000000 MCAML_TICK_BUDGET=9000000 ./mcaml -o build_graph
+         | MCAML_CHAIN_TARGET=10000000 ./mcaml -o build_graph
 
-   The tick flags are part of the build: a step does one logical step in
-   ONE chain (dijkstra_step ~222 000 commands, ek_step ~314 000), which
-   needs the raised maxCommandChainLength tools/pack_datapack.py sets
-   (10 000 000). Built with the stock-vanilla defaults, the per-loop tick
-   guards inside a step would yield mid-step and the step would carry on
-   with a partial loop (README "Known hazard: calling a long-running loop
-   from a wrapper") — every chain then fits 65 536, but the results are
-   wrong.
+   The chain target is part of the build: a step does one logical step
+   in ONE chain (dijkstra_step ~222 000 commands, ek_step ~314 000),
+   which needs the raised maxCommandChainLength tools/pack_datapack.py
+   sets (10 000 000). Built for the stock-vanilla target (65 536), the
+   per-loop tick guards inside a step yield mid-step and the step
+   carries on with a partial loop (README "Known hazard: calling a
+   long-running loop from a wrapper"): bfs, dijkstra, prim and ek end
+   wrong, and ek_step's synchronous part still overruns 65 536.
 
    Each algorithm is a <name>_start / <name>_step pair. _step performs ONE
    logical step, recolors the affected blocks, then reschedules itself via

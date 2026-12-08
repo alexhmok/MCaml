@@ -75,7 +75,10 @@
    live in [<fname>__body] so it fires on every iteration; otherwise the
    counter would only ever reach 1 and the loop would never split. *)
 
-let default_tick_commands = 60000
+(* Default = the chain target (MCAML_CHAIN_TARGET, default vanilla's
+   65536) minus 5536 of headroom for the caller's chain and the guard:
+   60000 at the default target. *)
+let default_tick_commands () = max 1 (Cost.chain_target () - 5536)
 let default_iter_limit_fallback = 1024
 
 let tick_commands () : int =
@@ -83,13 +86,15 @@ let tick_commands () : int =
     let s = Sys.getenv "MCAML_TICK_COMMANDS" in
     let n = int_of_string s in
     if n < 1 then 1 else n
-  with Not_found | Failure _ -> default_tick_commands
+  with Not_found | Failure _ -> default_tick_commands ()
 
 let legacy_iter_limit_override () : int option =
   try
     let s = Sys.getenv "MCAML_LOOP_ITER_LIMIT" in
     let n = int_of_string s in
-    Some (if n < 1 then 1 else n)
+    (* >= 2: the guard yields when the counter REACHES the limit, so 1
+       would reschedule the loop forever without running an iteration. *)
+    Some (if n < 2 then 2 else n)
   with Not_found | Failure _ -> None
 
 (* Per-loop iter limit. If the legacy MCAML_LOOP_ITER_LIMIT is set, it
