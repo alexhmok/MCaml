@@ -415,12 +415,15 @@ let run_post ~(m3a : cfg_func -> unit) ~(keep : string -> bool)
     end
   ) post;
   (* Dead internal helpers. Iterate: removing one may orphan another
-     (its only caller was itself dead). *)
+     (its only caller was itself dead). Only reachable blocks count: the
+     unroller's stale original body still names the helper it used to
+     call, but is never emitted. *)
   let referenced () =
     let r = Hashtbl.create 32 in
     Hashtbl.iter (fun name (f : cfg_func) ->
       if not f.is_template then
         Array.iter (fun (b : block) ->
+          if block_is_reachable f b then begin
           List.iter (function
             | ICall (_, g, _) | IClosureMake (_, g, _) ->
                 if g <> name then Hashtbl.replace r g ()
@@ -428,6 +431,7 @@ let run_post ~(m3a : cfg_func -> unit) ~(keep : string -> bool)
           (match b.term with
            | TTail (g, _) when g <> name -> Hashtbl.replace r g ()
            | _ -> ())
+          end
         ) f.blocks
     ) table;
     r

@@ -9,7 +9,9 @@ disabled (its MCAML_NO_* flag or the MCAML_O0 umbrella).
     python3 tools/sim_check_opt_plan.py build_opt
 """
 import os
+import subprocess
 import sys
+import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "sim"))
@@ -83,8 +85,9 @@ def main() -> int:
 
     # P2: the dot chain collapsed into p2_dot: no call, no NBT read, and
     # the result is a constant.
-    if pass_off("MCAML_NO_INLINE2"):
-        print("SKIP: p2_dot shape check (re-inline round disabled)")
+    if pass_off("MCAML_NO_INLINE2", "MCAML_NO_INLINE", "MCAML_NO_M3A",
+                "MCAML_NO_UNROLL", "MCAML_NO_SROA"):
+        print("SKIP: p2_dot shape check (a pass it relies on is disabled)")
     else:
         t = text_of(build_dir, lambda f: f == "p2_dot")
         report("function mcaml:" not in t and "data get" not in t
@@ -93,6 +96,40 @@ def main() -> int:
                            for f in layout.files(build_dir)),
                "p2_dot folds to $ret = 70 (helpers inlined and dropped)",
                "p2_dot still calls/reads storage or does not fold:\n" + t)
+
+    # P2 Ref_fold must stay tick-safe: compile the tick program with a
+    # tiny split budget, interleave another function before every
+    # scheduled continuation, and check the ref's final value.
+    with tempfile.TemporaryDirectory() as td:
+        r = subprocess.run(
+            [os.path.join(REPO, "mcaml"),
+             os.path.join(REPO, "scripts/tests/test_opt_plan_ticks.mcaml"),
+             "-o", td], capture_output=True,
+            env=dict(os.environ, MCAML_TICK_BUDGET="10"))
+        if r.returncode != 0:
+            report(False, "", "test_opt_plan_ticks.mcaml failed to compile")
+        else:
+            saved = sim.DIR
+            sim.DIR = td
+            w = sim.World()
+            sim.run_function(w, "__globals_init")
+            w.scores["param_0"] = 5
+            sim.run_function(w, "big")
+            ticks = 0
+            while w.scheduled and ticks < 100:
+                ticks += 1
+                q, w.scheduled = w.scheduled, []
+                w.scores["param_0"] = 100
+                sim.run_function(w, "other")
+                for t in q:
+                    sim.run_function(w, t)
+            sim.DIR = saved
+            refs = {k: v for k, v in w.scores.items()
+                    if k.startswith("$ref_r_")}
+            report(ticks > 0 and list(refs.values()) == [6],
+                   f"ref survives tick_split cuts ({ticks} ticks, {refs})",
+                   f"tick-split ref value wrong: {refs} after {ticks} ticks "
+                   "(want one $ref_r_* = 6 and at least one tick)")
 
     print("OPT_PLAN " + ("PASSED" if ok else "FAILED"))
     return 0 if ok else 1
