@@ -151,9 +151,15 @@ Unit tests: alcotest suites in `test/` (the repo's only external dep,
 test-only — `opam install alcotest`), run with `dune test`. Tranche 1
 covers `const_fold` floor-division parity, `codegen_helpers` golden
 command strings, `dominators`/`loop_detect` on hand-built CFGs, and
-the `liveness` guard-chain pinning invariant. `test/cfg_fixtures.ml`
+the `liveness` guard-chain pinning invariant. Tranche 2 (5c) adds
+invariant suites for regalloc (interference vs pre-alloc liveness,
+reserved identity, IBinOp read-before-write, 300 random diamonds),
+dce/local_cse/copy_prop, unroll (renaming, stale body), sroa (escape
+gate), strength_reduce (`$ref_sr_` carriers, global counter,
+multi-latch poison) and closure_spec. `test/cfg_fixtures.ml`
 builds fixture CFGs and enforces the label-equals-array-index and
-populated-`preds` invariants the analyses rely on.
+populated-`preds` invariants the analyses rely on (`copy_func`,
+`table_of`, `all_instrs`, `preds_consistent` helpers).
 
 Invoke:
 

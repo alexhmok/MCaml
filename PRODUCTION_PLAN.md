@@ -116,9 +116,11 @@ this file tracks the larger program of work.
   over RCON (load pack, `/function`, read scores) to check `sim.py`
   itself — the floor-division episode showed sim and const_fold can
   agree and both be wrong.
-- **5c. Unit coverage.** 11 alcotest files for ~50 modules; most
-  coverage is end-to-end canary hashes. Priority targets: regalloc,
-  copy_prop/local_cse/dce, unroll, sroa, strength_reduce, closure_spec.
+- **5c. Unit coverage.** DONE for the priority targets (regalloc,
+  copy_prop/local_cse/dce, unroll, sroa, strength_reduce, closure_spec):
+  invariant tests on hand-built CFGs in `test/test_{regalloc,m3a,unroll,
+  sroa,strength_reduce,closure_spec}.ml`, each mutation-checked. Most
+  other modules are still covered only by end-to-end canary hashes.
 - **5d. MineTorch re-audit** (TODO.md): `int8_ref.py` still models trunc
   division; switch call sites modelling MCaml ops to floor and re-run.
 - **5e. MineTorch harness args.** A non-flag CLI argument is now read as

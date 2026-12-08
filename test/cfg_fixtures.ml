@@ -15,3 +15,40 @@ let mk_func ?(fname = "f") ?(params = []) ?(slot_count = 0) blocks =
   Cfg.populate_preds blocks;
   { fname; params; entry = 0; blocks; slot_count;
     preheader_instrs = []; is_template = false }
+
+(* Deep-enough copy for before/after comparisons: passes mutate block
+   records ([instrs]/[term]/[guards]/[preds]) and [cfg.blocks] in place;
+   instruction values themselves are immutable. *)
+let copy_func (f : cfg_func) : cfg_func =
+  { f with blocks = Array.map (fun b -> { b with label = b.label }) f.blocks;
+           preheader_instrs = f.preheader_instrs }
+
+let table_of (fs : cfg_func list) : (string, cfg_func) Hashtbl.t =
+  let t = Hashtbl.create 8 in
+  List.iter (fun f -> Hashtbl.replace t f.fname f) fs;
+  t
+
+(* Every instruction of every block, in block-array order. *)
+let all_instrs (f : cfg_func) : instr list =
+  List.concat_map (fun b -> b.instrs) (Array.to_list f.blocks)
+
+(* Every vreg mentioned (def or use) anywhere in [f]: instrs, terms,
+   guards. *)
+let all_vregs (f : cfg_func) : vreg list =
+  let acc = ref [] in
+  let add v = if not (List.mem v !acc) then acc := v :: !acc in
+  Array.iter (fun b ->
+    List.iter (fun i ->
+      Option.iter add (instr_def i);
+      List.iter add (instr_uses i)) b.instrs;
+    List.iter add (term_uses b.term);
+    List.iter (fun (v, _) -> add v) b.guards) f.blocks;
+  List.rev !acc
+
+(* Check the [preds] invariant: each block's preds equal what
+   [Cfg.populate_preds] would compute from the terminators (as sets). *)
+let preds_consistent (f : cfg_func) : bool =
+  let fresh = Array.map (fun b -> { b with label = b.label }) f.blocks in
+  Cfg.populate_preds fresh;
+  let norm l = List.sort_uniq compare l in
+  Array.for_all2 (fun a b -> norm a.preds = norm b.preds) f.blocks fresh
