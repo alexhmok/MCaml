@@ -60,10 +60,14 @@ def run_eval(d: str, fn: str, assign: dict) -> tuple[dict, list]:
                        text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stdout + r.stderr)
-    slots_s, _, eff_s = r.stdout.rstrip("\n").partition("\t")
+    slots_s, eff_s, lists_s = r.stdout.rstrip("\n").split("\t")
     slots = dict(kv.split("=", 1) for kv in slots_s.split(" ") if kv)
     effects = eff_s.split("\x1f") if eff_s else []
-    return {k: int(v) for k, v in slots.items()}, effects
+    # Storage lists ride along as pseudo-slots (their SNBT text).
+    lists = dict(kv.split("=", 1) for kv in lists_s.split(" ") if kv)
+    out = {k: int(v) for k, v in slots.items()}
+    out.update(lists)
+    return out, effects
 
 
 def overlay_dir(refdir: str, canddir: str) -> str:

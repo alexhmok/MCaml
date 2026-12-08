@@ -12,107 +12,392 @@ copies the whole term, and the cost grows exponentially with program length
 This tactic instead executes ONE command at a time:
 1. `rw [runList_cons]` peels the next command off a `runList`;
 2. a `simp only` without `runList` normalizes that `step` to an explicit
-   `St.mk [v₀, …] h out` state;
-3. every non-atomic component (slot value, `halted`, each output's path
-   condition) is `generalize`d into a fresh variable with an equation
-   hypothesis `vᵢ = e`.
-Components therefore stay atomic, each step's simp works on small terms, and
-`bv_decide` finally receives the program as a list of small definitions.
+   `St.mk [v₀, …] [LSt.mk len has val, …] h out` state;
+3. every non-atomic component is `generalize`d into a fresh variable with an
+   equation hypothesis `vᵢ = e` (SSA form). A storage list's `has`/`val`
+   components are FUNCTIONS (`fun j k => …`): they become function
+   variables `c` with a POINTWISE equation `hc : ∀ j k, c j k = …`, so the
+   state stays atomic and a later read `c x k` can be unfolded on demand.
+
+`mc_finish` then unfolds every read through the pointwise equations (never
+inside them, which would copy whole histories), adds Ackermann congruence
+facts for the reads of the uninterpreted initial storage, and leaves a
+bit-vector problem for `bv_decide`.
+
 All of it is ordinary tactic proof, re-checked by the kernel.
 -/
 namespace Mcf
 open Lean Meta Elab Tactic
 
-theorem runList_cons (pc : Bool) (c : Cmd) (cs : List Cmd) (s : St) :
-    runList pc (c :: cs) s = runList pc cs (step (pc && !s.halted) c s).st := by
+theorem runList_cons (pc : Bool) (c : Cmd) (cs : Cmds) (s : St) :
+    runList pc (.cons c cs) s = runList pc cs (step (pc && !s.halted) c s).st := by
   simp [runList]
 
-theorem runList_nil (pc : Bool) (s : St) : runList pc [] s = s := by
+theorem runList_nil (pc : Bool) (s : St) : runList pc .nil s = s := by
   simp [runList]
 
 /-- Terms that are already atomic and are left alone. -/
 def isAtomic (e : Lean.Expr) : Bool :=
   e.isFVar || e.isConstOf ``Bool.true || e.isConstOf ``Bool.false ||
   e.isAppOf ``OfNat.ofNat || e.isAppOf ``BitVec.ofNat ||
-  (e.isApp && e.getAppFn.isFVar)      -- `sc i`
+  (e.isApp && e.getAppFn.isFVar)      -- `sc i`, a list read `c x k`
 
 partial def listElems (e : Lean.Expr) : List Lean.Expr :=
   if e.isAppOfArity ``List.cons 3 then e.getArg! 1 :: listElems (e.getArg! 2) else []
 
-/-- Non-atomic components of every explicit `St.mk` in `e`. -/
-def stateComponents (e : Lean.Expr) : Array Lean.Expr := Id.run do
+/-- Every subterm satisfying `p`, visiting each shared subterm ONCE (goals
+    are heavily shared DAGs: a tree walk is exponential). Matched subterms
+    are searched further iff `descend`. -/
+def collectSubterms (e : Lean.Expr) (p : Lean.Expr → Bool) (descend : Bool := true) :
+    MetaM (Array Lean.Expr) := do
+  let r ← IO.mkRef (#[] : Array Lean.Expr)
+  e.forEach' fun x => do
+    if p x then
+      r.modify (·.push x)
+      return descend
+    return true
+  r.get
+
+/-- Non-atomic components of every explicit `St.mk` in `e` (values,
+    functions and flags). -/
+def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
   let mut acc : Array Lean.Expr := #[]
-  for s in (collectSubterms e (·.isAppOfArity ``St.mk 3)) do
+  for s in (← collectSubterms e (·.isAppOfArity ``St.mk 4)) do
     for v in listElems (s.getArg! 0) do
       acc := acc.push v
-    acc := acc.push (s.getArg! 1)
-    for o in listElems (s.getArg! 2) do
-      if o.isAppOfArity ``Prod.mk 4 then acc := acc.push (o.getArg! 2)
+    for l in listElems (s.getArg! 1) do
+      if l.isAppOfArity ``LSt.mk 3 then
+        acc := acc.push (l.getArg! 0) |>.push (l.getArg! 1) |>.push (l.getArg! 2)
+    acc := acc.push (s.getArg! 2)
+    for o in listElems (s.getArg! 3) do
+      -- (guard, text, values)
+      if o.isAppOfArity ``Prod.mk 4 then
+        acc := acc.push (o.getArg! 2)
+        let rest := o.getArg! 3
+        if rest.isAppOfArity ``Prod.mk 4 then
+          for v in listElems (rest.getArg! 3) do acc := acc.push v
   return acc.filter (fun x => !isAtomic x && !x.hasLooseBVars)
-where
-  /-- All subterms satisfying `p` (pre-order; not descending into matches). -/
-  collectSubterms (e : Lean.Expr) (p : Lean.Expr → Bool) : Array Lean.Expr := Id.run do
-    let mut out := #[]
-    let mut todo := [e]
-    for _ in [0:10000000] do
-      match todo with
-      | [] => break
-      | x :: rest =>
-        todo := rest
-        if p x then
-          out := out.push x
-        else
-          match x with
-          | .app f a => todo := f :: a :: todo
-          | .lam _ t b _ | .forallE _ t b _ => todo := t :: b :: todo
-          | .letE _ t v b _ => todo := t :: v :: b :: todo
-          | .mdata _ b | .proj _ _ b => todo := b :: todo
-          | _ => pure ()
-    return out
+
+/-- Pointwise form of `h : (fun xs => body) = c` (or `c = fun …`):
+    `∀ xs, c xs = body`. -/
+def pointwise (h : FVarId) : TacticM Unit := withMainContext do
+  let ty ← instantiateMVars (← h.getType)
+  let some (_, a, b) := ty.eq? | throwError "pointwise: not an equation {ty}"
+  let (lam, c, lamOnLeft) := if a.isLambda then (a, b, true) else (b, a, false)
+  unless lam.isLambda && c.isFVar do throwError "pointwise: unexpected {ty}"
+  let g ← getMainGoal
+  let (newTy, prf) ← lambdaTelescope lam fun xs body => do
+    -- congrFun^n h xs : lam xs = c xs (or c xs = lam xs)
+    let mut p0 := mkFVar h
+    for x in xs do p0 ← mkCongrFun p0 x
+    let p ← if lamOnLeft then mkEqSymm p0 else pure p0
+    let eqTy ← mkEq (mkAppN c xs) body
+    pure (← mkForallFVars xs eqTy, ← mkLambdaFVars xs (← mkExpectedTypeHint p eqTy))
+  let name := (← h.getUserName).appendAfter "_pw"
+  let g1 ← g.assert (`hc ++ name) newTy prf
+  let (_, g2) ← g1.intro1P
+  let g3 ← g2.clear h
+  replaceMainGoal [g3]
 
 /-- Generalize all non-atomic state components in the main goal. -/
 def generalizeState : TacticM Unit := do
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
-  let comps := stateComponents ty
+  let comps ← stateComponents ty
   -- dedupe structurally
   let mut uniq : Array Lean.Expr := #[]
   for c in comps do
     unless uniq.contains c do uniq := uniq.push c
   if uniq.isEmpty then return
-  -- `hName?` keeps the defining equation `e = x` as a hypothesis; without it
+  -- `hName?` keeps the defining equation as a hypothesis; without it
   -- `generalize` forgets what `x` stands for (sound but useless).
   let mut args : Array GeneralizeArg := #[]
   for e in uniq do
     args := args.push { expr := e, xName? := some (← mkFreshUserName `v),
                         hName? := some (← mkFreshUserName `hv) }
-  let (_, g') ← g.generalize args
-  -- `generalize` leaves `x = e`-style hypotheses as ∀-binders; introduce them.
-  let (_, g'') ← g'.intros
-  replaceMainGoal [g'']
+  -- `generalize` introduces the variables, then the equations `e = x`.
+  let (fvars, g') ← g.generalize args (transparency := .reducible)
+  replaceMainGoal [g']
+  -- Function components: replace `h : (fun j k => …) = c` by its pointwise
+  -- form (a rewrite rule for applications only).
+  for i in [0:uniq.size] do
+    if uniq[i]!.isLambda then pointwise fvars[uniq.size + i]!
 
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
 syntax "mc_step_simp" : tactic
 macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
-      simp only [step, St.get, St.setIf, getAt, setAt, applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, fdiv, fmod,
+      simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
+        applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
+        applyStores, bindArgs, fdiv, fmod,
+        sread, swrite, pathExists, locIdx, locOk, evIdx, nidx, inRange,
+        LSt.write, LSt.wfield, LSt.append, LSt.del, LSt.reset, Elt.has, Elt.val,
+        lookupF, Lit.toElt, litHas, litVal, List.map_cons, List.map_nil, List.length_cons,
+        List.length_nil,
         Bool.true_and, Bool.and_true, Bool.false_and, Bool.and_false,
         Bool.not_false, Bool.not_true, Bool.true_or, Bool.or_true,
         Bool.false_or, Bool.or_false, Bool.cond_true, Bool.cond_false,
-        Nat.reduceAdd, BitVec.reduceOfInt,
+        Nat.reduceAdd, Nat.reduceBEq, BitVec.reduceOfInt, BitVec.reduceOfNat,
+        BitVec.reduceAdd, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
+        beq_self_eq_true,
         List.cons_append, List.nil_append])
 
-elab "mc_symexec" : tactic => do
-  let mut fuel := 100000
+/-- An innermost `runList pc cs s` with an explicit `cs` (`.cons`/`.nil`)
+    whose state `s` contains no `runList`: callee bodies run before the
+    caller continues. -/
+def innermostRun? (e : Lean.Expr) : MetaM (Option Lean.Expr) := do
+  let isRun (x : Lean.Expr) : Bool := x.isAppOfArity ``runList 3
+  let cands ← collectSubterms e isRun
+  return cands.find? fun x => ((x.getArg! 2).find? (·.isAppOfArity ``runList 3)).isNone
+
+/-- Rewrite one `runList` step (or the end of a list) at exactly instance `r`. -/
+def stepAt (r : Lean.Expr) : TacticM Unit := withMainContext do
+  let g ← getMainGoal
+  let pc := r.getArg! 0
+  let cs := r.getArg! 1
+  let st := r.getArg! 2
+  let eq ← if cs.isAppOf ``Cmds.nil then mkAppM ``runList_nil #[pc, st]
+    else mkAppM ``runList_cons #[pc, cs.getArg! 0, cs.getArg! 1, st]
+  let res ← g.rewrite (← g.getType) eq
+  let g' ← g.replaceTargetEq res.eNew res.eqProof
+  replaceMainGoal (g' :: res.mvarIds)
+
+def symexecLoop (maxSteps : Nat) : TacticM Unit := do
+  let mut fuel := maxSteps
   while fuel > 0 do
     fuel := fuel - 1
-    let progressed ← (do evalTactic (← `(tactic| rw [runList_cons])); pure true)
-      <|> (do evalTactic (← `(tactic| rw [runList_nil])); pure true)
-      <|> pure false
-    if !progressed then return
+    let tr ← IO.monoMsNow
+    let dbg := (← getEnv).contains `Mcf.debugTiming
+    if dbg then IO.eprintln "A"
+    let tgt ← instantiateMVars (← getMainTarget)
+    if dbg then IO.eprintln "B"
+    let some r ← withMainContext (innermostRun? tgt) | return
+    -- A program chain constant (`ref_7`): unfold it ONE level.
+    let cs := r.getArg! 1
+    if cs.isConst && !cs.isConstOf ``Cmds.nil then
+      let some cs' ← withMainContext (unfoldDefinition? cs) | throwError "mc_symexec: cannot unfold {cs}"
+      let g ← getMainGoal
+      let r' := mkApp3 (r.getAppFn) (r.getArg! 0) cs' (r.getArg! 2)
+      let tgt' := tgt.replace fun x => if x == r then some r' else none
+      replaceMainGoal [← g.replaceTargetDefEq tgt']
+      continue
+    unless cs.isAppOf ``Cmds.cons || cs.isAppOf ``Cmds.nil do
+      throwError "mc_symexec: unexpected program term {cs}"
+    if dbg then IO.eprintln "C"
+    let isNil := (r.getArg! 1).isAppOf ``Cmds.nil
+    stepAt r
+    let _ := isNil
+    let t0 ← IO.monoMsNow
     try evalTactic (← `(tactic| mc_step_simp)) catch _ => pure ()
+    let t1 ← IO.monoMsNow
     generalizeState
-  throwError "mc_symexec: out of fuel"
+    let t2 ← IO.monoMsNow
+    if (← getEnv).contains `Mcf.debugTiming then
+      IO.eprintln s!"step: rw {t0 - tr}ms simp {t1 - t0}ms gen {t2 - t1}ms"
+  if maxSteps ≥ 100000 then throwError "mc_symexec: out of fuel"
+
+elab "mc_symexec" : tactic => symexecLoop 100000
+elab "mc_symexec_n " n:num : tactic => symexecLoop n.getNat
+
+/-- Is `e` an application of one of the initial-storage functions? Returns
+    (head, root, index, field). -/
+def initRead? (heads : Array FVarId) (e : Lean.Expr) : Option (FVarId × Lean.Expr × Lean.Expr × Lean.Expr) :=
+  if e.getAppNumArgs == 3 && e.getAppFn.isFVar && heads.contains e.getAppFn.fvarId! then
+    some (e.getAppFn.fvarId!, e.getArg! 0, e.getArg! 1, e.getArg! 2)
+  else none
+
+/-- Run `simp only` (theorems/definitions by name, plus the given local
+    hypotheses as rewrite rules) at `targets` and the goal. -/
+def simpWith (consts : Array Name) (simprocNames : Array Name) (hyps : Array FVarId)
+    (targets : Array FVarId) : TacticM Unit := do
+  let g ← getMainGoal
+  g.withContext do
+    let env ← getEnv
+    let mut thms : SimpTheorems := {}
+    for n in consts do
+      match env.find? n with
+      | some (.thmInfo _) => thms ← thms.addConst n
+      | some _ => thms ← thms.addDeclToUnfold n
+      | none => throwError "simpWith: unknown constant {n}"
+    for h in hyps do
+      thms ← thms.add (.fvar h) #[] (mkFVar h)
+    let mut procs : Simprocs := {}
+    for n in simprocNames do procs ← procs.add n (post := true)
+    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let (res, _) ← simpGoal g ctx #[procs] (fvarIdsToSimp := targets)
+    match res with
+    | none => replaceMainGoal []
+    | some (_, g') => replaceMainGoal [g']
+
+def finishConsts : Array Name := #[``getAt, ``getL, ``St.get, ``St.list, ``cellEq, ``fieldEq,
+  ``fieldsEq, ``inRange, ``List.cons.injEq, ``Prod.mk.injEq, ``and_true, ``true_and,
+  ``Bool.true_and, ``Bool.and_true, ``Bool.false_and, ``Bool.and_false,
+  ``Bool.not_false, ``Bool.not_true, ``Bool.true_or, ``Bool.or_true,
+  ``Bool.false_or, ``Bool.or_false, ``Bool.cond_true, ``Bool.cond_false, ``beq_self_eq_true,
+  ``eq_self_iff_true, ``and_self, ``true_and, ``and_true, ``List.nil_eq, ``List.cons.injEq]
+
+def finishProcs : Array Name := #[``Nat.reduceBEq, ``Nat.reduceEqDiff]
+
+/-- Split `A ∧ B` goals and introduce `A → B` premises, recursively. -/
+partial def splitGoal : TacticM Unit := do
+  let rec go (g : MVarId) : MetaM (List MVarId) := do
+    let t ← whnfR (← instantiateMVars (← g.getType))
+    if t.isAppOfArity ``And 2 then
+      let gs ← g.apply (mkConst ``And.intro)
+      return (← gs.mapM go).flatten
+    else if t.isArrow then
+      if ← isProp t.bindingDomain! then
+        let (_, g') ← g.intro1P
+        go g'
+      else return [g]
+    else return [g]
+  let gs ← getGoals
+  setGoals (← gs.mapM fun g => go g).flatten
+
+/-- Eliminate every defining equation `e = v` whose `e` is atomic (a
+    variable, a literal, an uninterpreted read like `sc 3`). -/
+def substTrivial : TacticM Unit := do
+  let mut changed := true
+  while changed do
+    changed := false
+    let g ← getMainGoal
+    let cands ← g.withContext do
+      let mut out := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let t ← instantiateMVars d.type
+        if let some (_, lhs, rhs) := t.eq? then
+          if rhs.isFVar && isAtomic lhs && !lhs.containsFVar rhs.fvarId! then
+            if (← rhs.fvarId!.getUserName).toString.startsWith "v" then
+              out := out.push d.fvarId
+      return out
+    for h in cands do
+      let g ← getMainGoal
+      let ok ← g.withContext do
+        return (← getLCtx).contains h
+      unless ok do continue
+      try
+        let g' ← substCore g h (symm := true) (tryToSkip := true)
+        replaceMainGoal [g'.2]
+        changed := true
+      catch _ => pure ()
+
+/-- Keep only the hypotheses in the goal's cone of influence. A defining
+    equation `e = v` (from `generalize`; `v` a variable) is kept iff `v` is
+    relevant, and then makes `e`'s variables relevant; any other hypothesis
+    is kept iff it mentions a relevant variable (and then makes all of its
+    variables relevant). Iterates to a fixed point; clears the rest. -/
+def pruneHyps : TacticM Unit := withMainContext do
+  let g ← getMainGoal
+  let ctx ← getLCtx
+  let fvarsOf (e : Lean.Expr) : Std.HashSet FVarId :=
+    (Lean.collectFVars {} e).fvarIds.foldl (init := {}) fun acc x => acc.insert x
+  let mut hyps : Array (FVarId × Option FVarId × Std.HashSet FVarId) := #[]
+  for d in ctx do
+    if d.isImplementationDetail then continue
+    unless (← isProp d.type) do continue
+    let t ← instantiateMVars d.type
+    -- defining equation?
+    let mut defd : Option FVarId := none
+    if let some (_, _, rhs) := t.eq? then
+      if rhs.isFVar then
+        -- (nested: a `←` inside `&&` would run before the test)
+        if (← rhs.fvarId!.getUserName).toString.startsWith "v" then
+          defd := some rhs.fvarId!
+    let vars := match defd, t.eq? with
+      | some _, some (_, lhs, _) => fvarsOf lhs
+      | _, _ => fvarsOf t
+    hyps := hyps.push (d.fvarId, defd, vars)
+  let mut rel : Std.HashSet FVarId := fvarsOf (← instantiateMVars (← g.getType))
+  let mut kept : Std.HashSet FVarId := {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for (h, defd, vars) in hyps do
+      if kept.contains h then continue
+      let take := match defd with
+        | some v => rel.contains v
+        | none => vars.toList.any rel.contains
+      if take then
+        kept := kept.insert h
+        changed := true
+        for x in vars do rel := rel.insert x
+        if let some v := defd then rel := rel.insert v
+  let drop := hyps.filterMap fun (h, _, _) => if kept.contains h then none else some h
+  let g' ← g.tryClearMany drop
+  replaceMainGoal [g']
+
+/-- Finish: unfold list reads, simplify the residual goal, add Ackermann
+    facts for the initial-storage reads. Leaves a goal for `bv_decide`. -/
+elab "mc_finish" : tactic => do
+  -- 1. Unfold reads everywhere except inside the pointwise equations.
+  withMainContext do
+    let ctx ← getLCtx
+    let mut pw : Array FVarId := #[]
+    let mut targets : Array FVarId := #[]
+    for d in ctx do
+      if d.isImplementationDetail then continue
+      if (d.userName.toString).startsWith "hc" then
+        pw := pw.push d.fvarId
+      else if (← isProp d.type) then
+        targets := targets.push d.fvarId
+    simpWith finishConsts finishProcs pw targets
+  if (← getGoals).isEmpty then return
+  -- 2. Ackermann: equal indices ⇒ equal initial-storage reads.
+  withMainContext do
+    let ctx ← getLCtx
+    -- The initial-storage functions `ih : Nat → Val → Nat → Bool` and
+    -- `iv : Nat → Val → Nat → Val` (found by type: `intro` names are hygienic).
+    let bv32 := mkApp (mkConst ``BitVec) (mkNatLit 32)
+    let nat := mkConst ``Nat
+    let tyH ← mkArrow nat (← mkArrow bv32 (← mkArrow nat (mkConst ``Bool)))
+    let tyV ← mkArrow nat (← mkArrow bv32 (← mkArrow nat bv32))
+    let mut heads : Array FVarId := #[]
+    for d in ctx do
+      if d.isImplementationDetail then continue
+      let t ← instantiateMVars d.type
+      if (← isDefEq t tyH) || (← isDefEq t tyV) then heads := heads.push d.fvarId
+    let mut reads : Array Lean.Expr := #[]
+    let mut exprs : Array Lean.Expr := #[← instantiateMVars (← getMainTarget)]
+    for d in ctx do
+      if !d.isImplementationDetail && (← isProp d.type) then
+        exprs := exprs.push (← instantiateMVars d.type)
+    for e in exprs do
+      for x in ← collectSubterms e (fun x => (initRead? heads x).isSome && !x.hasLooseBVars) do
+        unless reads.contains x do reads := reads.push x
+    let mut goal ← getMainGoal
+    let mut n := 0
+    for i in [0:reads.size] do
+      for k in [i+1:reads.size] do
+        let some (h1, r1, x1, f1) := initRead? heads reads[i]! | continue
+        let some (h2, r2, x2, f2) := initRead? heads reads[k]! | continue
+        unless h1 == h2 && r1 == r2 && f1 == f2 do continue
+        -- x1 = x2 → read1 = read2
+        let ty ← mkArrow (← mkEq x1 x2) (← mkEq reads[i]! reads[k]!)
+        -- proof: `intro h; rw [h]`
+        let mv ← mkFreshExprMVar ty
+        let (hx, mv') ← mv.mvarId!.intro1
+        mv'.withContext do
+          let ok ← (do let r ← mv'.rewrite (← mv'.getType) (mkFVar hx); let mv'' ← mv'.replaceTargetEq r.eNew r.eqProof; mv''.refl; pure true) <|> pure false
+          unless ok do throwError "mc_finish: Ackermann fact failed"
+        goal ← goal.assert (Name.mkSimple s!"hack{n}") ty (← instantiateMVars mv)
+        n := n + 1
+    let (_, g') ← goal.introNP n
+    replaceMainGoal [g']
+  -- 3. Substitute away trivial definitions (`x = v`, `5#32 = v`, `sc 3 = v`):
+  --    they only cost hypotheses.
+  substTrivial
+  -- 4. Split the goal into its conjuncts (premises of an implication are
+  --    introduced first) and give each its own cone of influence: one big
+  --    `bv_decide` problem is reflected as ONE closed term, which Lean fails
+  --    to compile past a few thousand hypotheses.
+  splitGoal
+  let gs ← getGoals
+  let mut out := #[]
+  for g in gs do
+    setGoals [g]
+    pruneHyps
+    out := out ++ (← getGoals)
+  setGoals out.toList
 
 end Mcf

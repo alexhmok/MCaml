@@ -43,7 +43,7 @@ def lean_eval(d, fn, trials):
         raise RuntimeError(r.stdout + r.stderr)
     out = []
     for line in r.stdout.splitlines():
-        s, _, e = line.partition("\t")
+        s, e, _ = line.split("\t")
         vals = {k: int(v) for k, v in (kv.split("=", 1) for kv in s.split(" ") if kv)}
         effects = [x for x in (e.split("\x1f") if e else []) if x.startswith("say ")]
         out.append((vals, [x[4:] for x in effects]))

@@ -43,109 +43,166 @@ def overlay (a b : List (String × String)) : List (String × String) :=
 
 def toSigned (v : Val) : Int := v.toInt
 
-def initSc (names : Array String) (assign : List (String × Int)) : Nat → Val :=
-  fun k =>
-    let n := names[k]?.getD ""
-    match assign.find? (·.1 == n) with
-    | some (_, v) => BitVec.ofInt 32 v
-    | none => if n == "$c256" then 256 else 0
-
-def parseTrial (line : String) : Except String (List (String × Int)) :=
+def parseTrial (line : String) : Except String (List (String × String)) :=
   (line.splitOn " ").filter (· ≠ "") |>.mapM fun tok =>
     match tok.splitOn "=" with
-    | [n, v] => match v.toInt? with
-      | some i => .ok (n, i)
-      | none => .error s!"bad value in '{tok}'"
+    | [n, v] => .ok (n, v)
     | _ => .error s!"bad assignment '{tok}'"
 
 def unsupported (msg : String) : IO UInt32 := do
   IO.println s!"UNSUPPORTED: {msg.replace "\n" " | "}"
   return 3
 
+/-- `@<sid>/<name>` for the root key `<sid> <name>`. -/
+def rootToken (key : String) : String := "@" ++ key.replace " " "/"
+
+/-- Concrete initial state from a trial: slots `name=int` (unlisted: 0,
+    `$c256` = 256), lists `@<sid>/<name>=[snbt,…]` (unlisted: empty).
+    Fields of trial compounds that the program never mentions are interned
+    too (they become named fields), so element "rest" is always empty. -/
+def initOf (t0 : Parse.Tab) (assign : List (String × String)) :
+    Except String (Init × Parse.Tab) := do
+  let mut t := t0
+  let mut lists : List (Nat × List Lit) := []
+  for (n, v) in assign do
+    match t.roots.findIdx? (fun k => rootToken k == n) with
+    | some r =>
+        match (Parse.parseLitList v).run t with
+        | .ok (ls, t') => t := t'; lists := (r, ls) :: lists
+        | .error e => throw e
+    | none =>
+        if v.toInt?.isNone then throw s!"bad value in '{n}={v}'"
+  let tab := t
+  let sc := fun k =>
+    let n := tab.slots[k]?.getD ""
+    match assign.find? (·.1 == n) with
+    | some (_, v) => BitVec.ofInt 32 (v.toInt?.getD 0)
+    | none => if n == "$c256" then 256 else 0
+  let elems (r : Nat) : List Elt := ((lists.find? (·.1 == r)).map (·.2)).getD [] |>.map Lit.toElt
+  let nth (r : Nat) (j : Val) : Option Elt := (elems r)[j.toNat]?
+  let init : Init := {
+    sc := sc
+    len0 := fun r => BitVec.ofNat 32 (elems r).length
+    ih := fun r j k => match nth r j with | some e => e.has k | none => false
+    iv := fun r j k => match nth r j with | some e => e.val k | none => 0 }
+  return (init, tab)
+
+def showList (t : Parse.Tab) (l : LSt) : String :=
+  let n := (toSigned l.len).toNat
+  let el := fun (j : Nat) =>
+    let jv := BitVec.ofNat 32 j
+    if l.has jv 0 then s!"{toSigned (l.val jv 0)}"
+    else
+      let fs := (List.range t.fieldNames.size).filterMap fun i =>
+        let k := i + 2
+        if l.has jv k then some s!"{t.fieldNames[i]!}:{toSigned (l.val jv k)}" else none
+      let rest := if l.has jv 1 then [s!"~{toSigned (l.val jv 1)}"] else []
+      "{" ++ ",".intercalate (fs ++ rest) ++ "}"
+  "[" ++ ",".intercalate ((List.range n).map el) ++ "]"
+
 def cmdSlots (dir fn : String) : IO UInt32 := do
   match Parse.resolveOne (← loadDir dir) fn with
   | .error e => unsupported e
-  | .ok (_, names) => names.forM IO.println; return 0
+  | .ok (_, t) => t.slots.forM IO.println; t.roots.forM (IO.println ∘ rootToken); return 0
 
 def cmdEval (dir fn : String) : IO UInt32 := do
   match Parse.resolveOne (← loadDir dir) fn with
   | .error e => unsupported e
-  | .ok (prog, names) =>
+  | .ok (prog, t0) =>
     let stdin ← IO.getStdin
     repeat
       let line ← stdin.getLine
       if line.isEmpty then break
-      match parseTrial line.trimAscii.toString with
+      match parseTrial line.trimAscii.toString >>= fun a => initOf t0 a |>.map (·, a) with
       | .error e => IO.eprintln e; return 1
-      | .ok assign =>
-        let s := run names.size prog (initSc names assign)
-        let outs := (List.range names.size).map fun k => s!"{names[k]!}={toSigned (s.get k)}"
-        let said := (s.out.filter (·.1)).map (·.2)
-        IO.println (" ".intercalate outs ++ "\t" ++ "\u001f".intercalate said)
+      | .ok ((init, t), _) =>
+        let s := run t.slots.size t.roots.size prog init
+        let outs := (List.range t.slots.size).map fun k => s!"{t.slots[k]!}={toSigned (s.get k)}"
+        let said := (s.out.filter (·.1)).map fun (_, txt, vs) =>
+          if vs.isEmpty then txt else txt ++ " " ++ " ".intercalate (vs.map (toString ∘ toSigned))
+        let lists := (List.range t.roots.size).map fun r =>
+          s!"{rootToken t.roots[r]!}={showList t (s.list r)}"
+        IO.println (" ".intercalate outs ++ "\t" ++ "\u001f".intercalate said ++ "\t" ++
+          " ".intercalate lists)
         (← IO.getStdout).flush
     return 0
 
 def leanFiles (fs : List (String × String)) : String :=
   "[\n  " ++ ",\n  ".intercalate (fs.map fun (n, t) => s!"({n.quote}, {t.quote})") ++ "]"
 
+def strArr (a : Array String) : String := "#[" ++ ", ".intercalate (a.toList.map String.quote) ++ "]"
+
 def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 := do
   let refAll ← loadDir refDir
   let candAll := overlay refAll (← loadDir candDir)
   match Parse.resolvePair refAll candAll fn with
   | .error e => unsupported e
-  | .ok (r, c, names) =>
+  | .ok (r, c, t) =>
     if Print.effectTexts r != Print.effectTexts c then
       IO.println "EFFECTS_MISMATCH"
-      names.forM IO.println
+      t.slots.forM IO.println
       return 4
     -- Embed only the files each side actually reaches.
-    let used (all : List (String × String)) (p : List Cmd) :=
+    let used (all : List (String × String)) (p : Cmds) :=
       let ns := fn :: Print.calledNames p
       all.filter (fun f => ns.contains f.1)
     let rf := used refAll r
     let cf := used candAll c
-    let obs := obsSlots names
-    let consts := constSlots names
+    let obs := obsSlots t.slots
+    let consts := constSlots t.slots
+    let roots := List.range t.roots.size
+    let flds := fieldIds t
     let tac := match bud with
-      | some b => s!"mc_equiv [ref, cand, obs, consts] {b}"
-      | none => "mc_equiv [ref, cand, obs, consts]"
-    let namesLit := "#[" ++ ", ".intercalate (names.toList.map String.quote) ++ "]"
+      | some b => s!"mc_equiv [ref, cand, obs, consts, roots, flds] {b}"
+      | none => "mc_equiv [ref, cand, obs, consts, roots, flds]"
     let constsLit := "[" ++ ", ".intercalate (consts.map fun (k, v) => s!"({k}, {v.toNat}#32)") ++ "]"
+    let n := t.slots.size
+    let nl := t.roots.size
     let src := s!"import Mcf
 open Mcf
 
+set_option maxHeartbeats 0
+set_option maxRecDepth 100000
+
 /-! Generated by `mcverify gen` for function `{fn}`. Slot table:
-{"\n".intercalate ((List.range names.size).map fun k => s!"  {k} = {names[k]!}")}
+{"\n".intercalate ((List.range n).map fun k => s!"  {k} = {t.slots[k]!}")}
+Storage lists:
+{"\n".intercalate ((List.range nl).map fun k => s!"  {k} = {t.roots[k]!}")}
 -/
 
 def refFiles : List (String × String) := {leanFiles rf}
 def candFiles : List (String × String) := {leanFiles cf}
 
-@[simp] def ref : List Cmd := {Print.cmds r}
-@[simp] def cand : List Cmd := {Print.cmds c}
-def names : Array String := {namesLit}
+{"\n".intercalate (Print.chain "ref" r)}
+{"\n".intercalate (Print.chain "cand" c)}
+@[simp] def ref : Cmds := ref_0
+@[simp] def cand : Cmds := cand_0
+def tab : Parse.Tab := \{ slots := {strArr t.slots}, roots := {strArr t.roots}, fieldNames := {strArr t.fieldNames}, records := {strArr t.records}, calls := {t.calls} }
 @[simp] def obs : List Nat := {obs}
 @[simp] def consts : List (Nat × Val) := {constsLit}
+@[simp] def roots : List Nat := {roots}
+@[simp] def flds : List Nat := {flds}
 
-theorem resolved : Parse.resolvePair refFiles candFiles {fn.quote} = .ok (ref, cand, names) := by
+/-- Everything the parser/resolver must produce, checked in ONE
+    `native_decide` (each one compiles code). -/
+theorem checks : Parse.resolvePair refFiles candFiles {fn.quote} = .ok (ref, cand, tab) ∧
+    obs = obsSlots tab.slots ∧ consts = constSlots tab.slots ∧
+    roots = List.range tab.roots.size ∧ flds = fieldIds tab ∧
+    tab.slots.size = {n} ∧ tab.roots.size = {nl} := by
   native_decide
-theorem obs_ok : obs = obsSlots names := by native_decide
-theorem consts_ok : consts = constSlots names := by native_decide
 
-theorem nslots : names.size = {names.size} := by native_decide
-
-theorem equiv : EquivSpec {names.size} ref cand obs consts := by
+theorem equiv : EquivSpec {n} {nl} ref cand obs consts roots flds := by
   {tac}
 
 theorem verified : Verified refFiles candFiles {fn.quote} :=
-  ⟨ref, cand, names, obs, consts, resolved, obs_ok, consts_ok, nslots ▸ equiv⟩
+  ⟨ref, cand, tab, obs, consts, roots, flds, checks.1, checks.2.1, checks.2.2.1,
+    checks.2.2.2.1, checks.2.2.2.2.1, by rw [checks.2.2.2.2.2.1, checks.2.2.2.2.2.2]; exact equiv⟩
 
 #print axioms verified
 "
     IO.FS.writeFile out src
-    names.forM IO.println
+    t.slots.forM IO.println
     return 0
-
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["slots", dir, fn] => cmdSlots dir fn
