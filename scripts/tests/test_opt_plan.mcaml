@@ -26,7 +26,17 @@
                     result must be copied out of $ret.
      p2_rf_barrier  a ref written before a call that reads it, then
                     rewritten after: Ref_fold must keep the pre-call
-                    write (calls are barriers). *)
+                    write (calls are barriers).
+
+   P3 — strength reduction for basic IVs with step <> +1: the carrier
+   advances by stride * step, materialized once in the preheader into a
+   $ref_sr_t* temp (never a raw param_N read in the latch).
+     sr_down        step -1, parameter stride.
+     sr_step2       step +2, constant stride.
+     sr_rows        step -1, stride + base (r * cols + 1): the shape SR
+                    actually pays off on.
+     sr_call        step -1, parameter stride, and a non-tail call in the
+                    body that overwrites param_N before the latch. *)
 
 (* --- P1: scalar LICM --- *)
 fun licm_const_inner(i: int, n: int, acc: int): int =
@@ -77,3 +87,33 @@ fun p2_rf_inner(n: int): int =
   !r
 
 fun p2_rf_barrier(): int = p2_rf_inner(4)          (* (5 + 6) * 2 = 22 *)
+
+(* --- P3: strength reduction for step <> +1 --- *)
+fun sr_down_inner(i: int, w: int, acc: int): int =
+  if i <= 0 then acc
+  else sr_down_inner(i - 1, w, acc + i * w + 3)
+
+fun sr_down(): int = sr_down_inner(10, 7, 0)          (* 7*55 + 30 = 415 *)
+
+fun sr_step2_inner(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else sr_step2_inner(i + 2, n, acc + i * 5)
+
+fun sr_step2(): int = sr_step2_inner(1, 12, 0)        (* 5*36 = 180 *)
+
+fun sr_rows_inner(r: int, cols: int, acc: int): int =
+  if r < 0 then acc
+  else sr_rows_inner(r - 1, cols, acc + (r * cols + 1))
+
+fun sr_rows(): int = sr_rows_inner(9, 4, 0)           (* 4*45 + 10 = 190 *)
+
+(* two params, so the call overwrites param_1 (sr_call_inner's stride) *)
+fun tri(n: int, z: int): int = if n <= 0 then z else n + tri(n - 1, z)
+
+fun sr_call_inner(i: int, w: int, acc: int): int =
+  if i <= 0 then acc
+  else
+    (let t = tri(i, 0) in
+     sr_call_inner(i - 1, w, acc + i * w + t))
+
+fun sr_call(): int = sr_call_inner(5, 3, 0)           (* 45 + 35 = 80 *)

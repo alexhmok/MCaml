@@ -52,6 +52,10 @@ def main() -> int:
         ("p2_dot", 70),
         ("p2_hof", 49),
         ("p2_rf_barrier", 22),
+        ("sr_down", 415),
+        ("sr_step2", 180),
+        ("sr_rows", 190),
+        ("sr_call", 80),
     ]
     for name, want in checks:
         w = sim.World()
@@ -93,6 +97,15 @@ def main() -> int:
                            for f in layout.files(build_dir)),
                "p2_dot folds to $ret = 70 (helpers inlined and dropped)",
                "p2_dot still calls/reads storage or does not fold:\n" + t)
+
+    # P3: the step -1 / step +2 loops get a strength-reduction carrier.
+    if pass_off("MCAML_NO_SR", "MCAML_NO_SR_STEP"):
+        print("SKIP: SR step<>1 carrier check (disabled)")
+    else:
+        for fn in ("sr_down_inner", "sr_step2_inner", "sr_rows_inner"):
+            t = text_of(build_dir, lambda f, fn=fn: f == fn)
+            report("$ref_sr_" in t, f"{fn} strength-reduced ($ref_sr_*)",
+                   f"no $ref_sr_* carrier in {fn}.mcfunction")
 
     print("OPT_PLAN " + ("PASSED" if ok else "FAILED"))
     return 0 if ok else 1

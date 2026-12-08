@@ -461,10 +461,9 @@ let analyze (cfg : cfg_func) : iv_table =
    they cannot collide with regalloc-assigned [$rN] slots.
 
    v1 scope, mirroring the analysis:
-     - Only basic IVs with [step = +1]. Other steps would need the
-       back-edge increment to be [stride * step] rather than just
-       [stride]; the analysis already records the step so the
-       generalization is mechanical, but v1 declines.
+     - Basic IVs of any constant step (P3; v1 took only [step = +1],
+       which [MCAML_NO_SR_STEP=1] restores): the back-edge increment
+       is [stride * step], see [latch_increment].
      - Only single-defining-block derived IVs (already enforced by
        the classifier walking each instruction in source order).
      - Only IVs whose defining function is not a template.
@@ -560,6 +559,29 @@ let mk_state (cfg : cfg_func) : rewrite_state =
     emitted = Hashtbl.create 16; pre = [] }
 
 let no_sr = Cfg.pass_disabled "MCAML_NO_SR"
+
+(* Optimizer plan P3: basic IVs with a step other than +1 (down-counting
+   [i - 1], strided [i + 2], ...). The carrier then advances by
+   [stride * step] per latch instead of [stride]; that product is
+   materialized once in the preheader into a fresh [$ref_sr_t*] temp, so
+   the latch increment never reads a raw [param_N] (a non-tail call in
+   the body may have overwritten it) even when the stride is a
+   parameter. [MCAML_NO_SR_STEP=1] restores the v1 step=+1-only scope. *)
+let no_sr_step = Cfg.pass_disabled "MCAML_NO_SR_STEP"
+
+(* The per-latch increment for a carrier of stride [stride_v] driven by a
+   basic IV of step [step]: [stride_v] itself for step +1 (v1 output,
+   unchanged), else a preheader temp holding [stride_v * step]. *)
+let latch_increment (st : rewrite_state) (stride_v : vreg) (step : int)
+  : vreg =
+  if step = 1 then stride_v
+  else begin
+    let k = fresh_tmp st in
+    st.pre <- IConst (k, step) :: st.pre;
+    let t = fresh_tmp st in
+    st.pre <- IBinOp (t, Ast.Mult, stride_v, k) :: st.pre;
+    t
+  end
 
 let carrier_name (n : int) : vreg = Printf.sprintf "$ref_sr_%d" n
 
@@ -698,7 +720,7 @@ let run (cfg : cfg_func) : bool =
       List.iter (fun (d : derived_iv) ->
         match Hashtbl.find_opt basics_by_iv d.iv with
         | None -> ()
-        | Some bi when bi.step <> 1 -> ()  (* v1: step=1 only *)
+        | Some bi when bi.step <> 1 && no_sr_step -> ()  (* v1: step=1 only *)
         | Some _ when not (List.exists
               (fun (u : derived_iv) ->
                  u.derived_dest = d.derived_dest)
@@ -713,7 +735,7 @@ let run (cfg : cfg_func) : bool =
                  if replace_defining_instr cfg d carrier then begin
                    changed := true;
                    append_latch_increments cfg appended_increments
-                     bi carrier stride_v
+                     bi carrier (latch_increment st stride_v bi.step)
                  end)
       ) table.deriveds;
       if !changed then
