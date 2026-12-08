@@ -1,0 +1,174 @@
+# MCaml production-readiness plan
+
+Written 2026-12-07 from the "what keeps MCaml from being a production-grade
+compiler" review and the work that followed it. Items are grouped by the
+review's six gap areas; the **Recommended order** at the bottom says what
+to do first. `TODO.md` stays the home for individual cross-cutting bugs;
+this file tracks the larger program of work.
+
+## Ground rules (apply to every item)
+
+- **Output-preserving changes** must pass `python3 tools/verify_identical.py`
+  (224 corpus compiles vs a baseline revision, byte-identical) plus
+  `python3 tools/verify_canary.py` and `dune test`.
+- **Output-changing changes** (optimizer, codegen, semantics) need sim
+  checkers green in `verify_canary.py`, a deliberate canary re-baseline
+  recorded in the commit message, and an `MCAML_NO_<X>=1` toggle that
+  restores the old output byte-for-byte (verify with
+  `verify_identical.py --env MCAML_NO_<X>=1`).
+- Locations and debug info must never change a decision: keep
+  `MCAML_NO_LOCS=1` and `MCAML_DEBUG_INFO=1` (comments stripped)
+  byte-identical to the default build. Any new size/shape/position
+  heuristic in a CFG pass must ignore `IMark`.
+- One commit per item; check that each new test fails on the old code
+  before relying on it.
+
+## Done (2026-12-07)
+
+| Commit | What |
+|---|---|
+| `428a999` | `Ast.Loc` + `srcloc.ml`; `file:line:col` on lexer/parser/type/pipeline errors (include-aware); positional input file; `unbound function` error; types in unify messages; `MCAML_NO_LOCS` canary check |
+| `50f93d3` | Bare string literals rejected; `tools/verify_identical.py` |
+| `190cb62` | `MCAML_DEBUG_INFO=1`: `# file:line` markers via `KMark`/`IMark`; debug-minus-comments == default enforced |
+
+---
+
+## 1. Diagnostics (remaining)
+
+- **1a. Value atoms carry no location.** `Var`/literals aren't wrapped, so
+  `Undefined variable: b` is reported at the enclosing compound
+  expression's position. Option: wrap `Var` too and see through it at
+  every shape match on `Var` children (many — e.g. `Deref (Var r)`,
+  `RefSet (Var r, _)`, App arg `Var` checks in knormal); or store a
+  per-binder use-site table in alpha. Gate with `MCAML_NO_LOCS`.
+- **1b. Errors raised in knormal** get the nearest enclosing `Loc`, which
+  is sometimes the surrounding `let` (the let-rhs peel arms drop the
+  rhs's own Loc).
+- **1c. Internal-sounding messages.** ~140 `failwith` sites in
+  alpha/knormal/codegen/closure_layout read like compiler internals
+  ("match lowering: no refutable column"). Sweep the user-reachable ones
+  into plain-language messages; mark truly-internal ones `internal error:`.
+- **1d. One error per run.** No error recovery: typing stops at the first
+  error. Collecting per-function errors (type each def independently,
+  report all) is cheap and helps the LSP (6d).
+- **1e. Warnings.** No warning channel at all (unused bindings, unused
+  match arms beyond redundancy errors, shadowing). Add once 1d exists.
+
+## 2. Silent miscompilation / soundness holes
+
+- **2a. `TInt` fallback for locals.** A call through a local whose type is
+  not (yet) a known `TFun` — e.g. an unannotated HOF parameter — still
+  falls back to `TInt` in typing (`typing_infer.ml` App arm). Make HM
+  infer the arrow (unify the callee's tvar with `TFun(fresh…, fresh)`)
+  and drop the fallback; knormal's closure_env must then learn TFun from
+  the zonked param type.
+- **2b. `$ret` cross-tick hazard.** Documented (README tick-hazard
+  section, compile-time rejection tried and reverted — `main.ml:323-387`).
+  Revisit only with a design that tracks "value produced by a guarded
+  loop" through the CFG.
+- **2c. In-game confirmations pending:** int32 wrap of `+= -= *=` and
+  `MIN_INT / -1` (TODO.md); `#` comment lines cost nothing against
+  `maxCommandChainLength` (assumed for `MCAML_DEBUG_INFO`). Add both to
+  `tools/MANUAL_TEST.md` and run once.
+
+## 3. Runtime model
+
+- **3a. Mutual tail calls** (`even`/`odd`) compile to save/restore frame
+  helpers on the NBT stack; deep mutual recursion hits the chain limit.
+  Option: `return run function mcaml:<callee>` for tail calls to *other*
+  functions when the caller has no live slots (TTail generalization), or
+  a trampoline.
+- **3b. Non-tail call cost.** Every non-tail call saves/restores all live
+  slots through NBT. Options: callee-saved partitioning, smaller frames,
+  shrink-wrapping.
+- **3c. No GC.** Regions only (DYNMEM_PLAN §3.3 decided against `free`).
+  Long-running programs allocating outside a region grow without bound.
+  Upgrade path per the plan: tracing GC over the same objpool IR.
+
+## 4. Scale and modularity
+
+- **4a. Entry points + dead-function elimination.** Add an explicit entry
+  set (`pub fun` marker or `MCAML_ENTRIES=f,g`); remove unreachable
+  functions; then dead-val elimination runs on the survivors. Closes the
+  MineTorch LUT bloat (`lib/math.mcaml` ~1024 LUT entries in
+  `__globals_init`; TODO.md "Still open").
+- **4b. Configurable namespace and objective.** `mcaml:` and `vars` are
+  hard-coded (`codegen_helpers.ml` `obj_name`, every `function mcaml:`
+  string, packer, sim). Two MCaml packs in one world collide. Thread a
+  `--namespace`/`--objective` option through codegen, packer and sim.
+- **4c. Module system / separate compilation.** `include` is textual.
+  Needs namespaced top-level names at minimum.
+- **4d. Standard library.** Only `lib/math.mcaml`. Lists/options/arrays
+  helpers would follow 4a (otherwise every helper bloats every pack).
+- **4e. Deferred language items** (from the 2026-07-11 limitations
+  report): strings as a feature, closures in data fields, G4c,
+  region-in-non-entry.
+
+## 5. Verification
+
+- **5a. Differential fuzzing.** Generate random well-typed programs
+  (ints, bools, ifs, lets, tail and non-tail calls, arrays, refs, ADTs,
+  lambdas), compile with default vs `MCAML_O0=1` (and each `MCAML_NO_*`
+  toggle), run both in `sim.py`, compare `$ret` and `say` output. Every
+  past bug hunt found real optimizer bugs; this automates the hunt.
+  Shrink failing programs before reporting.
+- **5b. In-game automated testing.** Run suites against a real server
+  over RCON (load pack, `/function`, read scores) to check `sim.py`
+  itself — the floor-division episode showed sim and const_fold can
+  agree and both be wrong.
+- **5c. Unit coverage.** 11 alcotest files for ~50 modules; most
+  coverage is end-to-end canary hashes. Priority targets: regalloc,
+  copy_prop/local_cse/dce, unroll, sroa, strength_reduce, closure_spec.
+- **5d. MineTorch re-audit** (TODO.md): `int8_ref.py` still models trunc
+  division; switch call sites modelling MCaml ops to floor and re-run.
+- **5e. MineTorch harness args.** A non-flag CLI argument is now read as
+  the input file (`./mcaml prog.mcaml`). Check MineTorch never passes
+  stray positional args to `./mcaml`.
+
+## 6. Tooling (in flight)
+
+- **6a. Variable map sidecar.** With `MCAML_DEBUG_INFO=1`, write
+  `<out>/debuginfo.json`: per function, per physical slot `$rN`, the
+  source variable(s) it holds and over which marker/line ranges
+  (regalloc reuses slots, so it must be range-based). Source names come
+  from alpha (`x_3` → `x`); thread the vreg→slot assignment out of
+  `regalloc_cfg.ml` with the IMark positions. Must not change output
+  (debug-info invariant).
+- **6b. Step debugger in `sim.py`.** `python3 sim/debug.py <outdir> <fn>`:
+  break at `file:line` (markers), step / next / finish across
+  `function mcaml:` calls, backtrace from the call chain + `mcaml:stk
+  frames`, print variables by source name via 6a, print raw scores.
+  Location-only breakpoints work without 6a.
+- **6c. VS Code debug adapter (DAP)** over 6b.
+- **6d. Language server.** Separate executable (new dune target; e.g.
+  `linol`) running lex→parse→alpha→typing per edit: diagnostics (from
+  the located errors; better with 1d), hover types (typing tables),
+  go-to-definition (alpha binder → Loc). Plug into `tools/vscode-mcaml`.
+- **6e. REPL.** Accumulate defs, wrap each expression in a temp entry
+  function, recompile, run in sim, print `$ret`. Later the same loop over
+  RCON (shares 5b's plumbing).
+- **6f. Formatter.** Lexer must preserve comments first; then an AST
+  pretty-printer (strip_locs-aware).
+- **6g. Language spec.** One document consolidating semantics now spread
+  over CLAUDE.md caveats and code comments; each rule cites the test
+  that pins it.
+
+## 7. Optimizer (pre-existing approved plan)
+
+`~/.claude/plans/mcaml-survey-the-staged-squid.md`: P1 LICM for scalars
+via `$ref_licm_<n>` carriers, P2 post-optimize re-inline round, P3 SR
+step≠+1. Output-changing — follow the ground rules.
+
+---
+
+## Recommended order
+
+1. **6a + 6b** — finish the debugger thread while the debug-info design
+   is fresh (6b location-only first if 6a's regalloc plumbing grows).
+2. **5a** — differential fuzzer; highest bug-finding value per effort.
+3. **4a** — entry points + dead-function elimination (closes the LUT bloat).
+4. **1a, 1c, 1d** — diagnostics polish; prerequisite quality for 6d.
+5. **6d** — language server diagnostics.
+6. **4b** — configurable namespace/objective.
+7. **2a, 3a** — inference fallback removal, mutual tail calls.
+8. Remaining: 5b/5c/5d/5e, 6c/6e/6f/6g, 3b/3c, 4c/4d/4e, section 7.
