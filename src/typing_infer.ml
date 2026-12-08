@@ -66,7 +66,12 @@ let rec infer env e =
        in N5. Under §12.1 both TInt and TFloat are 32-bit signed
        scoreboard ints at runtime, so codegen is type-erased. *)
   | Bool _ -> TBool
-  | Str _ -> TUnit (* Strings are special, treated as Unit for logic *)
+  | Str _ ->
+      (* Strings are not a value type: a bare literal used to type as
+         unit and lower to nothing, silently. Minecraft text goes
+         through cmd! "..." (a Command, not a Str). *)
+      raise (Error "string literals are not supported as values \
+                    (use cmd! \"...\" to run a Minecraft command)")
   | Var x ->
       (match List.assoc_opt x env with
        | Some s -> instantiate s

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Byte-identity gate against a baseline revision.
+
+Builds the compiler at BASE (default HEAD) in a temporary git worktree,
+then compiles every .mcaml in the repo (scripts/**, lib/, t/) with both
+the baseline and the current working-tree build — each program alone
+and with lib/math.mcaml prepended, in the default and MCAML_O0 modes —
+and requires identical results:
+
+  - same exit code for every compile;
+  - for successful compiles, identical stdout and identical emitted
+    files (names and bytes).
+
+Failing compiles compare exit codes only, so improved error messages
+don't count as differences. Use it for any change that must not alter
+output (refactors, diagnostics, metadata); it covers far more programs
+than verify_canary.py, but runs no sim checkers.
+
+Usage:
+  python3 tools/verify_identical.py [--base REV] [--env K=V ...]
+
+--env sets a variable for BOTH binaries (e.g. --env MCAML_NO_LOCS=1;
+a baseline that predates the flag ignores it). Exit 0 iff 0 mismatches.
+Run `dune build` first so the current binary is up to date.
+"""
+import argparse
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CURRENT = os.path.join(REPO, "_build/default/src/main.exe")
+
+
+def build_baseline(rev: str, workdir: str) -> str:
+    wt = os.path.join(workdir, "base")
+    subprocess.run(["git", "-C", REPO, "worktree", "add", "--detach", wt, rev],
+                   check=True, capture_output=True)
+    try:
+        subprocess.run(["dune", "build", "src/main.exe"], cwd=wt, check=True,
+                       capture_output=True)
+        exe = os.path.join(workdir, "mcaml_base")
+        shutil.copy(os.path.join(wt, "_build/default/src/main.exe"), exe)
+        return exe
+    finally:
+        subprocess.run(["git", "-C", REPO, "worktree", "remove", "--force", wt],
+                       capture_output=True)
+
+
+def run(binary, src, env, cwd, workdir):
+    out = tempfile.mkdtemp(dir=workdir)
+    r = subprocess.run([binary, "-o", out], input=src, capture_output=True,
+                       env=env, cwd=cwd)
+    files = {n: open(os.path.join(out, n), "rb").read()
+             for n in sorted(os.listdir(out))}
+    shutil.rmtree(out)
+    return r.returncode, r.stdout.replace(out.encode(), b"<OUT>"), files, r.stderr
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="HEAD")
+    ap.add_argument("--env", action="append", default=[])
+    args = ap.parse_args()
+    env = dict(os.environ)
+    for kv in args.env:
+        k, _, v = kv.partition("=")
+        env[k] = v
+
+    if not os.path.exists(CURRENT):
+        print("no current build: run `dune build` first")
+        return 2
+    math = open(os.path.join(REPO, "lib/math.mcaml"), "rb").read()
+    srcs = sorted(glob.glob(f"{REPO}/scripts/**/*.mcaml", recursive=True)
+                  + glob.glob(f"{REPO}/lib/*.mcaml")
+                  + glob.glob(f"{REPO}/t/*.mcaml"))
+
+    workdir = tempfile.mkdtemp(prefix="mcaml_identical_")
+    try:
+        base = build_baseline(args.base, workdir)
+        n = ok = bad = 0
+        for path in srcs:
+            raw = open(path, "rb").read()
+            tag0 = os.path.relpath(path, REPO)
+            for label, src in (("alone", raw), ("+math", math + b"\n" + raw)):
+                for mode, extra in (("opt", {}), ("O0", {"MCAML_O0": "1"})):
+                    n += 1
+                    e = dict(env, **extra)
+                    cwd = os.path.dirname(path)
+                    a = run(base, src, e, cwd, workdir)
+                    b = run(CURRENT, src, e, cwd, workdir)
+                    tag = f"{tag0} [{label},{mode}]"
+                    if a[0] != b[0]:
+                        bad += 1
+                        print(f"EXIT DIFF {tag}: {a[0]} -> {b[0]}\n"
+                              f"  stderr now: {b[3].decode()[:300]!r}")
+                    elif a[0] == 0:
+                        ok += 1
+                        if a[1] != b[1] or a[2] != b[2]:
+                            bad += 1
+                            diff = sorted(k for k in set(a[2]) | set(b[2])
+                                          if a[2].get(k) != b[2].get(k))
+                            print(f"OUTPUT DIFF {tag}: {diff[:8]}")
+        print(f"{n} compiles ({ok} successful) vs {args.base}: "
+              f"{bad} mismatches")
+        return 1 if bad else 0
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

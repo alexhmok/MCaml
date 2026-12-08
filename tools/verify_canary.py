@@ -49,6 +49,8 @@ BROKEN = [
     ("bad val RHS", b"val g = 3\n", None),
     ("unbound function", b"fun f (x: int) : int =\n  1 + g(x)\n",
      "<stdin>:2:7: Type Error: unbound function 'g'"),
+    ("string literal", b"fun f (x: int) : int =\n  let s = \"hi\" in x\n",
+     "<stdin>:2:3: Type Error: string literals are not supported"),
 ]
 
 

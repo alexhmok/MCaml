@@ -38,7 +38,7 @@ Historical note: before Milestone 2 the codegen emitted Minecraft commands direc
 - `parser.mly` — menhir grammar (generates `parser.ml`/`.mli`, checked in). Uses a `seq_expr`/`expr` split to avoid a reduce/reduce conflict between list-separator `;` inside `[| … |]` and statement-level `Seq`.
 - `alpha.ml` — scope analysis; renames every user binder to `name_N` for uniqueness.
 - `partial_app.ml` — explicit partial application: an under-applied call to a known top-level fun desugars to let-temps (supplied args evaluate once) + a lambda, which for_lift then closure-converts like any other. Skips targets with array/matrix/ref params; no implicit currying.
-- `typing.ml` — type checker, split into units re-exported through this facade (`include` chain, so the historical `Typing.*` interface and `Typing.Error`'s identity are preserved): `typing_core.ml` (the shared `Error` exception + global tables: `fun_sigs`, `global_vals`, `adt_decls`/`ctor_info`, `record_decls`/`record_fields`), `typing_unify.ml` (HM unification engine, schemes/generalization, `subst_typarams`), `typing_decls.ml` (type/record registration + validators + `build_sigs`), `typing_patterns.ml` (pattern typing + Maranget usefulness), `typing_infer.ml` (the `infer` walk + `type_fun_def`). `App` types calls against the global `fun_sigs` table (populated from the post-for_lift program). Once `build_sigs` has run (`sigs_complete`), a callee that is neither a local, a constructor nor a registered function is an `unbound function` error (builtins at a wrong arity get an arity message); a callee that IS a local of not-yet-TFun type (unannotated HOF param) and every pre-build_sigs oracle call still fall back to `TInt`. `unify_msg` appends `(got T1, expected T2)`. Quirk: nested `Array` literals with matching inner lengths promote to `TMat`.
+- `typing.ml` — type checker, split into units re-exported through this facade (`include` chain, so the historical `Typing.*` interface and `Typing.Error`'s identity are preserved): `typing_core.ml` (the shared `Error` exception + global tables: `fun_sigs`, `global_vals`, `adt_decls`/`ctor_info`, `record_decls`/`record_fields`), `typing_unify.ml` (HM unification engine, schemes/generalization, `subst_typarams`), `typing_decls.ml` (type/record registration + validators + `build_sigs`), `typing_patterns.ml` (pattern typing + Maranget usefulness), `typing_infer.ml` (the `infer` walk + `type_fun_def`). `App` types calls against the global `fun_sigs` table (populated from the post-for_lift program). Once `build_sigs` has run (`sigs_complete`), a callee that is neither a local, a constructor nor a registered function is an `unbound function` error (builtins at a wrong arity get an arity message); a callee that IS a local of not-yet-TFun type (unannotated HOF param) and every pre-build_sigs oracle call still fall back to `TInt`. `unify_msg` appends `(got T1, expected T2)`; `unify_pair` names both sides for symmetric checks (binop operands, if branches, match arms, ref :=). Bare string literals are a type error (they used to type as unit and lower to nothing); Minecraft text goes through `cmd! "..."`, which is a `Command`, not a `Str`. Quirk: nested `Array` literals with matching inner lengths promote to `TMat`.
 
 **Middle end**
 - `knormal.ml` — A-normal form. `kexpr` has `KInt`/`KVar`/`KStr`/`KCommand`/`KBinOp`/`KLet`/`KIf`/`KSeq`/`KCall`/`KLoop` plus the M1 array primitives `KArrLitConst`/`KArrLitDyn`/`KArrGetStatic`/`KArrGet` and the indexed-store primitives `KArrSetStatic`/`KArrSet`. Arrays are not first-class runtime values: `let a = [| … |]` binds `a` to a compile-time storage ID via an internal `arr_env` table; arrays can't be passed to functions or returned in M1/M2. Indexed assignment: `a[i] := v` parses as `RefSet(Index1(a,i), v)` and `alpha.ml` rewrites that into dedicated `IndexSet1`/`IndexSet2` AST nodes so no parser change was needed.
@@ -108,9 +108,14 @@ menhir parser.mly                                    # regenerate parser.ml/.mli
 The `dune` file uses `(flags (-g))` (no `:standard`) so warnings match
 plain `ocamlc` defaults instead of dune's fatal dev-profile set.
 
-Refactor gate: `python3 tools/verify_canary.py` compiles the 5 test
+Refactor gate: `python3 tools/verify_canary.py` compiles the test
 suites, runs their sim checkers, and prints a sha256 canary hash per
 build — compare across commits to prove a change is byte-identical.
+For output-preserving changes also run `python3 tools/verify_identical.py
+[--base REV] [--env K=V]`: it builds REV (default HEAD) in a temporary
+worktree and compares every repo `.mcaml` (alone and with lib/math, opt
+and O0 — 224 compiles) against the working-tree build: same exit codes,
+byte-identical files for successful compiles.
 
 Unit tests: alcotest suites in `test/` (the repo's only external dep,
 test-only — `opam install alcotest`), run with `dune test`. Tranche 1
