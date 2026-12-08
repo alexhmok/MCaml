@@ -1,0 +1,2 @@
+fun twice (f : (int) -> int, x : int) : int = f (f x)
+fun main () : int = twice ((fun (y : int) -> y * 3), 2)

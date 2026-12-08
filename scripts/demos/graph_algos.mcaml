@@ -1,7 +1,7 @@
 (* Graph algorithms with live in-world visualization.
    Compile concatenated after the generated world layer:
 
-       cat scripts/graph_world.mcaml scripts/graph_algos.mcaml | ./mcaml -o build_graph
+       cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml | ./mcaml -o build_graph
 
    Each algorithm is a <name>_start / <name>_step pair. _step performs ONE
    logical step, recolors the affected blocks, then reschedules itself via

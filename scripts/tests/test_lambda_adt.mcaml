@@ -1,0 +1,43 @@
+(* Lambdas + ADTs: an option monad driving a safe-arithmetic pipeline. *)
+
+type opt = None | Some of int
+type shape = Point | Circle of int | Rect of int * int
+
+(* HOF with an ADT parameter AND an ADT-returning lambda parameter:
+   monadic bind. Chains fallible steps; None short-circuits. *)
+fun bind(o: opt, f: int -> opt): opt =
+  match o with
+  | None    -> None
+  | Some(v) -> f(v)
+
+fun get_or(o: opt, d: int): int =
+  match o with
+  | None    -> d
+  | Some(v) -> v
+
+(* ADT-returning function used inside lambdas below. *)
+fun safe_div(a: int, b: int): opt =
+  if b = 0 then None else Some(a / b)
+
+(* HOF that folds an ADT-consuming lambda over shapes. *)
+fun sum_shapes(f: shape -> int): int =
+  f(Point) + f(Circle(3)) + f(Rect(4, 5))
+
+fun main(): int =
+  (* lambda with ADT return type, capturing `base` *)
+  let base = 1000 in
+  let step = fun (q: int) -> safe_div(base, q) in
+
+  (* chain: 1000/4 = 250, then 1000/250 = 4, then 4-4=0 divisor -> None *)
+  let ok   = bind(bind(Some(4), step), step) in          (* Some(4) *)
+  let dead = bind(ok, fun (q: int) -> safe_div(q, q - 4)) in  (* None *)
+
+  (* lambda with ADT parameter: weighted area, captures `scale` *)
+  let scale = 2 in
+  let weighted = sum_shapes(fun (s: shape) ->
+    scale * (match s with
+             | Point      -> 0
+             | Circle(r)  -> 3 * r * r
+             | Rect(w, h) -> w * h)) in                  (* 2*(0+27+20) = 94 *)
+
+  get_or(ok, 0-1) * 1000 + get_or(dead, 7) + weighted   (* 4000 + 7 + 94 = 4101 *)

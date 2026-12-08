@@ -1,0 +1,1 @@
+Fatal error: exception Failure("mcaml: -o /dev/null: not a directory")

@@ -1,0 +1,4 @@
+fun f (x : int) : int = x + 1
+fun g () : int =
+  let y = true in
+  f y

@@ -1,0 +1,4 @@
+type box = { op : (int) -> int; n : int }
+fun main () : int =
+  let b = { op = (fun (x : int) -> x + 1); n = 5 } in
+  b.op b.n
