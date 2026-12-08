@@ -95,3 +95,30 @@ fun guarded(x: int): int =
     k + v
   else 0
 fun guarded_test(): int = guarded(4) * 1000 + guarded(0 - 4)
+
+(* --- a raw `cmd! "function mcaml:..."` is a synchronous call: its
+       target must count as a callee, or its window can overlap a
+       caller further up whose call to cmd_noisy saves nothing
+       (review repro: 167839016 instead of 1660). --- *)
+fun cmd_h(x: int): int =
+  let a = x * 2 in
+  let b = a + 1 in
+  let c = b * b in
+  let d = c - a in
+  let e = d * 3 in
+  let f2 = e - b in
+  let g = f2 * a in
+  let i = g + c in
+  let j = i * d in
+  let k = j - e in
+  a + b + c + d + e + f2 + g + i + j + k
+fun cmd_spin(k: int): int = if k <= 0 then 0 else cmd_spin(k - 1)
+fun cmd_noisy(k: int): int =
+  cmd! "function mcaml:cmd_h";
+  cmd_spin(k)
+fun cmd_f(n: int): int =
+  let a = n * 3 in
+  let b = n + 11 in
+  let r = cmd_noisy(a) in
+  a * 100 + b * 10 + r
+fun cmd_test(): int = cmd_f(5)                               (* 1660 *)

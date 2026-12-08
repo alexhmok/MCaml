@@ -52,6 +52,27 @@ let slot_index (s : string) : int option =
   then int_of_string_opt (String.sub s 2 (n - 2))
   else None
 
+(* Synchronous function invocations in a raw command: [Some name] for
+   `function mcaml:<name>`, [None] for any other target. *)
+let command_calls (c : string) : string option list =
+  let toks =
+    String.split_on_char ' ' c |> List.concat_map (String.split_on_char '\t')
+    |> List.filter (fun t -> t <> "") in
+  let pre = "mcaml:" in
+  let rec go prev acc = function
+    | "function" :: target :: rest when prev <> "schedule" ->
+        let call =
+          if String.starts_with ~prefix:pre target then
+            Some (String.sub target (String.length pre)
+                    (String.length target - String.length pre))
+          else None
+        in
+        go target (call :: acc) rest
+    | t :: rest -> go t acc rest
+    | [] -> List.rev acc
+  in
+  go "" [] toks
+
 type t = {
   clobbers : string option -> string -> bool;
 }
@@ -85,6 +106,17 @@ let run (fn_table : (string, cfg_func) Hashtbl.t)
         | IApply _ ->
             if closure_targets = [] then Hashtbl.replace unknown f ()
             else List.iter add closure_targets
+        | ICommand c ->
+            (* A raw `cmd!` can run a function synchronously
+               (`function mcaml:h`, `execute … run function …`,
+               `return run function …`, `… with storage …`); that is a
+               call edge too. `schedule function` runs on a later tick,
+               not inside this call. Anything not a known function
+               (another namespace, a #tag, a helper name) clobbers all. *)
+            List.iter (function
+              | Some g -> add g
+              | None -> Hashtbl.replace unknown f ())
+              (command_calls c)
         | _ -> ()) b.instrs;
       match b.term with TTail (g, _) -> add g | _ -> ())
       cfg.blocks;

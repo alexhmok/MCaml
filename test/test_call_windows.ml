@@ -47,6 +47,20 @@ let check_windows () =
   Alcotest.(check bool) "unknown callee clobbers all" true (c (Some "zz") "$r9");
   Alcotest.(check bool) "non-slot names are never filtered" true (c (Some "g") "$x")
 
+let check_command_calls () =
+  let cc = Call_windows.command_calls in
+  let t = Alcotest.(list (option string)) in
+  Alcotest.check t "plain" [ Some "h" ] (cc "function mcaml:h");
+  Alcotest.check t "execute run" [ Some "h" ]
+    (cc "execute if score $x vars matches 1 run function mcaml:h");
+  Alcotest.check t "return run, with storage" [ Some "g" ]
+    (cc "return run function mcaml:g with storage mcaml:tmp args");
+  Alcotest.check t "schedule is not a call" [] (cc "schedule function mcaml:h 1t");
+  Alcotest.check t "tag / other namespace" [ None; None ]
+    (cc "execute run function #minecraft:tick run function other:x");
+  Alcotest.check t "no call" [] (cc "say hello")
+
 let suite =
   [ ( "call_windows",
-      [ Alcotest.test_case "bases, renaming, clobbers" `Quick check_windows ] ) ]
+      [ Alcotest.test_case "bases, renaming, clobbers" `Quick check_windows;
+        Alcotest.test_case "cmd! call edges" `Quick check_command_calls ] ) ]

@@ -53,6 +53,7 @@ def main() -> int:
         # at most one per level inside the lambda.
         ("cd_test", 69, 12),
         ("guarded_test", 38000, 0),
+        ("cmd_test", 1660, 0),
     ]
     for name, want, frames in cases:
         w = sim.World()
