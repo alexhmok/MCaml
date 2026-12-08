@@ -314,8 +314,20 @@ let scheme_free_tvars (acc : typ option ref list) (s : scheme)
    linking the two defs would silently evaporate at instantiation. *)
 let global_free_tvars ~(except : string) () : typ option ref list =
   let acc =
+    (* A lambda lifted (possibly through nested lambdas) out of
+       [except] only shares tvars with it via its captures: it is
+       typed after [except] and called only through its closure, so its
+       signature does not pin [except]'s tvars. (A __for helper's does:
+       for bodies are not typed on their own, so a captured HOF param
+       is constrained only through call sites — the parent stays
+       monomorphic in it.) *)
+    let rec lifted_lambda_of n =
+      match Hashtbl.find_opt lambda_parent n with
+      | Some p -> p = except || lifted_lambda_of p
+      | None -> false
+    in
     Hashtbl.fold (fun name (params, ret) acc ->
-      if name = except then acc
+      if name = except || lifted_lambda_of name then acc
       else List.fold_left free_tvars acc (ret :: params))
       fun_sigs []
   in

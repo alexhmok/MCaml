@@ -67,3 +67,10 @@ let record_fields : (string, string * int * typ) Hashtbl.t =
    error rather than the pre-build_sigs TInt fallback (which for_lift's
    oracle still relies on). *)
 let sigs_complete : bool ref = ref false
+
+(* Lambda helpers for_lift cut out of a def: helper -> enclosing def.
+   A lambda helper's signature shares tvars with its parent's params
+   (its captures), and it is typed right AFTER the parent, so those
+   tvars must not block the parent's generalization (see
+   Typing_unify.global_free_tvars). *)
+let lambda_parent : (string, string) Hashtbl.t = Hashtbl.create 16
