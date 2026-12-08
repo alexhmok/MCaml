@@ -167,6 +167,45 @@ def main() -> int:
             "Breakpoint 1, sum_to", "n = 3",
             "[program exited] sum_to returned $ret = 10"])
 
+        # Reverse execution (deterministic replay).
+        out = drive(ta, ["driver", "5"], [
+            "break 35", "run", "c", "print n", "rc", "bt", "print n",
+            "rs", "rs", "rsi", "rn", "rn", "c", "print n", "quit"])
+        ok &= expect_in_order("reverse step/next/continue/stepi", out, [
+            "(mdb) print n", "n = 4",
+            "(mdb) rc", "Breakpoint 1, fib at test_all.mcaml:35",
+            "#0  fib at test_all.mcaml:35\n#1  driver at test_all.mcaml:47\n",
+            "n = 5",
+            "(mdb) rs", "fib at test_all.mcaml:32",
+            "(mdb) rs", "driver at test_all.mcaml:47",
+            "(mdb) rsi", "driver: scoreboard players operation $r1 vars = $ret vars",
+            "(mdb) rn", "driver at test_all.mcaml:46",
+            "(mdb) rn", "No more reverse-execution history",
+            # Forward again from the replayed position.
+            "(mdb) c", "Breakpoint 1, fib at test_all.mcaml:35", "n = 5"])
+
+        out = drive(ta, ["driver", "5"], [
+            "break 35", "run", "c", "rf", "bt", "print n", "step",
+            "print n", "quit"])
+        ok &= expect_in_order("reverse-finish", out, [
+            "(mdb) rf", "Run back to call of #0  fib",
+            "#0  fib at test_all.mcaml:35\n#1  driver at test_all.mcaml:47\n",
+            "n = 5", "(mdb) step", "fib at test_all.mcaml:32", "n = 4"])
+
+        # Replays are silent: output already shown is not repeated.
+        out = drive(ta, ["driver", "5"], ["break 49", "run", "rs", "quit"])
+        if out.count("[say] classifying") != 1:
+            print(f"FAIL reverse replay echoed output:\n{out}")
+            ok = False
+
+        # Reverse across scheduled ticks.
+        out = drive(tk, ["sum_to", "4", "0"], [
+            "break 42", "run", "c", "c", "print n", "rc", "print n", "rc",
+            "print n", "quit"])
+        ok &= expect_in_order("reverse across ticks", out, [
+            "n = 2", "(mdb) rc", "Breakpoint 1, sum_to", "n = 3",
+            "(mdb) rc", "Breakpoint 1, sum_to", "n = 4"])
+
         # Refs print by source name from their reserved scores.
         nr = os.path.join(work, "nr")
         compile_(NESTED_REF, nr)

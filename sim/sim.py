@@ -626,10 +626,24 @@ def _eval_condition(world: World, cond_str: str) -> bool:
 _MARKER_RE = re.compile(r'#\s*(.+):(\d+)$')
 
 
+_ANNOTATED: dict[str, list] = {}
+
+
 def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
     """Like load(), but pairs each command with the `# file:line` marker
-    directly above it (None when the previous kept line was a command)."""
+    directly above it (None when the previous kept line was a command).
+    Cached per path: the traced path (sim/debug.py) loads a file on every
+    call, and output files don't change during a run."""
     path = os.path.join(DIR, f"{name}.mcfunction")
+    hit = _ANNOTATED.get(path)
+    if hit is not None:
+        return hit
+    out = _load_annotated(path)
+    _ANNOTATED[path] = out
+    return out
+
+
+def _load_annotated(path: str) -> list[tuple[str, tuple[str, int] | None]]:
     with open(path) as f:
         raw = f.read().splitlines()
     out = []

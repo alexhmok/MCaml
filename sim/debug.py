@@ -24,6 +24,15 @@ A caller frame's variables are read from the slots its `f_callN` helper
 saved on `mcaml:stk frames`; a slot not saved there is dead across the
 call and prints as <not preserved across call>.
 
+Reverse execution works by replay: the sim is deterministic (same files,
+args and limit give the same command sequence), so every trace event is
+numbered and a reverse command re-runs the program from the start —
+silently, once to find the target event and once to stop there — rather
+than undoing anything. Each reverse command therefore costs up to two
+full re-runs up to the current point. Breakpoints set or deleted since
+are honoured (reverse-continue looks for the current set), and forward
+commands continue normally from wherever a reverse command stopped.
+
 `schedule function mcaml:g 1t` is emulated: after the entry function
 returns, scheduled functions run as later ticks (tick_guard yields).
 
@@ -41,6 +50,9 @@ Commands:
   run / start                        run the program / run and stop at the
                                      first source line
   continue (c)  step (s)  next (n)  finish (fin)  stepi (si)
+  reverse-step (rs)  reverse-next (rn)  reverse-finish (rf)
+  reverse-continue (rc)  reverse-stepi (rsi)
+                                     run backwards (by deterministic replay)
   backtrace (bt, where)  frame N (f)  up  down
   print NAME (p)                     source variable in the selected frame
   print $rN | param_0 | <score>      raw scoreboard value
@@ -71,6 +83,19 @@ MAX_TICKS = 10000
 
 class _Quit(Exception):
     pass
+
+
+class _Restart(Exception):
+    """Abandon the current run to replay it (reverse commands)."""
+
+    def __init__(self, kind: str, plan: dict):
+        super().__init__(kind)
+        self.kind = kind
+        self.plan = plan        # captured before the run is unwound
+
+
+class _ScanDone(Exception):
+    """The finding replay reached the event it was looking back from."""
 
 
 def base_fn(name: str) -> str:
@@ -105,12 +130,16 @@ class Phys:
         self.pending = None     # marker seen, stop point not reached yet
         self.marker = None      # last stop point's (file, line)
         self.called = False     # has this file dispatched a call yet?
+        self.entry_ev = 0       # event number of the line that called it
 
 
 class Frame:
-    def __init__(self, fn: str):
+    def __init__(self, fn: str, entry_ev: int):
         self.fn = fn
         self.phys: list[Phys] = []
+        # Event of the call that started this function invocation (a
+        # tail self-call carries the original call's event over).
+        self.entry_ev = entry_ev
 
     @property
     def marker(self):
@@ -141,11 +170,14 @@ class Debugger:
         self._save_maps: dict[str, dict[str, str]] = {}
         self._src_cache: dict[str, list[str]] = {}
         self._marked = None
+        self.silent = False
+        self.replay = None
 
     # ---- output / input ----
 
     def out(self, s: str = '') -> None:
-        print(s, flush=True)
+        if not self.silent:
+            print(s, flush=True)
 
     def read_cmd(self):
         try:
@@ -159,19 +191,44 @@ class Debugger:
     # ---- frames ----
 
     def frames(self) -> list[Frame]:
-        """Logical frames, innermost last."""
-        fs: list[Frame] = []
-        for p in self.phys:
-            b = base_fn(p.name)
-            if fs and p.tail:
-                fs[-1] = Frame(b)
-            elif fs and p.name != b and fs[-1].fn == b:
-                fs[-1].phys.append(p)
-                continue
-            else:
-                fs.append(Frame(b))
+        """Logical frames, innermost last. Maintained incrementally by the
+        enter/exit hooks (rebuilding it per command made tracing cost
+        O(call depth) per line). Callers must not mutate it."""
+        return self.fstack
+
+    def push_phys(self, p: Phys) -> None:
+        """Fold a newly entered file into the logical stack, recording how
+        to undo it on exit:
+          - a `return run function` tail call replaces the top frame (a
+            tail self-call keeps the original call's entry event);
+          - a helper file of the top frame's function (_callN, __body,
+            __contN) joins that frame;
+          - anything else starts a new frame."""
+        fs = self.fstack
+        b = base_fn(p.name)
+        if fs and p.tail:
+            old = fs[-1]
+            nf = Frame(b, old.entry_ev if old.fn == b else p.entry_ev)
+            nf.phys.append(p)
+            fs[-1] = nf
+            self.undo.append(old)
+        elif fs and p.name != b and fs[-1].fn == b:
             fs[-1].phys.append(p)
-        return fs
+            self.undo.append('joined')
+        else:
+            nf = Frame(b, p.entry_ev)
+            nf.phys.append(p)
+            fs.append(nf)
+            self.undo.append('pushed')
+
+    def pop_phys(self) -> None:
+        u = self.undo.pop()
+        if u == 'joined':
+            self.fstack[-1].phys.pop()
+        elif u == 'pushed':
+            self.fstack.pop()
+        else:
+            self.fstack[-1] = u
 
     def save_map(self, helper: str) -> dict[str, str]:
         if helper not in self._save_maps:
@@ -345,34 +402,74 @@ class Debugger:
 
     def enter(self, world, name, depth):
         p = Phys(name, self.next_tail)
+        p.entry_ev = self.ev
         self.next_tail = False
         if self.phys:
             self.phys[-1].called = True
-        before = self.frames()
+        n_before = len(self.fstack)
+        fn_before = self.fstack[-1].fn if self.fstack else None
         self.phys.append(p)
-        after = self.frames()
+        self.push_phys(p)
+        after = self.fstack
         # Function breakpoint: a new logical frame for fn (a tail self-
         # call of a loop doesn't count as a new call).
-        new_call = len(after) > len(before) or (
-            p.tail and before and before[-1].fn != after[-1].fn)
+        new_call = len(after) > n_before or (
+            p.tail and n_before and fn_before != after[-1].fn)
         if new_call:
             for bp in self.bps:
                 if bp.get('fn') == after[-1].fn:
                     self.pending_fn_bp = (bp, len(after))
 
     def line(self, world, name, idx, line, marker, depth):
+        self.ev += 1
         self.flush_say()
         self.next_tail = bool(_TAIL.search(line))
         p = self.phys[-1]
         if marker is not None:
             p.pending = marker
+        # Stop point: first command after a marker whose guards pass.
+        sp = p.pending is not None and guards_pass(world, line)
+        if sp:
+            p.marker, p.pending = p.pending, None
+        fs = self.frames()
+        bp = None
+        if sp:
+            bp = self.bp_at_marker(p.marker)
+            if bp is None and self.pending_fn_bp is not None \
+                    and self.pending_fn_bp[1] == len(fs) \
+                    and self.pending_fn_bp[0]['fn'] == fs[-1].fn:
+                bp = self.pending_fn_bp[0]
+            if bp is not None:
+                self.pending_fn_bp = None
+                bp['hits'] += 1
+        r = self.replay
+        if r is not None:
+            if self.ev < r['target']:
+                if r['scan'] and r['pred'](sp, len(fs), bp is not None):
+                    r['found'] = self.ev
+                return
+            if r['scan']:
+                self.quitting = True
+                raise _ScanDone()
+            # Arrived: resume interactive control here.
+            self.replay = None
+            self.silent = False
+            self.said = len(world.say)
+            self.mode = 'step'
+            if r['msg']:
+                self.out(r['msg'])
+            if r['show_cmd']:
+                self.stop(None, cmd=line)
+            elif r.get('label_bp') and bp is not None:
+                self.stop(f'Breakpoint {bp["id"]}, ')
+            else:
+                self.stop('')
+            return
         if world.chain_limit is not None \
                 and world.chain_count >= world.chain_limit:
             # This command would overrun maxCommandChainLength: stop with
             # the call stack intact; the world is the state after the
             # last command that fit. Resuming drops the rest of the chain.
-            if p.pending is not None and guards_pass(world, line):
-                p.marker, p.pending = p.pending, None
             self.out(f'[chain limit reached] maxCommandChainLength '
                      f'{world.chain_limit} used up; next command would '
                      f'overrun:')
@@ -380,22 +477,11 @@ class Debugger:
             self.stop('Stopped in ')
             return
         if self.mode == 'stepi':
-            if p.pending is not None and guards_pass(world, line):
-                p.marker, p.pending = p.pending, None
             self.stop(None, cmd=line)
             return
-        if p.pending is None or not guards_pass(world, line):
+        if not sp:
             return
-        p.marker, p.pending = p.pending, None
-        fs = self.frames()
-        bp = self.bp_at_marker(p.marker)
-        if bp is None and self.pending_fn_bp is not None \
-                and self.pending_fn_bp[1] == len(fs) \
-                and self.pending_fn_bp[0]['fn'] == fs[-1].fn:
-            bp = self.pending_fn_bp[0]
-        self.pending_fn_bp = None if bp is not None else self.pending_fn_bp
         if bp is not None:
-            bp['hits'] += 1
             self.stop(f'Breakpoint {bp["id"]}, ')
         elif self.mode == 'step' or (
                 self.mode == 'next' and len(fs) <= self.mode_depth):
@@ -404,10 +490,18 @@ class Debugger:
     def exit(self, world, name, depth):
         if self.quitting:
             return
+        self.ev += 1
         self.phys.pop()
+        self.pop_phys()
         if world.chain_overrun:
             return      # unwinding a chain cut off by the limit
         self.flush_say()
+        r = self.replay
+        if r is not None:
+            if r['scan'] and self.ev >= r['target']:
+                self.quitting = True
+                raise _ScanDone()
+            return
         if self.mode == 'finish' and len(self.frames()) < self.mode_depth:
             self.out(f'Run till exit from {self.finish_from}')
             self.out(f'Value returned: $ret = {world.scores.get("$ret", 0)}')
@@ -419,11 +513,15 @@ class Debugger:
 
     def flush_say(self) -> None:
         w = self.world
+        if self.silent:
+            self.said = len(w.say)
+            return
         while self.said < len(w.say):
             self.out(f'[say] {w.say[self.said]}')
             self.said += 1
 
     def stop(self, reason, cmd=None, show_src=True) -> None:
+        self.cur_ev = self.ev
         fs = self.frames()
         self.sel = len(fs) - 1
         fr = fs[-1]
@@ -504,6 +602,19 @@ class Debugger:
                 self.mode_depth = len(fs)
                 self.finish_from = f'#0  {self.where(fs[-1])}'
                 return
+            elif c in ('rs', 'reverse-step', 'rn', 'reverse-next',
+                       'rc', 'reverse-continue', 'rsi', 'reverse-stepi',
+                       'rf', 'reverse-finish'):
+                kind = {'rs': 'step', 'rn': 'next', 'rc': 'continue',
+                        'rsi': 'stepi', 'rf': 'finish'}.get(
+                            c, c.split('-', 1)[-1])
+                if kind == 'finish' and len(self.frames()) <= 1:
+                    self.out('"reverse-finish" not meaningful in the '
+                             'outermost frame.')
+                    continue
+                plan = self.capture_reverse(kind)
+                self.quitting = True
+                raise _Restart(kind, plan)
             elif c in ('bt', 'backtrace', 'where'):
                 fs = self.frames()
                 for i, fr in enumerate(reversed(fs)):
@@ -557,15 +668,77 @@ class Debugger:
     # ---- running ----
 
     def launch(self, stop_first: bool) -> None:
+        replay = None
+        while True:
+            try:
+                self.run_once(stop_first, replay)
+                return
+            except _Restart as e:
+                replay = self.plan_reverse(e.kind, e.plan)
+
+    def capture_reverse(self, kind: str) -> dict:
+        """Everything a reverse command needs from the current stop, taken
+        while the call stack still exists."""
+        fs = self.frames()
+        plan = {'cur': self.cur_ev, 'depth': len(fs)}
+        if kind == 'finish':
+            # Back to the call that started the selected frame's function
+            # — in the caller's own file (the line that dispatched its
+            # _callN helper, when there is one).
+            caller, fr = fs[-2], fs[-1]
+            target = fr.entry_ev
+            for p in reversed(caller.phys):
+                if re.search(r'_call\d+$', p.name):
+                    target = p.entry_ev
+                    break
+            plan['target'] = target
+            plan['msg'] = f'Run back to call of #0  {self.where(fr)}'
+        return plan
+
+    def plan_reverse(self, kind: str, plan: dict) -> dict:
+        """Replay spec for a reverse command. Except for reverse-finish
+        (whose target was recorded at the call), the target is found by a
+        silent replay from the start up to the current event."""
+        if kind == 'finish':
+            return {'target': plan['target'], 'scan': False,
+                    'msg': plan['msg'], 'show_cmd': False}
+        cur, depth = plan['cur'], plan['depth']
+        pred = {
+            'step': lambda sp, d, bp: sp,
+            'next': lambda sp, d, bp: sp and d <= depth,
+            'continue': lambda sp, d, bp: bp,
+            'stepi': lambda sp, d, bp: True,
+        }[kind]
+        scan = {'target': cur, 'scan': True, 'pred': pred, 'found': None}
+        try:
+            self.run_once(False, scan)
+        except _ScanDone:
+            pass
+        found = scan['found']
+        if found is None:
+            return {'target': 1, 'scan': False, 'show_cmd': False,
+                    'msg': 'No more reverse-execution history; '
+                           'stopped at the program start.'}
+        return {'target': found, 'scan': False, 'msg': '',
+                'show_cmd': kind == 'stepi', 'label_bp': kind == 'continue'}
+
+    def run_once(self, stop_first: bool, replay) -> None:
         self.world = w = sim.World(chain_limit=self.chain_limit)
         self.phys: list[Phys] = []
-        self.mode = 'step' if stop_first else 'continue'
+        self.fstack: list[Frame] = []
+        self.undo: list = []
+        self.mode = 'replay' if replay else (
+            'step' if stop_first else 'continue')
         self.mode_depth = 0
         self.next_tail = False
         self.pending_fn_bp = None
         self.quitting = False
         self.said = 0
         self.sel = 0
+        self.ev = 0
+        self.cur_ev = 0
+        self.replay = replay
+        self.silent = replay is not None
         for bp in self.bps:
             bp['hits'] = 0
         sim.TRACE = None
@@ -593,6 +766,10 @@ class Debugger:
         finally:
             sim.TRACE = None
             self.phys = []
+            self.fstack = []
+            self.undo = []
+            self.replay = None
+            self.silent = False
 
     def run_chain(self, name: str) -> None:
         """One top-level run (a fresh command chain)."""
@@ -602,6 +779,8 @@ class Debugger:
         if len(w.chain_aborts) > n:
             a = w.chain_aborts[-1]
             self.phys = []
+            self.fstack = []
+            self.undo = []
             self.flush_say()
             self.out(f'[chain limit] maxCommandChainLength {a["limit"]} '
                      f'exceeded in mcaml:{a["at"]} (run of mcaml:{name}); '
