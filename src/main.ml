@@ -588,12 +588,35 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
      Tick_guard uses the cost to compute a per-loop iteration limit
      so the generated chain stays under MCAML_TICK_COMMANDS per tick. *)
   let guarded_funs : (string * int) list ref = ref [] in
+  let epilogue name = any_dyn_heap_use && is_public_entry name in
+  (* 3b call windows: optimize + regalloc EVERY function first, then lay
+     out the slot windows over the whole call graph, then emit. With
+     MCAML_NO_CALL_WINDOWS=1 the old per-function interleaving
+     (optimize -> regalloc -> codegen, one function at a time) is kept,
+     so the output is byte-identical to before. *)
+  let windows =
+    if Call_windows.disabled () then None
+    else begin
+      List.iter (fun name ->
+        let cfg = Hashtbl.find fn_table name in
+        if not cfg.Cfg.is_template then
+          Codegen.prepare_cfg ~fn_table ~epilogue:(epilogue name) cfg)
+        fn_order;
+      Some (Call_windows.run fn_table closure_layout fn_order)
+    end
+  in
   List.iter (fun name ->
     let cfg = Hashtbl.find fn_table name in
     if cfg.Cfg.is_template then () else
     let files =
-      Codegen.compile_cfg_to_files ~fn_table ~closure_layout
-        ~epilogue:(any_dyn_heap_use && is_public_entry name) cfg in
+      match windows with
+      | None ->
+          Codegen.compile_cfg_to_files ~fn_table ~closure_layout
+            ~epilogue:(epilogue name) cfg
+      | Some w ->
+          Codegen.emit_cfg ~fn_table ~closure_layout
+            ~clobbers:w.Call_windows.clobbers cfg
+    in
     Layout.register_function_files name files;
     let files =
       if any_dyn_heap_use && is_public_entry name

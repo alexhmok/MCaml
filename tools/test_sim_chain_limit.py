@@ -135,7 +135,9 @@ def main() -> int:
         w.scores["param_0"] = 10
         sim.run_function(w, "driver")
         st = w.chain_aborts[0]["stack"] if w.chain_aborts else []
-        check(st[:2] == ["driver", "driver_call2"] and st.count("fib") >= 5
+        # driver reaches fib directly or through a driver_callN helper
+        # (MCAML_NO_CALL_WINDOWS=1), so only the shape is pinned.
+        check(st[:1] == ["driver"] and st.count("fib") >= 5
               and st[-1] == w.chain_aborts[0]["at"],
               f"driver(10) at 500: stack {st}")
 
@@ -153,21 +155,22 @@ def main() -> int:
                   f"MCAML_SIM_CHAIN_LIMIT={env}: got {o.stdout.strip()}")
 
         # Debugger stops before the overrunning command with the stack
-        # intact (here: first line of fib_call2, before its saves — the
-        # slots are still live in the scoreboard), then reports the drop.
+        # intact, then reports the drop with the same call stack the sim
+        # recorded above (where exactly the 500th command falls depends on
+        # the build's calling convention, so it is read from that record).
         o = subprocess.run([sys.executable, "sim/debug.py", work, "driver",
-                            "10", "--chain-limit", "741"], cwd=REPO,
+                            "10", "--chain-limit", "500"], cwd=REPO,
                            input="run\nbt\ninfo locals\nup\nprint n\nc\n",
                            capture_output=True, text=True)
         out = o.stdout
-        want = ["[chain limit reached] maxCommandChainLength 741 used up",
-                "  fib_call2: data modify storage mcaml:stk frames append",
+        want = ["[chain limit reached] maxCommandChainLength 500 used up",
+                f"  {st[-1]}: ",
                 "Stopped in fib at test_all.mcaml:35",
-                "#5  fib", "#6  driver at test_all.mcaml:47",
-                "n = 5  ($r0)", "#1  fib", "n = 6",
-                "[chain limit] maxCommandChainLength 741 exceeded in "
-                "mcaml:fib_call2",
-                "call stack: driver > driver_call2 > fib",
+                "#5  fib", "driver at test_all.mcaml:47",
+                "n = ", "#1  fib", "n = ",
+                "[chain limit] maxCommandChainLength 500 exceeded in "
+                f"mcaml:{st[-1]}",
+                "call stack: " + " > ".join(st),
                 "[program exited] driver returned"]
         pos = 0
         for wnt in want:

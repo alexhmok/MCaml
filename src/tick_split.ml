@@ -146,6 +146,42 @@ let split_at ~(weigh : weigh) (cap : int) (xs : string list)
   in
   go 0 false [] xs
 
+(* Call staging: a line that loads a call's arguments into the shared
+   transfer slots (param_N, the apply-dispatch [$apply_arg_*] bank, the
+   [mcaml:tmp args] macro arguments). The call that reads them must run
+   in the same tick: a continuation scheduled in between resumes on a
+   later tick, after any other function may have overwritten those
+   slots. 3b call windows inline more calls into their caller (a
+   frameless call is params + `function` in the caller's own file), so
+   [keep_staging_with_call] moves a cut that would land right after
+   staging lines to before them. Gated with the windows
+   (MCAML_NO_CALL_WINDOWS=1 keeps the historical cuts). *)
+let contains (s : string) (sub : string) : bool =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  go 0
+
+let is_call_staging (c : string) : bool =
+  contains c "players operation param_" || contains c "players set param_"
+  || contains c "players operation $apply_arg_"
+  || contains c "storage mcaml:tmp args"
+
+let keep_staging_with_call ((head, tail) : string list * string list)
+    : string list * string list =
+  if tail = [] || Call_windows.disabled () then (head, tail)
+  else begin
+    (* Peel trailing staging lines (and the markers among them). *)
+    let rec peel moved = function
+      | c :: rest when is_comment c || is_call_staging c -> peel (c :: moved) rest
+      | rest -> (rest, moved)
+    in
+    let kept_rev, moved = peel [] (List.rev head) in
+    let has_cmd = List.exists (fun c -> not (is_comment c)) kept_rev in
+    if moved = [] || not has_cmd
+       || List.for_all is_comment moved then (head, tail)
+    else (List.rev kept_rev, moved @ tail)
+  end
+
 (* Split one main-body file's command list into a chain. [orig] is the
    user-visible function name (the name the original file carried); the
    first chunk keeps that name so external callers continue to hit it,
@@ -171,7 +207,8 @@ let split_one ~(weigh : weigh) ~(budget : int) (orig : string)
     if not (exceeds budget cmds) then [(name, cmds)]
     else begin
       let head_count = budget - 1 in
-      let head, tail = split_at ~weigh head_count cmds in
+      let head, tail =
+        keep_staging_with_call (split_at ~weigh head_count cmds) in
       let next_name = Printf.sprintf "%s__cont%d" orig (cont_index + 1) in
       let sched =
         Printf.sprintf "schedule function mcaml:%s 1t" next_name
