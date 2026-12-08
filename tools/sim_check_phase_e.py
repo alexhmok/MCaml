@@ -164,7 +164,14 @@ def main() -> int:
 
     template_clones = [f for f in emitted
                        if f.startswith(TEMPLATE_CLONE_PREFIX)]
-    if len(template_clones) >= 2:
+    # Optimizer plan P2 inlines the (leaf) clones into their callers and
+    # drops them, so the per-aid files only survive with it off.
+    inline2_on = not (os.environ.get("MCAML_O0") == "1"
+                      or os.environ.get("MCAML_NO_INLINE2") == "1")
+    if inline2_on and not template_clones \
+            and "dotp3.mcfunction" not in emitted:
+        print("OK: E7 template clones specialized and inlined (P2)")
+    elif len(template_clones) >= 2:
         print(f"OK: E7 template path cloned per aid pair "
               f"({sorted(template_clones)})")
     else:
