@@ -114,7 +114,8 @@ plain `ocamlc` defaults instead of dune's fatal dev-profile set.
 
 Refactor gate: `python3 tools/verify_canary.py` compiles the test
 suites, runs their sim checkers, and prints a sha256 canary hash per
-build — compare across commits to prove a change is byte-identical.
+build (into a private temp folder per run, so several worktrees can run
+it at once; `MCAML_CANARY_DIR=<dir>` builds there and keeps the output) — compare across commits to prove a change is byte-identical.
 For output-preserving changes also run `python3 tools/verify_identical.py
 [--base REV] [--env K=V]`: it builds REV (default HEAD) in a temporary
 worktree and compares every repo `.mcaml` (alone and with lib/math, opt
