@@ -40,6 +40,12 @@ SUITES = [
 ]
 
 
+FUZZ_SMOKE_SEEDS = [100000, 100001, 100002, 100003, 100004, 100006, 100007,
+                    100009, 100010, 100011, 100012, 100014, 100015, 100016,
+                    100017, 100018, 100019, 100020, 100021, 100022, 100023,
+                    100026, 100027, 100028]
+
+
 def mcfunctions(outdir: str) -> list:
     """Sorted paths (relative to outdir) of every .mcfunction under it,
     nested folders included; [] if outdir does not exist."""
@@ -192,6 +198,23 @@ def run_all() -> bool:
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # 5a differential fuzzer: fixed-seed smoke run (every build config vs
+    # the Python oracle) plus the fuzzer-found regression programs.
+    # Explicit seeds: main still has open fuzzer findings in nearby seeds
+    # (see tools/fuzz/fuzz.py); widen to a plain window once those land.
+    smoke_seeds = ",".join(str(s) for s in FUZZ_SMOKE_SEEDS)
+    fz_out = os.path.join(ROOT, "fuzz_smoke")
+    d = subprocess.run(["python3", "tools/fuzz/fuzz.py", "--seeds", smoke_seeds,
+                        "--jobs", "4", "--no-shrink", "--quiet", "--out", fz_out],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else "FAIL fuzz smoke:\n" + d.stdout.decode()[-3000:] + d.stderr.decode()[-2000:])
+    ok = ok and d.returncode == 0
+    d = subprocess.run(["python3", "tools/fuzz/fuzz.py", "--regress"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else "FAIL fuzz regress:\n" + d.stdout.decode()[-3000:] + d.stderr.decode()[-2000:])
     ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],

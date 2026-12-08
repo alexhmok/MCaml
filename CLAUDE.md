@@ -150,6 +150,28 @@ base revision (`verify_identical.py`, `verify_sim.py`) are not in CI,
 because a deliberate output or sim change legitimately fails them; run
 them locally as before.
 
+Differential fuzzer (`tools/fuzz/`, PRODUCTION_PLAN 5a): `gen.py`
+generates seed-deterministic well-typed programs (ints/bools, lets, tail
+and non-tail calls, fuel/mutual/structural recursion, tail loops with
+derived-IV indexes, for loops, refs, local/global arrays and matrices
+incl. array params, ADTs + match, records/tuples/lists, lambdas and
+partial application, Q16.16 floats); `fuzz.py` compiles each under every
+`fuzz.CONFIGS` build (default, O0, each `MCAML_NO_*`, outline arms,
+nested layout, debug info), runs every entry in sim.py and compares
+`$ret`, `say` output and global arrays against `oracle.py` (a Python
+reference evaluator: int32 wrap, floor `/` `%`, strict `&&`/`||`), and
+checks the debug-info / `MCAML_NO_LOCS` byte-identity invariants.
+Findings are shrunk (`shrink.py`) into `<out>/<kind>-<seed>.mcaml` +
+`.txt`; `--seed S --count N [--time T] --jobs J --out DIR`, `--print S`
+shows a program. The generator stays inside documented limits (refs and
+local arrays only in non-reentrant functions, bounded recursion, no
+closures in data) — a type error on a generated program is a generator
+bug unless it names a compiler-synthesized function. Fixed-bug repros go
+in `tools/fuzz/regress/*.mcaml` with `(* expect: f(a, b, c) ret=N [say=…] *)`
+lines, checked under every config by `fuzz.py --regress`;
+`verify_canary.py` runs that plus a fixed-seed smoke run (~10 s).
+`MCAML_BIN` points the fuzzer at another compiler binary.
+
 Unit tests: alcotest suites in `test/` (the repo's only external dep,
 test-only — `opam install alcotest`), run with `dune test`. Tranche 1
 covers `const_fold` floor-division parity, `codegen_helpers` golden
