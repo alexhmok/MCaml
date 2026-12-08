@@ -222,6 +222,13 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # sim.py semantics measured on a vanilla server (entity fan-out,
+    # NBT paths / out-of-range arrays, function results, macro calls).
+    d = subprocess.run(["python3", "tools/test_sim_semantics.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     # 6e: tools/repl.py driven by scripted sessions.
     d = subprocess.run(["python3", "tools/test_repl.py"],
                        capture_output=True)
