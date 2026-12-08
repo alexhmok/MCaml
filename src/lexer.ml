@@ -18,7 +18,14 @@
           { pos with pos_lnum = pos.pos_lnum + 1; pos_bol = start + k + 1 })
       s
 
-# 22 "lexer.ml"
+  (* Formatter side channel (mcamlfmt): when [record_comments] is set,
+     every comment is appended to [comments] (reverse order) as
+     (start offset, end offset, full text including the delimiters).
+     Tokens are unaffected; the compiler leaves recording off. *)
+  let record_comments = ref false
+  let comments : (int * int * string) list ref = ref []
+
+# 29 "lexer.ml"
 let __ocaml_lex_tables = {
   Lexing.lex_base =
    "\000\000\178\255\179\255\180\255\079\000\160\000\025\000\031\000\
@@ -1857,398 +1864,401 @@ let rec read lexbuf =
 and __ocaml_lex_read_rec lexbuf __ocaml_lex_state =
   match Lexing.engine __ocaml_lex_tables __ocaml_lex_state lexbuf with
       | 0 ->
-# 33 "lexer.mll"
+# 40 "lexer.mll"
              ( read lexbuf )
-# 1863 "lexer.ml"
+# 1870 "lexer.ml"
 
   | 1 ->
-# 34 "lexer.mll"
+# 41 "lexer.mll"
              ( next_line lexbuf; read lexbuf )
-# 1868 "lexer.ml"
+# 1875 "lexer.ml"
 
   | 2 ->
-# 37 "lexer.mll"
-             ( read_comment lexbuf )
-# 1873 "lexer.ml"
-
-  | 3 ->
-# 39 "lexer.mll"
-             ( INT (int_of_string (Lexing.lexeme lexbuf)) )
-# 1878 "lexer.ml"
-
-  | 4 ->
-# 40 "lexer.mll"
-             ( FLOAT (float_of_string (Lexing.lexeme lexbuf)) )
+# 44 "lexer.mll"
+             ( let start = Lexing.lexeme_start lexbuf in
+               let buf = Buffer.create 64 in
+               Buffer.add_string buf "(*";
+               read_comment start buf lexbuf )
 # 1883 "lexer.ml"
 
-  | 5 ->
-# 41 "lexer.mll"
-             ( TRUE )
+  | 3 ->
+# 49 "lexer.mll"
+             ( INT (int_of_string (Lexing.lexeme lexbuf)) )
 # 1888 "lexer.ml"
 
-  | 6 ->
-# 42 "lexer.mll"
-             ( FALSE )
+  | 4 ->
+# 50 "lexer.mll"
+             ( FLOAT (float_of_string (Lexing.lexeme lexbuf)) )
 # 1893 "lexer.ml"
 
-  | 7 ->
-# 43 "lexer.mll"
-             ( LET )
+  | 5 ->
+# 51 "lexer.mll"
+             ( TRUE )
 # 1898 "lexer.ml"
 
-  | 8 ->
-# 44 "lexer.mll"
-             ( IN )
+  | 6 ->
+# 52 "lexer.mll"
+             ( FALSE )
 # 1903 "lexer.ml"
 
-  | 9 ->
-# 45 "lexer.mll"
-             ( IF )
+  | 7 ->
+# 53 "lexer.mll"
+             ( LET )
 # 1908 "lexer.ml"
 
-  | 10 ->
-# 46 "lexer.mll"
-             ( THEN )
+  | 8 ->
+# 54 "lexer.mll"
+             ( IN )
 # 1913 "lexer.ml"
 
-  | 11 ->
-# 47 "lexer.mll"
-             ( ELSE )
+  | 9 ->
+# 55 "lexer.mll"
+             ( IF )
 # 1918 "lexer.ml"
 
-  | 12 ->
-# 48 "lexer.mll"
-             ( FUN )
+  | 10 ->
+# 56 "lexer.mll"
+             ( THEN )
 # 1923 "lexer.ml"
 
-  | 13 ->
-# 49 "lexer.mll"
-             ( VAL )
+  | 11 ->
+# 57 "lexer.mll"
+             ( ELSE )
 # 1928 "lexer.ml"
 
-  | 14 ->
-# 50 "lexer.mll"
-             ( CMD )
+  | 12 ->
+# 58 "lexer.mll"
+             ( FUN )
 # 1933 "lexer.ml"
 
-  | 15 ->
-# 51 "lexer.mll"
-             ( REF )
+  | 13 ->
+# 59 "lexer.mll"
+             ( VAL )
 # 1938 "lexer.ml"
 
-  | 16 ->
-# 52 "lexer.mll"
-             ( FOR )
+  | 14 ->
+# 60 "lexer.mll"
+             ( CMD )
 # 1943 "lexer.ml"
 
-  | 17 ->
-# 53 "lexer.mll"
-             ( TO )
+  | 15 ->
+# 61 "lexer.mll"
+             ( REF )
 # 1948 "lexer.ml"
 
-  | 18 ->
-# 54 "lexer.mll"
-             ( DO )
+  | 16 ->
+# 62 "lexer.mll"
+             ( FOR )
 # 1953 "lexer.ml"
 
-  | 19 ->
-# 55 "lexer.mll"
-             ( DONE )
+  | 17 ->
+# 63 "lexer.mll"
+             ( TO )
 # 1958 "lexer.ml"
 
-  | 20 ->
-# 56 "lexer.mll"
-             ( T_INT )
+  | 18 ->
+# 64 "lexer.mll"
+             ( DO )
 # 1963 "lexer.ml"
 
-  | 21 ->
-# 57 "lexer.mll"
-             ( T_FLOAT )
+  | 19 ->
+# 65 "lexer.mll"
+             ( DONE )
 # 1968 "lexer.ml"
 
-  | 22 ->
-# 58 "lexer.mll"
-             ( T_BOOL )
+  | 20 ->
+# 66 "lexer.mll"
+             ( T_INT )
 # 1973 "lexer.ml"
 
-  | 23 ->
-# 59 "lexer.mll"
-             ( T_UNIT )
+  | 21 ->
+# 67 "lexer.mll"
+             ( T_FLOAT )
 # 1978 "lexer.ml"
 
-  | 24 ->
-# 60 "lexer.mll"
-             ( T_SEL )
+  | 22 ->
+# 68 "lexer.mll"
+             ( T_BOOL )
 # 1983 "lexer.ml"
 
-  | 25 ->
-# 61 "lexer.mll"
-             ( T_POS )
+  | 23 ->
+# 69 "lexer.mll"
+             ( T_UNIT )
 # 1988 "lexer.ml"
 
-  | 26 ->
-# 62 "lexer.mll"
-             ( T_ARR )
+  | 24 ->
+# 70 "lexer.mll"
+             ( T_SEL )
 # 1993 "lexer.ml"
 
-  | 27 ->
-# 63 "lexer.mll"
-             ( T_MAT )
+  | 25 ->
+# 71 "lexer.mll"
+             ( T_POS )
 # 1998 "lexer.ml"
 
-  | 28 ->
-# 64 "lexer.mll"
-             ( T_LIST )
+  | 26 ->
+# 72 "lexer.mll"
+             ( T_ARR )
 # 2003 "lexer.ml"
 
-  | 29 ->
-# 65 "lexer.mll"
-             ( T_DARR )
+  | 27 ->
+# 73 "lexer.mll"
+             ( T_MAT )
 # 2008 "lexer.ml"
 
-  | 30 ->
-# 66 "lexer.mll"
-             ( REGION )
+  | 28 ->
+# 74 "lexer.mll"
+             ( T_LIST )
 # 2013 "lexer.ml"
 
-  | 31 ->
-# 67 "lexer.mll"
-             ( TYPE )
+  | 29 ->
+# 75 "lexer.mll"
+             ( T_DARR )
 # 2018 "lexer.ml"
 
-  | 32 ->
-# 68 "lexer.mll"
-             ( MATCH )
+  | 30 ->
+# 76 "lexer.mll"
+             ( REGION )
 # 2023 "lexer.ml"
 
-  | 33 ->
-# 69 "lexer.mll"
-             ( WITH )
+  | 31 ->
+# 77 "lexer.mll"
+             ( TYPE )
 # 2028 "lexer.ml"
 
-  | 34 ->
-# 70 "lexer.mll"
-             ( OF )
+  | 32 ->
+# 78 "lexer.mll"
+             ( MATCH )
 # 2033 "lexer.ml"
 
-  | 35 ->
-# 71 "lexer.mll"
-             ( ARROW )
+  | 33 ->
+# 79 "lexer.mll"
+             ( WITH )
 # 2038 "lexer.ml"
 
-  | 36 ->
-# 72 "lexer.mll"
-             ( SELECTOR (Lexing.lexeme lexbuf) )
+  | 34 ->
+# 80 "lexer.mll"
+             ( OF )
 # 2043 "lexer.ml"
 
-  | 37 ->
-# 73 "lexer.mll"
-             ( TILDE )
+  | 35 ->
+# 81 "lexer.mll"
+             ( ARROW )
 # 2048 "lexer.ml"
 
-  | 38 ->
-# 74 "lexer.mll"
-             ( CARET )
+  | 36 ->
+# 82 "lexer.mll"
+             ( SELECTOR (Lexing.lexeme lexbuf) )
 # 2053 "lexer.ml"
 
-  | 39 ->
-# 75 "lexer.mll"
-             ( PIPE )
+  | 37 ->
+# 83 "lexer.mll"
+             ( TILDE )
 # 2058 "lexer.ml"
 
-  | 40 ->
-# 76 "lexer.mll"
-             ( LBAR )
+  | 38 ->
+# 84 "lexer.mll"
+             ( CARET )
 # 2063 "lexer.ml"
 
-  | 41 ->
-# 77 "lexer.mll"
-             ( RBAR )
+  | 39 ->
+# 85 "lexer.mll"
+             ( PIPE )
 # 2068 "lexer.ml"
 
-  | 42 ->
-# 78 "lexer.mll"
-             ( LBRACK )
+  | 40 ->
+# 86 "lexer.mll"
+             ( LBAR )
 # 2073 "lexer.ml"
 
-  | 43 ->
-# 79 "lexer.mll"
-             ( RBRACK )
+  | 41 ->
+# 87 "lexer.mll"
+             ( RBAR )
 # 2078 "lexer.ml"
 
-  | 44 ->
-# 80 "lexer.mll"
-             ( LPAREN )
+  | 42 ->
+# 88 "lexer.mll"
+             ( LBRACK )
 # 2083 "lexer.ml"
 
-  | 45 ->
-# 81 "lexer.mll"
-             ( RPAREN )
+  | 43 ->
+# 89 "lexer.mll"
+             ( RBRACK )
 # 2088 "lexer.ml"
 
-  | 46 ->
-# 86 "lexer.mll"
-             ( LBRACE )
+  | 44 ->
+# 90 "lexer.mll"
+             ( LPAREN )
 # 2093 "lexer.ml"
 
-  | 47 ->
-# 87 "lexer.mll"
-             ( RBRACE )
+  | 45 ->
+# 91 "lexer.mll"
+             ( RPAREN )
 # 2098 "lexer.ml"
 
-  | 48 ->
-# 88 "lexer.mll"
-             ( DOT )
+  | 46 ->
+# 96 "lexer.mll"
+             ( LBRACE )
 # 2103 "lexer.ml"
 
-  | 49 ->
-# 89 "lexer.mll"
-             ( COMMA )
+  | 47 ->
+# 97 "lexer.mll"
+             ( RBRACE )
 # 2108 "lexer.ml"
 
-  | 50 ->
-# 90 "lexer.mll"
-             ( CONS )
+  | 48 ->
+# 98 "lexer.mll"
+             ( DOT )
 # 2113 "lexer.ml"
 
-  | 51 ->
-# 91 "lexer.mll"
-             ( COLON )
+  | 49 ->
+# 99 "lexer.mll"
+             ( COMMA )
 # 2118 "lexer.ml"
 
-  | 52 ->
-# 92 "lexer.mll"
-             ( SEMICOLON )
+  | 50 ->
+# 100 "lexer.mll"
+             ( CONS )
 # 2123 "lexer.ml"
 
-  | 53 ->
-# 93 "lexer.mll"
-             ( EQUAL )
+  | 51 ->
+# 101 "lexer.mll"
+             ( COLON )
 # 2128 "lexer.ml"
 
-  | 54 ->
-# 97 "lexer.mll"
-             ( PLUSDOT )
+  | 52 ->
+# 102 "lexer.mll"
+             ( SEMICOLON )
 # 2133 "lexer.ml"
 
-  | 55 ->
-# 98 "lexer.mll"
-             ( MINUSDOT )
+  | 53 ->
+# 103 "lexer.mll"
+             ( EQUAL )
 # 2138 "lexer.ml"
 
-  | 56 ->
-# 99 "lexer.mll"
-             ( TIMESDOT )
+  | 54 ->
+# 107 "lexer.mll"
+             ( PLUSDOT )
 # 2143 "lexer.ml"
 
-  | 57 ->
-# 100 "lexer.mll"
-             ( DIVDOT )
+  | 55 ->
+# 108 "lexer.mll"
+             ( MINUSDOT )
 # 2148 "lexer.ml"
 
-  | 58 ->
-# 101 "lexer.mll"
-             ( PLUS )
+  | 56 ->
+# 109 "lexer.mll"
+             ( TIMESDOT )
 # 2153 "lexer.ml"
 
-  | 59 ->
-# 102 "lexer.mll"
-             ( MINUS )
+  | 57 ->
+# 110 "lexer.mll"
+             ( DIVDOT )
 # 2158 "lexer.ml"
 
-  | 60 ->
-# 103 "lexer.mll"
-             ( TIMES )
+  | 58 ->
+# 111 "lexer.mll"
+             ( PLUS )
 # 2163 "lexer.ml"
 
-  | 61 ->
-# 104 "lexer.mll"
-             ( DIV )
+  | 59 ->
+# 112 "lexer.mll"
+             ( MINUS )
 # 2168 "lexer.ml"
 
-  | 62 ->
-# 105 "lexer.mll"
-             ( PERCENT )
+  | 60 ->
+# 113 "lexer.mll"
+             ( TIMES )
 # 2173 "lexer.ml"
 
-  | 63 ->
-# 106 "lexer.mll"
-             ( LT )
+  | 61 ->
+# 114 "lexer.mll"
+             ( DIV )
 # 2178 "lexer.ml"
 
-  | 64 ->
-# 107 "lexer.mll"
-             ( GT )
+  | 62 ->
+# 115 "lexer.mll"
+             ( PERCENT )
 # 2183 "lexer.ml"
 
-  | 65 ->
-# 108 "lexer.mll"
-             ( LEQ )
+  | 63 ->
+# 116 "lexer.mll"
+             ( LT )
 # 2188 "lexer.ml"
 
-  | 66 ->
-# 109 "lexer.mll"
-             ( GEQ )
+  | 64 ->
+# 117 "lexer.mll"
+             ( GT )
 # 2193 "lexer.ml"
 
-  | 67 ->
-# 110 "lexer.mll"
-             ( NEQ )
+  | 65 ->
+# 118 "lexer.mll"
+             ( LEQ )
 # 2198 "lexer.ml"
 
-  | 68 ->
-# 111 "lexer.mll"
-             ( AND )
+  | 66 ->
+# 119 "lexer.mll"
+             ( GEQ )
 # 2203 "lexer.ml"
 
-  | 69 ->
-# 112 "lexer.mll"
-             ( OR )
+  | 67 ->
+# 120 "lexer.mll"
+             ( NEQ )
 # 2208 "lexer.ml"
 
-  | 70 ->
-# 113 "lexer.mll"
-             ( BAR )
+  | 68 ->
+# 121 "lexer.mll"
+             ( AND )
 # 2213 "lexer.ml"
 
-  | 71 ->
-# 114 "lexer.mll"
-             ( COLEQ )
+  | 69 ->
+# 122 "lexer.mll"
+             ( OR )
 # 2218 "lexer.ml"
 
-  | 72 ->
-# 115 "lexer.mll"
-             ( BANG )
+  | 70 ->
+# 123 "lexer.mll"
+             ( BAR )
 # 2223 "lexer.ml"
 
-  | 73 ->
-# 116 "lexer.mll"
-             ( ID (Lexing.lexeme lexbuf) )
+  | 71 ->
+# 124 "lexer.mll"
+             ( COLEQ )
 # 2228 "lexer.ml"
 
-  | 74 ->
-# 117 "lexer.mll"
-             ( TYVAR (Lexing.lexeme lexbuf) )
+  | 72 ->
+# 125 "lexer.mll"
+             ( BANG )
 # 2233 "lexer.ml"
 
+  | 73 ->
+# 126 "lexer.mll"
+             ( ID (Lexing.lexeme lexbuf) )
+# 2238 "lexer.ml"
+
+  | 74 ->
+# 127 "lexer.mll"
+             ( TYVAR (Lexing.lexeme lexbuf) )
+# 2243 "lexer.ml"
+
   | 75 ->
-# 118 "lexer.mll"
+# 128 "lexer.mll"
              ( let start = lexbuf.lex_start_p in
                let tok = read_string (Buffer.create 17) lexbuf in
                (* report the literal at its opening quote *)
                lexbuf.lex_start_p <- start;
                tok )
-# 2242 "lexer.ml"
+# 2252 "lexer.ml"
 
   | 76 ->
-# 123 "lexer.mll"
+# 133 "lexer.mll"
       ( raise (SyntaxError ("Unexpected char: " ^ Lexing.lexeme lexbuf)) )
-# 2247 "lexer.ml"
+# 2257 "lexer.ml"
 
   | 77 ->
-# 124 "lexer.mll"
+# 134 "lexer.mll"
              ( EOF )
-# 2252 "lexer.ml"
+# 2262 "lexer.ml"
 
   | __ocaml_lex_state -> lexbuf.Lexing.refill_buff lexbuf;
       __ocaml_lex_read_rec lexbuf __ocaml_lex_state
@@ -2258,94 +2268,101 @@ and read_string buf lexbuf =
 and __ocaml_lex_read_string_rec buf lexbuf __ocaml_lex_state =
   match Lexing.engine __ocaml_lex_tables __ocaml_lex_state lexbuf with
       | 0 ->
-# 128 "lexer.mll"
+# 138 "lexer.mll"
               ( STRING (Buffer.contents buf) )
-# 2264 "lexer.ml"
-
-  | 1 ->
-# 129 "lexer.mll"
-              ( Buffer.add_char buf '/'; read_string buf lexbuf )
-# 2269 "lexer.ml"
-
-  | 2 ->
-# 130 "lexer.mll"
-              ( Buffer.add_char buf '"'; read_string buf lexbuf )
 # 2274 "lexer.ml"
 
-  | 3 ->
-# 131 "lexer.mll"
-              ( Buffer.add_char buf '\\'; read_string buf lexbuf )
+  | 1 ->
+# 139 "lexer.mll"
+              ( Buffer.add_char buf '/'; read_string buf lexbuf )
 # 2279 "lexer.ml"
 
-  | 4 ->
-# 132 "lexer.mll"
-              ( Buffer.add_char buf '\b'; read_string buf lexbuf )
+  | 2 ->
+# 140 "lexer.mll"
+              ( Buffer.add_char buf '"'; read_string buf lexbuf )
 # 2284 "lexer.ml"
 
-  | 5 ->
-# 133 "lexer.mll"
-              ( Buffer.add_char buf '\012'; read_string buf lexbuf )
+  | 3 ->
+# 141 "lexer.mll"
+              ( Buffer.add_char buf '\\'; read_string buf lexbuf )
 # 2289 "lexer.ml"
 
-  | 6 ->
-# 134 "lexer.mll"
-              ( Buffer.add_char buf '\n'; read_string buf lexbuf )
+  | 4 ->
+# 142 "lexer.mll"
+              ( Buffer.add_char buf '\b'; read_string buf lexbuf )
 # 2294 "lexer.ml"
 
-  | 7 ->
-# 135 "lexer.mll"
-              ( Buffer.add_char buf '\r'; read_string buf lexbuf )
+  | 5 ->
+# 143 "lexer.mll"
+              ( Buffer.add_char buf '\012'; read_string buf lexbuf )
 # 2299 "lexer.ml"
 
-  | 8 ->
-# 136 "lexer.mll"
-              ( Buffer.add_char buf '\t'; read_string buf lexbuf )
+  | 6 ->
+# 144 "lexer.mll"
+              ( Buffer.add_char buf '\n'; read_string buf lexbuf )
 # 2304 "lexer.ml"
 
-  | 9 ->
-# 137 "lexer.mll"
-                  ( Buffer.add_string buf (Lexing.lexeme lexbuf); bump_lines lexbuf; read_string buf lexbuf )
+  | 7 ->
+# 145 "lexer.mll"
+              ( Buffer.add_char buf '\r'; read_string buf lexbuf )
 # 2309 "lexer.ml"
 
-  | 10 ->
-# 138 "lexer.mll"
-      ( raise (SyntaxError ("Illegal string char: " ^ Lexing.lexeme lexbuf)) )
+  | 8 ->
+# 146 "lexer.mll"
+              ( Buffer.add_char buf '\t'; read_string buf lexbuf )
 # 2314 "lexer.ml"
 
-  | 11 ->
-# 139 "lexer.mll"
-        ( raise (SyntaxError ("String not terminated")) )
+  | 9 ->
+# 147 "lexer.mll"
+                  ( Buffer.add_string buf (Lexing.lexeme lexbuf); bump_lines lexbuf; read_string buf lexbuf )
 # 2319 "lexer.ml"
+
+  | 10 ->
+# 148 "lexer.mll"
+      ( raise (SyntaxError ("Illegal string char: " ^ Lexing.lexeme lexbuf)) )
+# 2324 "lexer.ml"
+
+  | 11 ->
+# 149 "lexer.mll"
+        ( raise (SyntaxError ("String not terminated")) )
+# 2329 "lexer.ml"
 
   | __ocaml_lex_state -> lexbuf.Lexing.refill_buff lexbuf;
       __ocaml_lex_read_string_rec buf lexbuf __ocaml_lex_state
 
-and read_comment lexbuf =
-   __ocaml_lex_read_comment_rec lexbuf 154
-and __ocaml_lex_read_comment_rec lexbuf __ocaml_lex_state =
+and read_comment start buf lexbuf =
+   __ocaml_lex_read_comment_rec start buf lexbuf 154
+and __ocaml_lex_read_comment_rec start buf lexbuf __ocaml_lex_state =
   match Lexing.engine __ocaml_lex_tables __ocaml_lex_state lexbuf with
       | 0 ->
-# 143 "lexer.mll"
-             ( read lexbuf )
-# 2331 "lexer.ml"
-
-  | 1 ->
-# 144 "lexer.mll"
-             ( next_line lexbuf; read_comment lexbuf )
-# 2336 "lexer.ml"
-
-  | 2 ->
-# 145 "lexer.mll"
-             ( read_comment lexbuf )
-# 2341 "lexer.ml"
-
-  | 3 ->
-# 146 "lexer.mll"
-             ( raise (SyntaxError ("Comment not terminated")) )
+# 153 "lexer.mll"
+             ( if !record_comments then begin
+                 Buffer.add_string buf "*)";
+                 comments := (start, Lexing.lexeme_end lexbuf,
+                              Buffer.contents buf) :: !comments
+               end;
+               read lexbuf )
 # 2346 "lexer.ml"
 
+  | 1 ->
+# 159 "lexer.mll"
+             ( Buffer.add_string buf (Lexing.lexeme lexbuf);
+               next_line lexbuf; read_comment start buf lexbuf )
+# 2352 "lexer.ml"
+
+  | 2 ->
+# 161 "lexer.mll"
+             ( Buffer.add_string buf (Lexing.lexeme lexbuf);
+               read_comment start buf lexbuf )
+# 2358 "lexer.ml"
+
+  | 3 ->
+# 163 "lexer.mll"
+             ( raise (SyntaxError ("Comment not terminated")) )
+# 2363 "lexer.ml"
+
   | __ocaml_lex_state -> lexbuf.Lexing.refill_buff lexbuf;
-      __ocaml_lex_read_comment_rec lexbuf __ocaml_lex_state
+      __ocaml_lex_read_comment_rec start buf lexbuf __ocaml_lex_state
 
 ;;
 
