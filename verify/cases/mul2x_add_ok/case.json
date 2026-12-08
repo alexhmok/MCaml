@@ -1,0 +1,5 @@
+{
+  "fn": "mul2x",
+  "expect": "proved",
+  "note": "x*2 as x+x (wraparound agrees)"
+}

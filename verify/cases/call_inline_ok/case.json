@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "call to a helper inlined by hand (param_0 still written: it is observable)"
+}

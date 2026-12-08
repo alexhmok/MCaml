@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "floorMod takes the divisor's sign: x % -2 is -1 for odd x"
+}

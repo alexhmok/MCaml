@@ -29,6 +29,22 @@ class _ReturnFromFunction(Exception):
         self.value = value
 
 
+class _CommandFailed(Exception):
+    """A command that THROWS in vanilla (`/=` or `%=` by zero, a failing
+    terminal `execute if`, `scoreboard players get` on an unset score). Its
+    `execute store` callback receives (success=false, result=0) and the
+    function goes on with the next line. Semantics follow the decompiled
+    26.3 server (verify/README.md, "Validation against the decompiled
+    server")."""
+
+
+# Result of an `execute` chain whose INTERMEDIATE condition failed: vanilla's
+# BuildContexts yields no sources, so nothing runs and no `store` callback
+# fires (the store target keeps its value). A nested `run execute …` is one
+# flattened chain, so an inner gate failure propagates out unchanged.
+_NOT_FIRED = object()
+
+
 class _ChainLimit(Exception):
     """maxCommandChainLength exceeded: vanilla discards the rest of the
     chain (server log: "Command execution stopped due to limit").
@@ -111,17 +127,17 @@ def _wrap32(n: int) -> int:
 def _floor_div(a: int, b: int) -> int:
     """Vanilla scoreboard /= is Math.floorDiv (confirmed in-game
     2026-07-07 on 1.21.x via mc_test_suite t05), not Java's truncating
-    int division. Python // is already floor."""
-    if b == 0:
-        return 0
+    int division. Python // is already floor. A zero divisor never gets
+    here: `/=` by zero throws (`arguments.operation.div0`, see the
+    operation op)."""
     return a // b
 
 
 def _floor_mod(a: int, b: int) -> int:
     """Vanilla scoreboard %= is Math.floorMod (confirmed in-game via
-    mc_test_suite t08): result takes the divisor's sign."""
-    if b == 0:
-        return 0
+    mc_test_suite t08; decompiled 26.3 `Mth.positiveModulo` is
+    `Math.floorMod`): result takes the divisor's sign. Zero divisor: see
+    _floor_div."""
     return a - _floor_div(a, b) * b
 
 
@@ -307,7 +323,12 @@ def _compile_plain(cmd: str):
         inner = _compile_line(cmd[len('return run '):])
 
         def op(world, depth, macros):
-            inner(world, depth, macros)
+            # ReturnFromCommandCustomModifier discards the frame BEFORE the
+            # inner command runs: the function returns even if it fails.
+            try:
+                inner(world, depth, macros)
+            except _CommandFailed:
+                pass
             raise _ReturnFromFunction(0)
         return op
 
@@ -343,7 +364,10 @@ def _compile_plain(cmd: str):
         name = m.group(1)
 
         def op(world, depth, macros):
-            return world.scores.get(name, 0)
+            r = world.scores.get(name)
+            if r is None:           # ScoreboardCommand.getScore: no value
+                raise _CommandFailed()
+            return r
         return op
 
     m = _RE_ADD.match(cmd) or _RE_REMOVE.match(cmd)
@@ -361,10 +385,32 @@ def _compile_plain(cmd: str):
     m = _RE_OPER.match(cmd)
     if m:
         d, o, src = m.group(1), m.group(3), m.group(4)
+        # performOperation getOrCreate's BOTH scores: an unset target or
+        # source becomes a real 0 (observable by later conditions).
         if o == '=':
             def op(world, depth, macros):
                 sc = world.scores
-                r = sc.get(src, 0)
+                sc.setdefault(d, 0)
+                r = sc.setdefault(src, 0)
+                sc[d] = r
+                return r
+        elif o == '><':
+            def op(world, depth, macros):
+                sc = world.scores
+                a, b = sc.setdefault(d, 0), sc.setdefault(src, 0)
+                sc[d], sc[src] = b, a
+                return b
+        elif o in ('/=', '%='):
+            f = (lambda a, b: _wrap32(_floor_div(a, b))) if o == '/=' else _floor_mod
+
+            def op(world, depth, macros):
+                sc = world.scores
+                a, b = sc.setdefault(d, 0), sc.setdefault(src, 0)
+                if b == 0:
+                    # `arguments.operation.div0`: throws BEFORE writing, so
+                    # the target keeps its value (MCaml's `a / 0` is `a`).
+                    raise _CommandFailed()
+                r = f(a, b)
                 sc[d] = r
                 return r
         else:
@@ -372,16 +418,13 @@ def _compile_plain(cmd: str):
                 '+=': lambda a, b: _wrap32(a + b),
                 '-=': lambda a, b: _wrap32(a - b),
                 '*=': lambda a, b: _wrap32(a * b),
-                # floorDiv's single overflow case (MIN_INT / -1) wraps too.
-                '/=': lambda a, b: _wrap32(_floor_div(a, b)),
-                '%=': _floor_mod,
                 '<': min,
                 '>': max,
             }.get(o, lambda a, b: a)
 
             def op(world, depth, macros):
                 sc = world.scores
-                r = f(sc.get(d, 0), sc.get(src, 0))
+                r = f(sc.setdefault(d, 0), sc.setdefault(src, 0))
                 sc[d] = r
                 return r
         return op
@@ -479,6 +522,7 @@ def _store_value(world: World, store_mode: str, store_target: tuple, val: int) -
 
 # --- conditions ---
 
+_RE_C_RANGE = re.compile(r'score (\S+) (\S+) matches (-?\d+)\.\.(-?\d+)$')
 _RE_C_GE = re.compile(r'score (\S+) (\S+) matches (-?\d+)\.\.$')
 _RE_C_LE = re.compile(r'score (\S+) (\S+) matches \.\.(-?\d+)$')
 _RE_C_EQ = re.compile(r'score (\S+) (\S+) matches (-?\d+)$')
@@ -502,19 +546,35 @@ def _compile_cond(cond: str):
     if c is not None:
         return c
     c = _never
+    # A condition on an UNSET score is false, so `unless` passes on it
+    # (ExecuteCommand.checkScore: null score info -> false). Every pred
+    # returns a real bool: callers compare with `is`.
     if cond.startswith('score '):
-        m = _RE_C_GE.match(cond)
+        m = _RE_C_RANGE.match(cond)
         if m:
+            name, lo, hi = m.group(1), int(m.group(3)), int(m.group(4))
+
+            def c(world):
+                v = world.scores.get(name)
+                return v is not None and lo <= v <= hi
+        elif _RE_C_GE.match(cond):
+            m = _RE_C_GE.match(cond)
             name, n = m.group(1), int(m.group(3))
-            c = lambda world: world.scores.get(name, 0) >= n
+
+            def c(world):
+                v = world.scores.get(name)
+                return v is not None and v >= n
         elif _RE_C_LE.match(cond):
             m = _RE_C_LE.match(cond)
             name, n = m.group(1), int(m.group(3))
-            c = lambda world: world.scores.get(name, 0) <= n
+
+            def c(world):
+                v = world.scores.get(name)
+                return v is not None and v <= n
         elif _RE_C_EQ.match(cond):
             m = _RE_C_EQ.match(cond)
             name, n = m.group(1), int(m.group(3))
-            c = lambda world: world.scores.get(name, 0) == n
+            c = lambda world: world.scores.get(name) == n
             _MATCHES_EQ[c] = (name, n)
         elif _RE_C_CMP.match(cond):
             m = _RE_C_CMP.match(cond)
@@ -524,7 +584,8 @@ def _compile_cond(cond: str):
 
                 def c(world):
                     sc = world.scores
-                    return f(sc.get(a, 0), sc.get(b, 0))
+                    x, y = sc.get(a), sc.get(b)
+                    return x is not None and y is not None and f(x, y)
     else:
         m = _RE_C_DATA.match(cond)
         if m:
@@ -547,8 +608,8 @@ def _eval_condition(world: World, cond_str: str) -> bool:
 _RE_X_STORE_RS = re.compile(r'store result score (\S+) (\S+) (.+)$')
 _RE_X_STORE_SS = re.compile(r'store success score (\S+) (\S+) (.+)$')
 _RE_X_STORE_RST = re.compile(r'store result storage (\S+) (.+?) int (-?\d+) (.+)$')
-_RE_X_IF_M = re.compile(r'if (score \S+ \S+ matches \S+) (.+)$')
-_RE_X_UNLESS_M = re.compile(r'unless (score \S+ \S+ matches \S+) (.+)$')
+_RE_X_IF_M = re.compile(r'if (score \S+ \S+ matches \S+)( .+)?$')
+_RE_X_UNLESS_M = re.compile(r'unless (score \S+ \S+ matches \S+)( .+)?$')
 _RE_X_IF_CMP = re.compile(r'if (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
 _RE_X_UNLESS_CMP = re.compile(r'unless (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
 _RE_X_IF_DATA = re.compile(r'if (data storage \S+ \S+)( .+)?$')
@@ -584,26 +645,9 @@ def _compile_execute(rest: str):
     # interpreter, done once).
     conditions = []
     while rest:
-        m = _RE_X_IF_M.match(rest)
-        if m:
-            conditions.append((True, _compile_cond(m.group(1))))
-            rest = m.group(2)
-            if rest.startswith('run '):
-                rest = rest[4:]
-                break
-            continue
-
-        m = _RE_X_UNLESS_M.match(rest)
-        if m:
-            conditions.append((False, _compile_cond(m.group(1))))
-            rest = m.group(2)
-            if rest.startswith('run '):
-                rest = rest[4:]
-                break
-            continue
-
         matched = False
-        for regex, polarity in ((_RE_X_IF_CMP, True), (_RE_X_UNLESS_CMP, False),
+        for regex, polarity in ((_RE_X_IF_M, True), (_RE_X_UNLESS_M, False),
+                                (_RE_X_IF_CMP, True), (_RE_X_UNLESS_CMP, False),
                                 (_RE_X_IF_DATA, True), (_RE_X_UNLESS_DATA, False)):
             m = regex.match(rest)
             if m:
@@ -628,42 +672,62 @@ def _compile_execute(rest: str):
 
     inner = _compile_dispatch(rest) if rest else None
     conds = tuple(conditions)
+    # Vanilla (decompiled 26.3 BuildContexts + Brigadier ContextChain):
+    # * without `run`, the LAST condition is the executable (passes with
+    #   result 1, else throws); the conditions before it are gates;
+    # * a failing gate yields no sources: nothing runs, no store fires
+    #   (`_NOT_FIRED`, propagated through nested `run execute …`);
+    # * an executable that throws reports (false, 0) to every store, then
+    #   the failure propagates (_CommandFailed) to enclosing chains.
+    terminal = inner is None
+    if terminal and not conds:
+        return _noop                     # `execute store …` alone: incomplete
+    gates = conds[:-1] if terminal else conds
+    last = conds[-1] if terminal else None
 
     if store_mode is None:
-        if len(conds) == 1:
-            want, pred = conds[0]
-            if inner is None:
-                return _noop
+        if terminal:
+            last_want, last_pred = last
+
+            def op(world, depth, macros):
+                for want, pred in gates:
+                    if pred(world) is not want:
+                        return _NOT_FIRED
+                if last_pred(world) is not last_want:
+                    raise _CommandFailed()
+                return 1
+            return op
+        if len(gates) == 1:
+            want, pred = gates[0]
             eq = _MATCHES_EQ.get(pred)
             if eq is not None:
                 # `execute if|unless score X o matches N run …`: the bulk
-                # of guarded lines; test the score inline.
+                # of guarded lines; test the score inline (an unset score
+                # is None: `if` fails, `unless` passes, as in vanilla).
                 name, n = eq
                 if want:
                     def op(world, depth, macros):
-                        if world.scores.get(name, 0) == n:
+                        if world.scores.get(name) == n:
                             return inner(world, depth, macros)
-                        return None
+                        return _NOT_FIRED
                 else:
                     def op(world, depth, macros):
-                        if world.scores.get(name, 0) != n:
+                        if world.scores.get(name) != n:
                             return inner(world, depth, macros)
-                        return None
+                        return _NOT_FIRED
                 return op
 
             def op(world, depth, macros):
                 if pred(world) is not want:
-                    return None
+                    return _NOT_FIRED
                 return inner(world, depth, macros)
             return op
 
         def op(world, depth, macros):
-            for want, pred in conds:
+            for want, pred in gates:
                 if pred(world) is not want:
-                    return None
-            if inner is not None:
-                return inner(world, depth, macros)
-            return None
+                    return _NOT_FIRED
+            return inner(world, depth, macros)
         return op
 
     if store_target[0] == 'score':
@@ -674,27 +738,28 @@ def _compile_execute(rest: str):
     else:
         def store(world, v):
             _store_value(world, store_mode, store_target, v)
-
-    if store_mode == 'success':
-        def op(world, depth, macros):
-            for want, pred in conds:
-                if pred(world) is not want:
-                    store(world, 0)
-                    return 0
-            if inner is not None:
-                inner(world, depth, macros)
-            store(world, 1)
-            return 1
-        return op
+    success_mode = store_mode == 'success'
 
     def op(world, depth, macros):
-        for want, pred in conds:
+        for want, pred in gates:
             if pred(world) is not want:
+                return _NOT_FIRED
+        if terminal:
+            if last[1](world) is not last[0]:
                 store(world, 0)
-                return 0
-        r = inner(world, depth, macros) if inner is not None else None
-        r = r if r is not None else 0
-        store(world, r)
+                raise _CommandFailed()
+            r = 1
+        else:
+            try:
+                r = inner(world, depth, macros)
+            except _CommandFailed:
+                store(world, 0)
+                raise
+            if r is _NOT_FIRED:
+                return _NOT_FIRED
+            if r is None:
+                r = 0
+        store(world, 1 if success_mode else r)
         return r
     return op
 
@@ -733,7 +798,11 @@ def _compile_line(line: str):
 
 def _exec_line(world: World, line: str, depth: int, macros: dict | None = None) -> int | None:
     """Execute a single line (kept for callers of the old interpreter)."""
-    return _compile_line(line)(world, depth, macros)
+    try:
+        r = _compile_line(line)(world, depth, macros)
+    except _CommandFailed:
+        return None
+    return None if r is _NOT_FIRED else r
 
 
 # --- function files ---
@@ -808,7 +877,10 @@ def _run_traced(world: World, name: str, depth: int,
                 op = _compile_line(line)
             tr.line(world, name, idx, line, marker, depth)
             _count(world, line)
-            op(world, depth, macros)
+            try:
+                op(world, depth, macros)
+            except _CommandFailed:
+                pass                # vanilla logs the error, runs on
     except _ReturnFromFunction:
         pass
     except _ChainLimit as e:
@@ -857,7 +929,10 @@ def _run_body(world: World, name: str, depth: int,
                 world.chain_count -= 1      # the dropped command never ran
                 world.chain_overrun = True
                 raise _ChainLimit(line)
-            op(world, depth, macros)
+            try:
+                op(world, depth, macros)
+            except _CommandFailed:
+                pass                # vanilla logs the error, runs on
     except _ReturnFromFunction:
         return
     except _ChainLimit as e:

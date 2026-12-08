@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "x % 2 = x - (x/2)*2 holds under FLOOR semantics"
+}

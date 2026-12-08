@@ -1,0 +1,5 @@
+{
+  "fn": "classify3",
+  "expect": "proved",
+  "note": "nested comparisons as matches ranges: 4 commands instead of 11"
+}

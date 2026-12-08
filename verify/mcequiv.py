@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Stage-0/1 equivalence checker driver for MCaml `.mcfunction` output.
+
+  mcequiv.py check REFDIR CANDDIR FN [--budget SECS] [--keep]
+      Decide whether CANDDIR's FN is equivalent to REFDIR's FN (CANDDIR
+      overlays REFDIR, so a candidate may replace just FN's file). Prints one
+      JSON object: {"verdict": ..., ...}. Verdicts:
+        proved        Lean checked `Verified refFiles candFiles FN`.
+        refuted       bv_decide found inputs on which the observable results
+                      differ, CONFIRMED by concrete execution of both sides.
+        unconfirmed   bv_decide reported a counterexample that concrete
+                      execution does not reproduce (model/encoding issue;
+                      never treated as a rejection of the candidate).
+        timeout       the SAT budget ran out (escalate, do not reject).
+        unsupported   a command outside the stage-1 subset (see README).
+        effects_mismatch  the two sides' effect sequences (say / storage
+                      writes) differ in shape and no concrete witness was
+                      found; stage 1 cannot accept such a candidate.
+        error         anything else (message included).
+
+  mcequiv.py cases [NAME ...]
+      Run verify/cases/*: each has ref/, cand/, and `case.json` with
+      {"fn": ..., "expect": <verdict>, "budget": optional}. Exit 1 on any
+      mismatch.
+
+Exit status of `check`: 0 proved, 1 refuted, 2 other.
+"""
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MCVERIFY = os.path.join(HERE, ".lake", "build", "bin", "mcverify")
+LAKE = os.path.expanduser("~/.elan/bin/lake")
+WORK = os.path.join(HERE, "work")
+
+U32 = 1 << 32
+
+
+def signed(v: int) -> int:
+    v %= U32
+    return v - U32 if v >= 1 << 31 else v
+
+
+def is_scratch(n: str) -> bool:
+    # Mirrors Mcf.isScratch (Equiv.lean).
+    return (bool(re.fullmatch(r"\$r\d+", n)) or n in
+            ("$arr_result", "$arr_set_val", "$fmul_t", "$code")
+            or n.startswith("$apply_arg_"))
+
+
+def run_eval(d: str, fn: str, assign: dict) -> tuple[dict, list]:
+    line = " ".join(f"{k}={v}" for k, v in assign.items()) + "\n"
+    r = subprocess.run([MCVERIFY, "eval", d, fn], input=line, capture_output=True,
+                       text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stdout + r.stderr)
+    slots_s, _, eff_s = r.stdout.rstrip("\n").partition("\t")
+    slots = dict(kv.split("=", 1) for kv in slots_s.split(" ") if kv)
+    effects = eff_s.split("\x1f") if eff_s else []
+    return {k: int(v) for k, v in slots.items()}, effects
+
+
+def overlay_dir(refdir: str, canddir: str) -> str:
+    """Materialize CANDDIR-over-REFDIR for concrete evaluation."""
+    tmp = tempfile.mkdtemp(prefix="mcequiv_", dir=WORK)
+    for src in (refdir, canddir):
+        for f in os.listdir(src):
+            if f.endswith(".mcfunction"):
+                with open(os.path.join(src, f)) as i, open(os.path.join(tmp, f), "w") as o:
+                    o.write(i.read())
+    return tmp
+
+
+def initial(k: str, assign: dict) -> int:
+    """Value a slot holds before execution (mirrors mcverify's initSc)."""
+    return assign.get(k, 256 if k == "$c256" else 0)
+
+
+def confirm(refdir: str, canddir: str, fn: str, assign: dict) -> tuple[bool, dict]:
+    """Run both sides concretely on `assign`; report whether they differ.
+    A slot only one side mentions keeps its initial value on the other."""
+    rs, re_ = run_eval(refdir, fn, assign)
+    cs, ce = run_eval(overlay_dir(refdir, canddir), fn, assign)
+    diffs = {}
+    for k in sorted(set(rs) | set(cs)):
+        if is_scratch(k):
+            continue
+        a, b = rs.get(k, initial(k, assign)), cs.get(k, initial(k, assign))
+        if a != b:
+            diffs[k] = {"ref": a, "cand": b}
+    if re_ != ce:
+        diffs["<effects>"] = {"ref": re_, "cand": ce}
+    return bool(diffs), diffs
+
+
+def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
+          wall: int = 600) -> dict:
+    os.makedirs(WORK, exist_ok=True)
+    out = os.path.join(WORK, f"{fn}_{os.getpid()}_{int(time.time()*1000)}.lean")
+    g = subprocess.run([MCVERIFY, "gen", refdir, canddir, fn, out, str(budget)],
+                       capture_output=True, text=True)
+    if g.returncode == 3:
+        return {"verdict": "unsupported", "reason": g.stdout.strip()[len("UNSUPPORTED: "):]}
+    if g.returncode not in (0, 4):
+        return {"verdict": "error", "reason": (g.stdout + g.stderr).strip()}
+    names = g.stdout.splitlines()
+    if g.returncode == 4:
+        # Different effect sequences: the stage-1 spec cannot accept this.
+        # Look for a concrete witness to report a real refutation.
+        names = names[1:]
+        rng = random.Random(0)
+        edge = [0, 1, -1, 2, -2, 10, 100, 2**31 - 1, -2**31]
+        for trial in range(64):
+            assign = {n: (rng.choice(edge) if trial % 2 else rng.randint(-2**31, 2**31 - 1))
+                      for n in names if n != "$c256"} if trial else {}
+            differ, diffs = confirm(refdir, canddir, fn, assign)
+            if differ:
+                return {"verdict": "refuted", "inputs": assign, "diffs": diffs,
+                        "reason": "effect sequences differ"}
+        return {"verdict": "effects_mismatch",
+                "reason": "effect sequences differ structurally; no concrete witness"}
+    t0 = time.time()
+    try:
+        r = subprocess.run([LAKE, "env", "lean", out], cwd=HERE, capture_output=True,
+                           text=True, timeout=wall)
+        text = r.stdout + r.stderr
+        rc = r.returncode
+    except subprocess.TimeoutExpired:
+        return {"verdict": "timeout", "reason": f"wall clock {wall}s", "file": out}
+    secs = round(time.time() - t0, 2)
+    res = {"seconds": secs, "slots": len(names)}
+    if keep:
+        res["file"] = out
+    errors = [l for l in text.splitlines() if ": error" in l]
+    if rc == 0 and not errors and "sorryAx" not in text:
+        res["verdict"] = "proved"
+        if not keep:
+            os.unlink(out)
+        return res
+    res["file"] = out
+    if "timed out" in text:
+        res["verdict"] = "timeout"
+        return res
+    if "counterexample" in text:
+        assign = {}
+        for m in re.finditer(r"^sc\S* (\d+) = (\d+)#32$", text, re.M):
+            k = int(m.group(1))
+            if k < len(names):
+                assign[names[k]] = signed(int(m.group(2)))
+        for n in names:  # runtime constants hold their value
+            if n == "$c256":
+                assign[n] = 256
+        differ, diffs = confirm(refdir, canddir, fn, assign)
+        res.update(verdict="refuted" if differ else "unconfirmed",
+                   inputs=assign, diffs=diffs)
+        return res
+    if rc == 137 or rc < 0:
+        res.update(verdict="timeout", reason=f"lean killed (rc={rc}, likely memory)")
+        return res
+    res.update(verdict="error", reason="\n".join(errors[:5]) or text[-2000:])
+    return res
+
+
+def run_cases(names: list[str]) -> int:
+    root = os.path.join(HERE, "cases")
+    bad = 0
+    for name in sorted(os.listdir(root)):
+        if names and name not in names:
+            continue
+        d = os.path.join(root, name)
+        spec = json.load(open(os.path.join(d, "case.json")))
+        r = check(os.path.join(d, "ref"), os.path.join(d, "cand"), spec["fn"],
+                  spec.get("budget", 10))
+        ok = r["verdict"] == spec["expect"]
+        bad += not ok
+        extra = ""
+        if r["verdict"] in ("refuted", "unconfirmed"):
+            extra = f" inputs={r['inputs']} diffs={r['diffs']}"
+        elif r["verdict"] in ("unsupported", "error"):
+            extra = f" ({r.get('reason','')[:160]})"
+        print(f"{'PASS' if ok else 'FAIL'} {name}: {r['verdict']}"
+              f" (expected {spec['expect']}, {r.get('seconds','-')}s){extra}")
+    return 1 if bad else 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 4 and argv[0] == "check":
+        budget = 10
+        if "--budget" in argv:
+            budget = int(argv[argv.index("--budget") + 1])
+        r = check(argv[1], argv[2], argv[3], budget, keep="--keep" in argv)
+        print(json.dumps(r, indent=2))
+        return {"proved": 0, "refuted": 1}.get(r["verdict"], 2)
+    if argv and argv[0] == "cases":
+        return run_cases(argv[1:])
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

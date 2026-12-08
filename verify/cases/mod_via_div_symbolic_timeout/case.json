@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "timeout",
+  "note": "a % b = a - (a/b)*b holds for ALL b under the real semantics (b = 0: both sides leave a; the old model's 'counterexample b = 0' was an artifact), but bit-blasting symbolic multiply/divide exceeds the SAT budget: stage-3 case",
+  "budget": 10
+}

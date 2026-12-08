@@ -1,0 +1,10 @@
+name = "mcverify"
+version = "0.1.0"
+defaultTargets = ["mcverify"]
+
+[[lean_lib]]
+name = "Mcf"
+
+[[lean_exe]]
+name = "mcverify"
+root = "Main"
