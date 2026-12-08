@@ -23,13 +23,23 @@ import sim  # noqa: E402
 
 
 def guard_limit(build_dir: str) -> int:
-    """Parse the per-loop iteration limit out of msum's guard line."""
+    """Parse the per-loop iteration limit out of msum's guard line (or,
+    under MCAML_YIELD_UNWIND=1, the global budget / msum's per-iteration
+    checkpoint cost: there the stale state to guard against is a budget
+    left over by run 1)."""
     with open(os.path.join(build_dir, "msum.mcfunction")) as f:
         for line in f:
             m = re.match(
                 r'execute if score \$tick_iters_msum vars matches (\d+)\.\.', line)
             if m:
                 return int(m.group(1))
+            m = re.match(r'scoreboard players remove \$budget vars (\d+)$', line)
+            if m:
+                with open(os.path.join(build_dir,
+                                       "__budget_refill.mcfunction")) as g:
+                    n = int(re.search(r'set \$budget vars (\d+)', g.read())
+                            .group(1))
+                return n // int(m.group(1))
     raise SystemExit("FAIL: no tick_guard limit line found in msum.mcfunction")
 
 

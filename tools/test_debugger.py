@@ -183,10 +183,19 @@ def main() -> int:
         compile_(TEST_ALL, tk, MCAML_LOOP_ITER_LIMIT="2")
         out = drive(tk, ["sum_to", "4", "0"], [
             "break 42", "run", "c", "print n", "delete", "c"])
-        ok &= expect_in_order("ticks", out, [
-            "Breakpoint 1, sum_to", "[tick 1] scheduled mcaml:sum_to",
-            "Breakpoint 1, sum_to", "n = 3",
-            "[program exited] sum_to returned $ret = 10"])
+        if os.environ.get("MCAML_YIELD_UNWIND") == "1":
+            # Resumes go through the dispatcher, and the global budget
+            # decides which iteration pauses (the first chain refills
+            # once), so only pin the stops, a resume and the result.
+            ok &= expect_in_order("ticks", out, [
+                "Breakpoint 1, sum_to", "Breakpoint 1, sum_to", "n = 3",
+                "scheduled mcaml:__resume",
+                "[program exited] sum_to returned $ret = 10"])
+        else:
+            ok &= expect_in_order("ticks", out, [
+                "Breakpoint 1, sum_to", "[tick 1] scheduled mcaml:sum_to",
+                "Breakpoint 1, sum_to", "n = 3",
+                "[program exited] sum_to returned $ret = 10"])
 
         # Reverse execution (deterministic replay).
         out = drive(ta, ["driver", "5"], [

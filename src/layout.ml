@@ -167,7 +167,35 @@ let is_name_char c =
 (* Rewrite every [function mcaml:NAME] whose NAME is an emitted file.
    Unknown names (e.g. a user [cmd!] naming a function outside this
    program) are left alone. *)
-let rewrite_cmd cmd =
+let rec rewrite_cmd cmd = rewrite_records (rewrite_fn_refs cmd)
+
+(* MCAML_YIELD_UNWIND resume records name the function to run next as
+   data ([{k:"NAME"}], dispatched through a `$(k)` macro), so they need
+   the nested path too. *)
+and rewrite_records cmd =
+  let needle = "{k:\"" in
+  let ln = String.length needle in
+  let len = String.length cmd in
+  let buf = Buffer.create (len + 16) in
+  let rec go i =
+    if i > len - ln then Buffer.add_substring buf cmd i (len - i)
+    else if String.sub cmd i ln = needle then begin
+      Buffer.add_string buf needle;
+      let j = ref (i + ln) in
+      while !j < len && is_name_char cmd.[!j] do incr j done;
+      let name = String.sub cmd (i + ln) (!j - i - ln) in
+      Buffer.add_string buf
+        (match Hashtbl.find_opt table name with Some p -> p | None -> name);
+      go !j
+    end else begin
+      Buffer.add_char buf cmd.[i];
+      go (i + 1)
+    end
+  in
+  go 0;
+  Buffer.contents buf
+
+and rewrite_fn_refs cmd =
   let needle = "function mcaml:" in
   let ln = String.length needle in
   let len = String.length cmd in
@@ -198,7 +226,16 @@ let finalize (files : (string * string list) list)
       if not (Hashtbl.mem table n) then
         match cont_path n, yield_path n with
         | Some p, _ | None, Some p -> register n p
-        | None, None ->
+        | None, None -> ())
+      files;
+    (* MCAML_YIELD_UNWIND continuations ([<parent>__s<N>], [__k<N>],
+       [__w<N>]); parents may be conts, registered just above. *)
+    List.iter (fun (n, _) ->
+      if not (Hashtbl.mem table n) then
+        match Yield_unwind.private_suffix n with
+        | Some (parent, c) when Hashtbl.mem table parent ->
+            register n (Hashtbl.find table parent ^ "/" ^ c)
+        | _ ->
             failwith
               (Printf.sprintf
                  "mcaml: internal: no nested-layout path for file '%s'" n))

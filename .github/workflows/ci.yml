@@ -94,3 +94,10 @@ jobs:
         run: python3 tools/verify_canary.py
         env:
           MCAML_O0: "1"
+
+      # Prototype unwind-and-resume scheduler: every suite and checker
+      # with yields that unwind to __resume instead of one level.
+      - name: Canary (MCAML_YIELD_UNWIND=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_YIELD_UNWIND: "1"

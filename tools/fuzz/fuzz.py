@@ -56,6 +56,10 @@ CONFIGS = {
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},
     "debug": {"MCAML_DEBUG_INFO": "1"},
+    # MCAML_YIELD_UNWIND=1: results arrive after the scheduled resumes;
+    # the tiny budget makes nearly every loop pause, at every depth.
+    "unwind": {"MCAML_YIELD_UNWIND": "1"},
+    "unwind_tiny": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60"},
 }
 # Byte-identity checks against the default build (compiled, not run).
 IDENTITY = {
@@ -108,22 +112,31 @@ def sim_run(outdir, entry, args):
     for i, a in enumerate(args):
         w.scores[f"param_{i}"] = a
     err = None
+    final = False
     try:
         sim.run_function(w, entry)
         ticks = 0
         ret = w.scores.get("$ret")
-        while w.scheduled and ticks < MAX_TICKS:
+        # A MCAML_YIELD_UNWIND build finishes the call on a later tick:
+        # read $ret once every scheduled resume has run.
+        unwind = os.path.exists(os.path.join(outdir, "__resume.mcfunction"))
+        limit = 1_000_000 if unwind else MAX_TICKS
+        while w.scheduled and ticks < limit:
             todo, w.scheduled = w.scheduled, []
-            for t in todo:
+            for t in (dict.fromkeys(todo) if unwind else todo):
                 sim.run_function(w, t)
             ticks += 1
+        if unwind:
+            ret = w.scores.get("$ret")
+            final = True
     except Exception as e:      # sim crash on emitted code is a finding
         err = f"{type(e).__name__}: {e}"
         ret, ticks = None, 0
     heap = w.storage.get("mcaml:heap", {})
     globs = {k[4:]: v for k, v in heap.items() if k.startswith("__g_")}
     return {"ret": ret, "say": list(w.say), "globals": globs,
-            "aborted": bool(w.chain_aborts), "ticks": ticks, "err": err}
+            "aborted": bool(w.chain_aborts), "ticks": ticks, "err": err,
+            "final_ret": final}
 
 
 def inputs_for(seed):
@@ -154,7 +167,11 @@ def obs_eq(o, ref):
         return o["err"] == ref.get("err")
     if o["say"] != ref["say"]:
         return False
-    if not o.get("ticks") and not ref.get("ticks") and o["ret"] != ref["ret"]:
+    # An unwinding build's $ret is the call's real result even after a
+    # pause (its resume finishes the call): compare it too.
+    o_ret_ok = not o.get("ticks") or o.get("final_ret")
+    r_ret_ok = not ref.get("ticks") or ref.get("final_ret")
+    if o_ret_ok and r_ret_ok and o["ret"] != ref["ret"]:
         return False
     for k, v in ref["globals"].items():
         if k in o["globals"] and o["globals"][k] != v:

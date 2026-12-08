@@ -222,6 +222,13 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # MCAML_YIELD_UNWIND=1 (prototype): pauses at every call depth resume
+    # to the right result (compiles its own build with a tiny budget).
+    d = subprocess.run(["python3", "tools/test_yield_unwind.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     # sim.py semantics measured on a vanilla server (entity fan-out,
     # NBT paths / out-of-range arrays, function results, macro calls).
     d = subprocess.run(["python3", "tools/test_sim_semantics.py"],
