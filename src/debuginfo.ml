@@ -165,7 +165,28 @@ let write (out_dir : string) : unit =
        commands since the last kept marker, which named the same line).
    Commands are untouched, so the debug-minus-comments == default
    invariant is unaffected. Only `# ` lines are markers (codegen_cfg's
-   IMark emission is the only source of them). *)
+   IMark emission is the only source of them).
+
+   An arm dispatch (`… function mcaml:<f>__arm<N>`, MCAML_OUTLINE_ARMS)
+   forgets the location in force: the arm file's lines belong to the
+   same logical frame, so after it returns the debugger's current line
+   is whatever the arm last stopped at, and a following marker that
+   restates this file's earlier line is NOT redundant (fib's base case
+   restates line 32 after the outlined line-35 arm). *)
+let is_arm_dispatch (c : string) : bool =
+  (* "...function mcaml:<f>__arm<N>" with N all digits, at end of line *)
+  let n = String.length c in
+  let rec digits_start i =
+    if i > 0 && c.[i - 1] >= '0' && c.[i - 1] <= '9' then digits_start (i - 1)
+    else i in
+  let d = digits_start n in
+  let contains sub =
+    let m = String.length sub in
+    let rec go i = i + m <= n && (String.sub c i m = sub || go (i + 1)) in
+    go 0 in
+  d < n && d >= 5 && String.sub c (d - 5) 5 = "__arm"
+  && contains "function mcaml:"
+
 let tidy_markers (cmds : string list) : string list =
   let is_marker c = String.length c >= 2 && c.[0] = '#' && c.[1] = ' ' in
   let pending = ref None and in_force = ref None in
@@ -178,6 +199,7 @@ let tidy_markers (cmds : string list) : string list =
         | _ -> acc
       in
       pending := None;
+      if is_arm_dispatch c then in_force := None;
       c :: acc
     end) [] cmds
   |> List.rev

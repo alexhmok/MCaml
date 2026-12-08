@@ -11,6 +11,7 @@ Exit 0 iff every scenario passes. Also run by tools/verify_canary.py.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -67,7 +68,11 @@ def main() -> int:
 
         # Marker tidying: every `#` marker is followed by a command it
         # covers (no marker-marker pairs, no trailing marker) and never
-        # restates the line already in force in its file.
+        # restates the line already in force in its file. An arm dispatch
+        # (MCAML_OUTLINE_ARMS) runs another file's lines in the same
+        # frame, so it clears the line in force, as Debuginfo.tidy_markers
+        # does.
+        arm_dispatch = re.compile(r'function mcaml:\S+__arm\d+$')
         for n in sorted(os.listdir(ta)):
             if not n.endswith(".mcfunction"):
                 continue
@@ -75,6 +80,8 @@ def main() -> int:
             in_force = None
             for i, l in enumerate(lines):
                 if not l.startswith("# "):
+                    if arm_dispatch.search(l):
+                        in_force = None
                     continue
                 nxt = lines[i + 1] if i + 1 < len(lines) else None
                 if nxt is None or nxt.startswith("#") or l == in_force:

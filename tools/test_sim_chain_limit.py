@@ -33,8 +33,12 @@ def main() -> int:
                             "scripts/tests/test_all.mcaml", "-o", work],
                            cwd=REPO, capture_output=True,
                            # markers + debuginfo.json for the debugger
-                           # session; `#` lines are never counted.
-                           env=dict(os.environ, MCAML_DEBUG_INFO="1"))
+                           # session; `#` lines are never counted. The
+                           # exact boundaries below pin the flat layout,
+                           # so arm outlining is forced off.
+                           env=dict({k: v for k, v in os.environ.items()
+                                     if not k.startswith("MCAML_OUTLINE")},
+                                    MCAML_DEBUG_INFO="1"))
         if r.returncode != 0:
             print(r.stderr.decode())
             return 1
