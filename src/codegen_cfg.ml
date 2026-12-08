@@ -474,14 +474,15 @@ let append_flagged_helpers (st : state) : unit =
 
 (* ---- guarded-arm outlining (MCAML_OUTLINE_ARMS=1, prototype) ----
 
-   Vanilla charges a command against maxCommandChainLength for every
-   line it reaches, including an `execute if … run …` whose guard fails.
+   Vanilla charges every `if`/`unless` subcommand of every line it
+   reaches against maxCommandChainLength, even when a guard fails.
    The flat layout therefore pays for BOTH arms of every if/else. This
    transform moves a maximal run of consecutive lines that share a guard
    head into its own file [<fname>__arm<N>] and leaves a single
    `execute <common guard prefix> run function mcaml:<fname>__arm<N>` in
-   its place: a skipped arm of k lines costs 1 command instead of k; a
-   taken arm costs k+1. Inside the arm file the already-tested prefix is
+   its place: a skipped arm of k lines costs the dispatch line's guard
+   subcommands instead of every line's; a taken arm costs one more
+   invocation (approximately — the saving depends on guard lengths). Inside the arm file the already-tested prefix is
    stripped from every line, so nested arms get shorter chains and can
    be outlined recursively.
 
@@ -516,9 +517,14 @@ let append_flagged_helpers (st : state) : unit =
    - it is too big to fit in one tick_split chunk: tick_split never
      splits an arm file (its caller would resume before a scheduled
      continuation ran), so outlining a run that big would lose a cut
-     the flat layout could make. An arm file plus its nested arms holds
-     at most 2k lines for k commands (each nested dispatch line replaces
-     >= 1 command), so runs with 2k > budget - 2 stay inline.
+     the flat layout could make. Outlining never raises a run's chain
+     cost above its flat cost plus one invocation, so a run whose flat
+     cost (guard subcommands + [Cost.line_cost] per line) exceeds
+     budget - 2 stays inline. Callees are not priced here (their files
+     do not exist yet), so the cap is approximate. Under
+     MCAML_COST_MODEL=lines: an arm file plus its nested arms holds at
+     most 2k lines for k commands, so runs with 2k > budget - 2 stay
+     inline.
 
    Debug-info invariant: `# file:line` markers adopt the guard chain of
    the next command and never count toward a run's size, so the set of
@@ -550,6 +556,7 @@ let render_flat (entries : entry list) : string list =
 let outline_arms (st : state) (entries : entry list) : string list =
   let min_k = outline_min () in
   let max_k = (Tick_split.budget () - 2) / 2 in
+  let max_cost = Tick_split.budget () - 2 in
   (* Markers adopt the guards of the next command (or [] when trailing). *)
   let items =
     fst (List.fold_right (fun e (acc, next_g) ->
@@ -592,7 +599,11 @@ let outline_arms (st : state) (entries : entry list) : string list =
         let run' = List.map (fun (g, e) -> (drop np g, e)) run in
         let ok =
           List.length cmds >= min_k
-          && List.length cmds <= max_k
+          && (if Cost.legacy () then List.length cmds <= max_k
+              else List.fold_left (fun acc (g, s) ->
+                     acc + List.length g
+                     + Cost.line_cost ~callee:(fun _ -> 0) s) 0 cmds
+                   <= max_cost)
           && not (List.exists (fun (_, s) -> contains_sub s "return ") cmds)
           && List.length (List.filter (function
                     | (_, Cmd (_, _, hot)) -> hot | _ -> false) run) <> 1

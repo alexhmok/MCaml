@@ -604,7 +604,9 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
            i.e. the reachable blocks of the CFG plus their terminator.
            Excludes the LICM preheader (which runs once at entry, not
            per iteration) and the wrapper's dispatch line. Matches
-           what Tick_guard's [entry_file_name] targets. *)
+           what Tick_guard's [entry_file_name] targets. This is the
+           MCAML_COST_MODEL=lines estimate; the default chain model
+           replaces it in [split_and_guard]. *)
         let body_cost =
           Array.fold_left (fun acc b ->
             if Cfg.block_is_reachable cfg b then acc + Cost.estimate_block b
@@ -688,6 +690,23 @@ let apply_dispatch_files closure_layout : (string * string list) list =
    counted against the straight-line budget. *)
 let split_and_guard all_files guarded_funs
   : (string * string list) list =
+  (* Per-iteration loop cost in maxCommandChainLength units (Cost's chain
+     model): one pass over the guarded entry file, callees included,
+     priced on the files as emitted (before tick_split cuts anything and
+     before the guard itself is prepended — Tick_guard adds its own
+     overhead). MCAML_COST_MODEL=lines keeps the CFG line estimate
+     emit_functions computed. *)
+  let guarded_funs =
+    if Cost.legacy () then guarded_funs
+    else begin
+      let cost = Cost.file_cost all_files in
+      if dump_costs then
+        List.iter (fun (f, _) ->
+          Printf.eprintf "[chain-cost] %s %d\n" f (cost f)) all_files;
+      List.map (fun (f, _) ->
+        (f, cost (Tick_guard.entry_file_name all_files f))) guarded_funs
+    end
+  in
   let split_files =
     if no_tick_split then all_files
     else Tick_split.run all_files

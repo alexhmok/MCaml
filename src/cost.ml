@@ -10,7 +10,14 @@
    invocation stays under [maxCommandChainLength].
 
    This file is pure model + summary helpers. No analyzer driver, no
-   split-point insertion. *)
+   split-point insertion.
+
+   NOTE: the CFG-level [estimate]/[estimate_block]/[estimate_func] below
+   are the historical ONE-COMMAND-PER-LINE model. Since the chain-cost
+   model at the end of this file (default; MCAML_COST_MODEL=lines turns
+   it off), tick_split and tick_guard price emitted command text with
+   [line_cost]/[file_cost] instead; the CFG estimates now only serve the
+   legacy model and MCAML_DUMP_COSTS's drift report. *)
 
 open Cfg
 
@@ -144,3 +151,134 @@ let estimate_func (cfg : cfg_func) : int =
   in
   let dispatch = if cfg.preheader_instrs = [] then 0 else 1 in
   body + pre + dispatch
+
+
+(* ---- maxCommandChainLength model (MCAML_COST_MODEL, default "chain") ----
+
+   Everything above counts emitted LINES. Vanilla does not charge per
+   line: measured on a vanilla 26.3 server (PR #18, tools/MANUAL_TEST.md
+   step 8; sim/sim.py models it exactly) a chain is charged
+     - 1 per function invocation (top-level, scheduled, and every
+       `function` / `with storage` / `execute … run function` /
+       `return run function`); the `function` line costs nothing on top;
+     - 1 per `if` / `unless` / `store` execute subcommand anywhere in the
+       flattened chain, even after an earlier condition failed;
+     - 1 for the terminal command when every condition passed (a failing
+       command and a terminal `if` without `run` included);
+     - nothing for `return <n>`, the `run` / `return run` wrappers and
+       `#` lines; a `$` macro line costs its expansion.
+   A guard-heavy flat if/else chain therefore costs up to ~3x its line
+   count (graph demo bfs_step: 67653 commands for ~6000 lines run).
+
+   The functions below price a command line from its TEXT — the form the
+   tick passes (tick_split, tick_guard) already work on — as an upper
+   bound: every terminal is assumed reached (both arms of an if/else
+   are charged in full), and a `function` terminal adds the callee
+   file's own cost, recursively. A call that re-enters a file already
+   being priced (a self-loop's `return run function` back-edge, non-tail
+   recursion) is charged its invocation only, so a loop file's cost is
+   ONE iteration. That is the number tick_guard wants; it also means a
+   call to another loop is priced as a single iteration (the trip count
+   is unknown here).
+
+   MCAML_COST_MODEL=lines restores the historical line-count model in
+   every consumer (tick_split weights, tick_guard per-iteration costs,
+   the outliner's arm-size cap), byte-for-byte. *)
+
+type model = Lines | Chain
+
+let model () : model =
+  match Sys.getenv_opt "MCAML_COST_MODEL" with
+  | Some "lines" -> Lines
+  | _ -> Chain
+
+let legacy () : bool = model () = Lines
+
+type terminal = Cmd | Free | Call of string
+
+let is_int (s : string) : bool =
+  let n = String.length s in
+  let start = if n > 0 && s.[0] = '-' then 1 else 0 in
+  n > start
+  && (let rec all i = i >= n || (s.[i] >= '0' && s.[i] <= '9' && all (i + 1))
+      in all start)
+
+(* (subcommands charged unconditionally, terminal) of one command. *)
+let shape (line : string) : int * terminal =
+  let line =
+    if String.length line > 0 && line.[0] = '$'
+    then String.sub line 1 (String.length line - 1) else line in
+  let toks = List.filter (fun t -> t <> "") (String.split_on_char ' ' line) in
+  let rec cmd stages = function
+    | "execute" :: rest -> exec stages false rest
+    | "return" :: "run" :: rest -> cmd stages rest
+    | [ "return"; n ] when is_int n -> (stages, Free)
+    | "function" :: target :: _ ->
+        let pre = "mcaml:" in
+        let t =
+          if String.starts_with ~prefix:pre target
+          then String.sub target (String.length pre)
+                 (String.length target - String.length pre)
+          else target in
+        (stages, Call t)
+    | _ -> (stages, Cmd)
+  and exec stages last_cond = function
+    | "run" :: rest -> cmd stages rest
+    | ("if" | "unless") :: rest -> exec (stages + 1) true rest
+    | "store" :: rest -> exec (stages + 1) false rest
+    | _ :: rest -> exec stages last_cond rest
+    | [] ->
+        (* No `run`: the last condition is the terminal command (charged
+           1 when reached, like any terminal). *)
+        if last_cond then (stages - 1, Cmd) else (stages, Cmd)
+  in
+  cmd 0 toks
+
+let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
+
+(* Upper-bound chain cost of one command line; [callee f] is the cost of
+   running file [f]'s lines (its invocation charge is added here). *)
+let line_cost ~(callee : string -> int) (line : string) : int =
+  if line = "" || is_comment line then 0
+  else
+    let stages, t = shape line in
+    stages + (match t with
+              | Cmd -> 1
+              | Free -> 0
+              | Call f -> 1 + callee f)
+
+let cap = 1 lsl 40
+
+(* [file_cost files] prices one invocation of a file's lines (its own
+   invocation charge excluded), recursing into callees present in
+   [files]; unknown callees (builtins, files of other programs) and
+   re-entered files cost 0 beyond their invocation. Memoized; query
+   order is deterministic, so so is every result. *)
+let file_cost (files : (string * string list) list) : string -> int =
+  let table = Hashtbl.create 64 in
+  List.iter (fun (n, cmds) -> Hashtbl.replace table n cmds) files;
+  let memo = Hashtbl.create 64 in
+  let active = Hashtbl.create 16 in
+  let rec cost name =
+    match Hashtbl.find_opt memo name with
+    | Some c -> c
+    | None ->
+        if Hashtbl.mem active name then 0
+        else match Hashtbl.find_opt table name with
+          | None -> 0
+          | Some cmds ->
+              Hashtbl.add active name ();
+              (* An unguarded `return …` ends the file: later lines
+                 never run. *)
+              let rec sum acc = function
+                | [] -> acc
+                | l :: rest ->
+                    let acc = min cap (acc + line_cost ~callee:cost l) in
+                    if String.starts_with ~prefix:"return " l then acc
+                    else sum acc rest in
+              let c = sum 0 cmds in
+              Hashtbl.remove active name;
+              Hashtbl.replace memo name c;
+              c
+  in
+  cost

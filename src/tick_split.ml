@@ -4,7 +4,9 @@
    [Codegen_cfg.emit] produces. Walks each main-body file and, when its
    command count exceeds [MCAML_TICK_BUDGET] (default 50000), cuts the
    file into a chain of continuation files linked by
-   [schedule function mcaml:<name>__cont<N> 1t]. Helper files
+   [schedule function mcaml:<name>__cont<N> 1t]. "Count" is the
+   maxCommandChainLength charge ([Cost.line_cost], callees included;
+   MCAML_COST_MODEL=lines: one per line). Helper files
    ([<fname>_call<N>], [<aid>_get]) are left strictly alone: the §1.5
    safety argument says their bodies must execute as one atomic unit
    because a split inside a save/restore helper would unbalance
@@ -111,12 +113,15 @@ let is_helper_file (name : string) : bool =
    exactly the same commands as a default build. *)
 let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
 
-(* Weighted splitting. A command's weight is the number of commands it
-   can run in this tick: 1, except an arm dispatch, which also runs its
-   arm file (and that file's own arm dispatches). Weighing arms this way
-   makes a parent split exactly as its flat (non-outlined) form would be
-   counted — both arms of an if/else, as before. Without outlining every
-   weight is 1 and the cuts are the historical ones. *)
+(* Weighted splitting. A command's weight is what it can charge against
+   maxCommandChainLength in this tick: [Cost.line_cost] — its execute
+   subcommands, its terminal, and for a `function` terminal the callee's
+   whole cost (arm files included, so a parent splits as its flat form
+   would be counted), as an upper bound with every guard passing.
+
+   Under MCAML_COST_MODEL=lines (the historical model) the weight is 1,
+   except an arm dispatch, which also weighs its arm file (and that
+   file's own arm dispatches). *)
 type weigh = string -> int
 
 (* Take a head of [xs] whose command weights sum to at most [cap] (but
@@ -204,7 +209,13 @@ let run (files : (string * string list) list)
   (* Memoized total weight of an arm file. Arm dispatches form a tree
      (each arm file is minted once, under one parent), so no cycles. *)
   let memo = Hashtbl.create 64 in
+  let chain_cost =
+    if Cost.legacy () then None
+    else Some (Cost.file_cost files) in
   let rec weigh c =
+    match chain_cost with
+    | Some callee -> Cost.line_cost ~callee c
+    | None ->
     match arm_target c with
     | Some t when Hashtbl.mem table t -> 1 + file_weight t
     | _ -> 1
