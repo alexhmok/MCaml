@@ -152,7 +152,7 @@ generates seed-deterministic well-typed programs (ints/bools, lets, tail
 and non-tail calls, fuel/mutual/structural recursion, tail loops with
 derived-IV indexes, for loops, refs, local/global arrays and matrices
 incl. array params, ADTs + match, records/tuples/lists, lambdas and
-partial application; no floats yet); `fuzz.py` compiles each under every
+partial application, Q16.16 floats); `fuzz.py` compiles each under every
 `fuzz.CONFIGS` build (default, O0, each `MCAML_NO_*`, outline arms,
 nested layout, debug info), runs every entry in sim.py and compares
 `$ret`, `say` output and global arrays against `oracle.py` (a Python

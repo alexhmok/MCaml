@@ -2,7 +2,7 @@
 evaluator (oracle.py) and the shrinker (shrink.py).
 
 Types are plain values:
-  'int' 'bool' 'unit' 'list'                 (list = int list)
+  'int' 'bool' 'float' 'unit' 'list'         (list = int list; float = Q16.16)
   ('arr', n)   ('mat', r, c)                 (int elements)
   ('ref', 'int'|'bool')
   ('adt', name)                              (monomorphic, declared per program)
@@ -156,6 +156,11 @@ def print_expr(n):
         return lit(a[0])
     if k == "bool":
         return "true" if a[0] else "false"
+    if k == "float":                     # a = (value as a Python float,)
+        txt = repr(abs(a[0]))
+        return f"(-{txt})" if a[0] < 0 else txt
+    if k == "conv":                      # a = ("to_int"|"to_float",), c = [e]
+        return f"{a[0]}({P(c[0])})"
     if k == "unit":
         return "()"
     if k == "var":

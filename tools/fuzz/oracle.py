@@ -3,7 +3,8 @@
 Models MCaml's intended semantics directly in Python: int32 wrap on every
 arithmetic result, floor `/` and `%`, strict `&&`/`||`, left-to-right
 evaluation, arrays by reference (params alias the caller's storage),
-`for i = lo to hi` exclusive of hi with bounds evaluated once.
+`for i = lo to hi` exclusive of hi with bounds evaluated once, Q16.16
+floats as wrapped ints with the codegen's `*.` / `/.` rounding.
 
 run(prog, entry, args) -> (ret, says, globals) or raises Budget when the
 program does more work than the fuzzer wants to simulate.
@@ -79,6 +80,11 @@ class Eval:
             return wrap(a[0])
         if k == "bool":
             return a[0]
+        if k == "float":
+            return wrap(round(a[0] * 65536))
+        if k == "conv":
+            x = E(c[0], env)
+            return wrap(x * 65536) if a[0] == "to_float" else fdiv(x, 65536)
         if k == "unit":
             return None
         if k == "var":
@@ -97,6 +103,16 @@ class Eval:
                 return fdiv(x, y)
             if op == "%":
                 return fmod(x, y)
+            if op == "+.":
+                return wrap(x + y)
+            if op == "-.":
+                return wrap(x - y)
+            if op == "*.":
+                # codegen_helpers N6: pre-shift both operands (floor) by 256
+                return wrap(fdiv(x, 256) * fdiv(y, 256))
+            if op == "/.":
+                # N7: ((a*256)/b)*256, wrapping at each multiply
+                return wrap(fdiv(wrap(x * 256), y) * 256)
             if op == "<":
                 return x < y
             if op == "<=":

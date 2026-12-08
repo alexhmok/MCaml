@@ -96,8 +96,11 @@ class Gen:
             n = self.pick([1, 2, 3, 4, 5, 8])
             p.globals.append((self.fresh("g"), [self.int_lit() for _ in range(n)]))
 
+    def float_lit(self):
+        return self.rng.randint(-64, 64) / self.pick([1, 2, 4, 8])
+
     def data_types(self):
-        ts = ["int", "int", "int", "bool", "list"]
+        ts = ["int", "int", "int", "bool", "list", "float"]
         ts += [("adt", n) for n, _ in self.p.adts]
         if self.p.use_opt:
             ts.append(("opt",))
@@ -463,6 +466,8 @@ class Ctx:
             return self.int_expr(d)
         if t == "bool":
             return self.bool_expr(d)
+        if t == "float":
+            return self.float_expr(d)
         if t == "list":
             if g.chance(0.6):
                 return Node("cons", "list", (), [self.expr("int", d - 1), self.expr("list", d - 1)])
@@ -515,6 +520,11 @@ class Ctx:
                     return Node("bin", "bool", (g.pick(["<", "=", ">="]),),
                                 [Node("var", "int", (g.pick(ints),)), Node("int", "int", (g.rng.randint(-2, 5),))])
             return Node("bool", "bool", (g.chance(0.5),))
+        if t == "float":
+            opts = self.vars_of("float")
+            if opts and g.chance(0.5):
+                return Node("var", "float", (g.pick(opts),))
+            return Node("float", "float", (g.float_lit(),))
         if t == "unit":
             if g.chance(0.5) and not self.in_lambda:
                 return self.say()
@@ -598,6 +608,8 @@ class Ctx:
             if fns:
                 n, t = g.pick(fns)
                 return Node("callv", "int", (n,), [self.expr("int", d - 1) for _ in range(t[1])])
+        if r < 0.71:
+            return Node("conv", "int", ("to_int",), [self.expr("float", d - 1)])
         if r < 0.74:
             recs = [(n, t) for n, t, k in self.env if k == "val" and isinstance(t, tuple) and t[0] == "rec"]
             ints = [(n, t, fn) for n, t in recs for fn, ft in g.p.rec(t[1]) if ft == "int"]
@@ -606,9 +618,27 @@ class Ctx:
                 return Node("field", "int", (fn,), [Node("var", t, (n,))])
         return self.leaf("int")
 
+    def float_expr(self, d):
+        g = self.g
+        r = g.rng.random()
+        if r < 0.45:
+            op = g.pick(["+.", "-.", "*.", "+.", "*."])
+            return Node("bin", "float", (op,), [self.expr("float", d - 1), self.expr("float", d - 1)])
+        if r < 0.55:
+            dv = 0.0
+            while dv == 0.0:
+                dv = g.float_lit()
+            return Node("bin", "float", ("/.",), [self.expr("float", d - 1), Node("float", "float", (dv,))])
+        if r < 0.7:
+            return Node("conv", "float", ("to_float",), [self.expr("int", d - 1)])
+        return self.leaf("float")
+
     def bool_expr(self, d):
         g = self.g
         r = g.rng.random()
+        if r < 0.08:
+            op = g.pick(["<", "<=", ">", ">="])
+            return Node("bin", "bool", (op,), [self.expr("float", d - 1), self.expr("float", d - 1)])
         if r < 0.5:
             op = g.pick(["<", "<=", ">", ">=", "=", "!="])
             return Node("bin", "bool", (op,), [self.expr("int", d - 1), self.expr("int", d - 1)])
