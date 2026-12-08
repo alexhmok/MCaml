@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Mutual tail-call check for scripts/tests/test_mutual_tail.mcaml
+(PRODUCTION_PLAN 3a).
+
+Values: every entry's $ret. Runtime model: even_deep(DEEP) at the stock
+vanilla maxCommandChainLength (65536) must finish without a chain abort
+-- the frame-helper lowering (MCAML_NO_MUTUAL_TAIL=1) overruns it at
+this depth -- and mcaml:stk frames must never hold a frame during any
+of the mutual-tail chains (each hop used to push one).
+
+    ./mcaml -o build_mt < scripts/tests/test_mutual_tail.mcaml
+    python3 tools/sim_check_mutual_tail.py build_mt
+"""
+import os
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "sim"))
+import sim  # noqa: E402
+
+VANILLA_CHAIN = 65536
+DEEP = 5000
+
+
+def main() -> int:
+    sim.DIR = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build_mt")
+
+    # Track the deepest mcaml:stk frames list seen at any function entry.
+    max_frames = [0]
+    real_run = sim.run_function
+
+    def tracking_run(world, name, depth=0, macros=None):
+        frames = world.storage.get("mcaml:stk", {}).get("frames")
+        if isinstance(frames, list):
+            max_frames[0] = max(max_frames[0], len(frames))
+        return real_run(world, name, depth, macros)
+
+    sim.run_function = tracking_run
+
+    def run(name, args=(), chain_limit="default"):
+        w = sim.World(chain_limit=chain_limit)
+        for i, a in enumerate(args):
+            w.scores[f"param_{i}"] = a
+        if os.path.exists(os.path.join(sim.DIR, "__globals_init.mcfunction")):
+            sim.run_function(w, "__globals_init")
+        max_frames[0] = 0
+        sim.run_function(w, name)
+        return w
+
+    ok = True
+
+    def check(label, got, want):
+        nonlocal ok
+        if got != want:
+            print(f"FAIL: {label} = {got} (want {want})")
+            ok = False
+        else:
+            print(f"OK: {label} = {got}")
+
+    if os.path.exists(os.path.join(sim.DIR, "heap_entry.mcfunction")):
+        # scripts/tests/test_mutual_tail_heap.mcaml: the public entry's
+        # arena reset must run although the entry ends in a tail call.
+        for _ in range(2):
+            w = run("heap_entry", (4,))
+            check("heap_entry(4)", w.scores.get("$ret", 0), 15)
+            check("heap_entry(4) $objpool_next after exit",
+                  w.scores.get("$objpool_next", 0), 0)
+            check("heap_entry(4) objpool cells after exit",
+                  w.storage.get("mcaml:objpool", {}).get("cells"), [])
+            check("heap_entry(4) max stk frames", max_frames[0], 0)
+        print("MUTUAL_TAIL_HEAP " + ("PASSED" if ok else "FAILED"))
+        return 0 if ok else 1
+
+    # (entry, args, want $ret, max mcaml:stk frames or None). A frame
+    # bound of 0 = the whole chain is frameless; closure_test keeps the
+    # one frame its non-tail closure application f(x) needs at each hop,
+    # but it must not stack up across hops.
+    cases = [
+        ("even_small", (), 11, None),      # non-tail calls
+        ("even_deep", (10,), 1, 0),
+        ("even_deep", (11,), 0, 0),
+        ("even_plus", (10,), 31, None),     # non-tail call: may save
+        ("cycle_sum", (7,), 7 + 2 * 6 + 3 * 5 + 4 + 2 * 3 + 3 * 2 + 1, 0),
+        ("swap_test", (), 7, 0),
+        ("classify_all", (), 4 * 10000 + 7 * 100 + 10, None),
+        ("arr_test", (), 1234, 0),
+        ("closure_test", (), 14, 1),
+        ("ref_test", (), 22, 0),
+    ]
+    for name, args, want, frames in cases:
+        w = run(name, args)
+        check(f"{name}{args}", w.scores.get("$ret", 0), want)
+        if frames is not None:
+            got = max_frames[0]
+            if got > frames:
+                print(f"FAIL: {name}{args} max stk frames = {got} "
+                      f"(want <= {frames})")
+                ok = False
+            else:
+                print(f"OK: {name}{args} max stk frames = {got}")
+
+    # tick_guard: the loop's per-invocation budget counter must be reset
+    # on the way out even though its exit arm ends in a call.
+    for _ in range(2):
+        w = run("into_loop", (10,))
+        check("into_loop(10)", w.scores.get("$ret", 0), 111)
+        check("into_loop(10) $tick_iters_loop_then after exit",
+              w.scores.get("$tick_iters_loop_then", 0), 0)
+    entry = sim.load("loop_then")
+    check("loop_then entry file ends with its budget reset",
+          entry[-1].startswith("scoreboard players set $tick_iters_loop_then"), True)
+
+    # Deep mutual recursion at the stock vanilla chain limit.
+    w = run("even_deep", (DEEP,), chain_limit=VANILLA_CHAIN)
+    check(f"even_deep({DEEP}) chain aborts @ {VANILLA_CHAIN}",
+          len(w.chain_aborts), 0)
+    check(f"even_deep({DEEP}) @ {VANILLA_CHAIN}", w.scores.get("$ret", 0), 1)
+    check(f"even_deep({DEEP}) max stk frames", max_frames[0], 0)
+    print(f"   (even_deep({DEEP}) used {w.chain_count} commands)")
+
+    print("MUTUAL_TAIL " + ("PASSED" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

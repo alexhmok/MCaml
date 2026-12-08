@@ -1,0 +1,12 @@
+(* test_mutual_tail_heap.mcaml — 3a epilogue interaction. In a program
+   that uses dynamic memory every public entry gets the DYNMEM §4.4
+   arena reset appended to the END of its file; an entry whose last act
+   is a tail call must therefore keep an ordinary call (a `return run`
+   exit would skip the reset). Non-entry functions still convert.
+   Checked by tools/sim_check_mutual_tail.py (heap mode). *)
+fun sum_l(l: list, acc: int): int =
+  if is_nil(l) then acc else sum_h(tail(l), acc + head(l))
+fun sum_h(l: list, acc: int): int = sum_l(l, acc)
+fun heap_entry(n: int): int =
+  let l = n :: (n + 1) :: (n + 2) :: [] in
+  sum_l(l, 0)                                   (* n=4: 15 *)

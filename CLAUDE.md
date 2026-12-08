@@ -71,6 +71,9 @@ Historical note: before Milestone 2 the codegen emitted Minecraft commands direc
 - `const_fold.ml` (M4 amendment) — when `IArrGet`'s index resolves to a known constant, rewrites to `IArrGetStatic`. This is the bridge from unrolling (which materializes `loop_var` as an `IConst`) to SROA's static-only access requirement.
 - `codegen_helpers.ml` (SR amendment) — `cmd_score_binop` now elides the leading `d := v1` self-copy when `d = v1`, so the SR-emitted `IBinOp(carrier, Add, carrier, stride)` increment lowers to a single `scoreboard players operation carrier += stride` instead of two commands. Saves one command per increment per iteration; mechanically correct because regalloc never produces `IBinOp(d, op, v1, v2)` with `d = v2 ≠ v1` (its dual-position encoding gives v1/v2 reads and the d write disjoint slot lifetimes).
 
+**Mutual tail calls (PRODUCTION_PLAN 3a)**
+- `mutual_tail.ml` — Phase 3, after optimize + `Closure_spec.check_hot_loop`, before regalloc (`Codegen.compile_cfg_to_files`): a call in tail position (`ICall(None|Some $ret, g, args)` followed only by markers / `$ret` copies, then `TRet` or a jump chain of empty blocks to `TRet`) to another known non-template function becomes `TTail (g, args)`, lowered like a self tail call (`param_i := arg_i; return run function mcaml:g`): no `_callN` helper, no `mcaml:stk` frame, constant stack depth for even/odd. So from Phase 3 on, `TTail` is NOT always a self loop — every self-loop consumer (LICM, SR, unroll, dominators, tick_guard's `has_self_tail`) must keep its `f = cfg.fname` check. Declined: self calls (TCO's job), callers with a reachable self `TTail` (tick_guard's `$tick_iters` reset sits at the end of their entry file and needs the natural exit), and `~epilogue` callers (dyn-heap public entries: the §4.4 arena reset is appended to their file). `MCAML_NO_MUTUAL_TAIL=1` restores the old output byte-for-byte; deliberately not implied by `MCAML_O0` (like TCO it decides whether deep recursion fits the chain at all). Canary: `test_mutual_tail.mcaml` / `test_mutual_tail_heap.mcaml` via `tools/sim_check_mutual_tail.py`.
+
 **Driver**
 - `codegen.ml` — split into `compile_def_to_cfg` (AST → cfg_func) and `compile_cfg_to_files` (optimize → regalloc → codegen_cfg). Legacy `compile_def` still exists as a convenience wrapper.
 - `main.ml` — three-phase driver: build cfg table, run `Inline.run`, emit. Reads stdin, writes `.mcfunction` files in source order. `MCAML_DUMP_CFG=1` dumps post-regalloc CFG; `MCAML_NO_INLINE=1` skips Phase 2.
@@ -217,6 +220,7 @@ MCAML_UNROLL_LIMIT=N ./mcaml < …             # max unroll trip count (default 
 MCAML_SROA_LIMIT=N ./mcaml < …               # max promoted array length (default 16)
 MCAML_NO_TICK_SPLIT=1 ./mcaml < …            # Phase 4: skip straight-line file splitting
 MCAML_NO_TICK_GUARD=1 ./mcaml < …            # Phase 5: skip per-iteration loop guard
+MCAML_NO_MUTUAL_TAIL=1 ./mcaml < …           # 3a: keep tail calls to other functions as ordinary calls
 MCAML_OUTLINE_ARMS=1 ./mcaml < …             # prototype: move guarded if-arms into <fname>__arm<N> files
 MCAML_NESTED_FILES=1 ./mcaml < …             # nested layout: helpers in <fname>/… folders, runtime helpers in rt/…
                                              # (only file names and function references change — see layout.ml)

@@ -384,6 +384,10 @@ let () =
       loop_pass_instrumented name fn_table cfg;
       m3a_instrumented name "sweep 2" cfg;
       Closure_spec.check_hot_loop cfg;
+      (* 3a. main.ml also passes ~epilogue for dyn-heap public entries
+         (whose exit must stay natural); the tracer does not compute the
+         entry set, so for those functions this step may differ. *)
+      Mutual_tail.run ~fn_table cfg;
       pf "\n--- [%s] liveness (guard-chain pinning visible here) ---\n" name;
       dump_liveness cfg;
       Regalloc_cfg.alloc cfg;

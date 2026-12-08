@@ -82,11 +82,12 @@ this file tracks the larger program of work.
 
 ## 3. Runtime model
 
-- **3a. Mutual tail calls** (`even`/`odd`) compile to save/restore frame
-  helpers on the NBT stack; deep mutual recursion hits the chain limit.
-  Option: `return run function mcaml:<callee>` for tail calls to *other*
-  functions when the caller has no live slots (TTail generalization), or
-  a trampoline.
+- **3a. Mutual tail calls** — DONE (lane/3a-mutual-tail): tail calls to
+  other functions lower to `return run function mcaml:<callee>`
+  (`src/mutual_tail.ml`, `MCAML_NO_MUTUAL_TAIL=1` to disable). Was:
+  save/restore frame helpers on the NBT stack; deep mutual recursion hit
+  the chain limit. Follow-ups: tail `IApply` (closure calls) still use
+  frames; arm outlining keeps runs containing the dispatch inline.
 - **3b. Non-tail call cost.** Every non-tail call saves/restores all live
   slots through NBT. Options: callee-saved partitioning, smaller frames,
   shrink-wrapping.
