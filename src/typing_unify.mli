@@ -18,3 +18,7 @@ val fun_schemes :
 val generalize_fun : string -> Ast.typ list -> Ast.typ -> unit
 val instantiate_fun :
   Ast.typ option ref list * Ast.typ list * Ast.typ -> Ast.typ list * Ast.typ
+val trailing : bool ref
+val trail : (Ast.typ option ref * Ast.typ option) list ref
+val undo_to : (Ast.typ option ref * Ast.typ option) list -> unit
+val zonk_keep : Ast.typ -> Ast.typ

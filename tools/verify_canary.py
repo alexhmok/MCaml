@@ -74,7 +74,8 @@ def canary_hash(outdir: str) -> str:
 # Each must exit nonzero AND emit zero .mcfunction files, so scripted
 # builds (MineTorch, CI, `&&` chains) can trust the exit status.
 # The optional third element is a substring the diagnostic must contain
-# (pins source locations: "<stdin>:<line>:<col>:").
+# (pins source locations: "<stdin>:<line>:<col>:"), or a list of
+# substrings, one per expected stderr line, in order.
 BROKEN = [
     ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
     ("parse error", b"fun f (x: int : int = x\n", "<stdin>:1:15: Parser Error"),
@@ -171,6 +172,67 @@ BROKEN = [
      b"fun foo__bar (x: int) : int =\n  let a = [| 1 |] in "
      b"let g = fun (i: int) -> a[i] in g(0)\n",
      "<stdin>:2:30: a lambda in 'foo__bar' uses the array 'a'"),
+    # PRODUCTION_PLAN 1d: every def's first error, in source order, and no
+    # follow-on errors from calls into a def that failed to type.
+    ("type errors in several defs",
+     b"fun a (x: int) : int = x + true\n"
+     b"fun b (x: int) : int =\n  let y = 1 in\n  if y then 2 else 3 + true\n"
+     b"fun ok (x: int) : int = x + 1\n"
+     b"fun c () : int = undefined_fn(3)\n"
+     b"fun d (x) = x + true\n"
+     b"fun e () : int = d(1) + d(true) + a(1)\n"
+     b"fun g () : int = a(true)\n",
+     ["<stdin>:1:26: Type Error: Type mismatch",
+      "<stdin>:4:3: Type Error: If condition must be Bool",
+      "<stdin>:6:18: Type Error: unbound function 'undefined_fn'",
+      "<stdin>:7:15: Type Error: Type mismatch",
+      "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
+    ("errors in several defs after typing",
+     b"fun f () : int = let a = [| 1; 2 |] in let b = a in b[0]\n"
+     b"fun g () : int = let r = ref 1 in !(if true then r else r)\n"
+     b"fun h () : int = 1\n"
+     b"fun k (n: int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
+     ["<stdin>:1:54: a[i]: 'b' does not name an array",
+      "<stdin>:2:35: `!` can only be applied to a name",
+      "<stdin>:5:15: float literal 100000 is out of range"]),
+    ("no follow-on through a forward call",
+     b"fun a (x) = b(x)\n"
+     b"fun b (y) = let z = y + 1 in if y then 1 else 2\n"
+     b"fun c () : int = a(true)\n",
+     ["<stdin>:2:30: Type Error: If condition must be Bool"]),
+    ("no follow-on through mutual recursion",
+     b"fun ev (n) = if n = 0 then true else od(n - 1)\n"
+     b"fun od (n) = if n = 0 then false else ev(n - 1) + true\n"
+     b"fun m () : bool = ev(4)\n"
+     b"fun k () : int = 1 + true\n",
+     ["<stdin>:2:49: Type Error: Type mismatch",
+      "<stdin>:4:20: Type Error: Type mismatch"]),
+    ("no follow-on from a wrong annotation",
+     b"fun fib (n: bool) : int =\n"
+     b"  if n < 2 then 1 else fib(n - 1) + fib(n - 2)\n"
+     b"fun m () : int = fib(10) + fib(3)\n",
+     ["<stdin>:2:8: Type Error: Type mismatch"]),
+    ("lifted helper error before parent error",
+     b"fun f (n: int) : int =\n  for i = 0 to n do\n"
+     b"    let a = [| 1 |] in let b = a in b[0]; ()\n"
+     b"  done; let r = ref 1 in !(if true then r else r)\n",
+     ["<stdin>:3:"]),
+    ("user names containing __ are separate functions",
+     b"fun foo (x: int) : int = x + true\n"
+     b"fun foo__bar (x: int) : int = x + true\n",
+     ["<stdin>:1:28: Type Error", "<stdin>:2:33: Type Error"]),
+    ("errors across an include",
+     b"fun c () : int = 2 + true\n"
+     b"include \"scripts/tests/errors/include_part.mcaml\"\n"
+     b"fun a () : int = 1 + true\n",
+     ["<stdin>:1:20: Type Error",
+      "scripts/tests/errors/include_part.mcaml:3:20: Type Error",
+      "<stdin>:3:20: Type Error"]),
+    ("alpha errors in several defs",
+     b"fun f (p: int * int) : int = let (a, a) = p in a\n"
+     b"fun g (p: int * int) : int = let (b, b) = p in b\n",
+     ["<stdin>:1:30: pattern binds variable 'a' more than once",
+      "<stdin>:2:30: pattern binds variable 'b' more than once"]),
 ]
 
 # Programs that once reached an `internal error:` (or a crash) although
@@ -202,6 +264,16 @@ def check_error_exits() -> bool:
             print(f"FAIL error-message ({label}): a user error reported as "
                   f"internal: {r.stderr.decode().strip()!r}")
             ok = False
+        elif isinstance(needle, list):
+            # One diagnostic per line, in this order, and nothing else
+            # (PRODUCTION_PLAN 1d: every def's first error, sorted by
+            # location, no follow-on errors).
+            lines = r.stderr.decode().strip().splitlines()
+            if len(lines) != len(needle) or any(
+                    n not in l for n, l in zip(needle, lines)):
+                print(f"FAIL error-messages ({label}): expected lines "
+                      f"containing {needle!r}, got {lines!r}")
+                ok = False
         elif needle is not None and needle not in r.stderr.decode():
             print(f"FAIL error-message ({label}): expected {needle!r}, "
                   f"got {r.stderr.decode().strip()!r}")
