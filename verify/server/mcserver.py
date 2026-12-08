@@ -36,7 +36,34 @@ VERSION = os.environ.get("MCVERIFY_MC_VERSION", "26.3")
 JAVA = os.environ.get("MCVERIFY_JAVA", "/opt/homebrew/opt/openjdk/bin/java")
 MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 PACK = "mcverify"          # datapack folder name inside the world
-DATA_PACK_FORMAT = {"26.3": 121}
+
+
+def data_pack_format(version: str = VERSION) -> int:
+    """The data pack format the server jar declares in its version.json
+    (`data_major` from 1.21.9 on, `data` before)."""
+    import io
+    import zipfile
+    with zipfile.ZipFile(ensure_jar(version)) as outer:
+        inner = next(n for n in outer.namelist()
+                     if n.startswith("META-INF/versions/") and n.endswith(".jar"))
+        with zipfile.ZipFile(io.BytesIO(outer.read(inner))) as jar:
+            pv = json.loads(jar.read("version.json"))["pack_version"]
+    return pv["data_major"] if "data_major" in pv else pv["data"]
+
+
+# Game rules were renamed to snake_case in 1.21.11 (data format 94). Each
+# entry: (new name, old camelCase name); _init_world sends both and keeps
+# whichever the running version accepts.
+GAMERULES = [
+    ("advance_weather", "doWeatherCycle", "false"),
+    ("spawn_mobs", "doMobSpawning", "false"),
+    ("random_tick_speed", "randomTickSpeed", "0"),
+    ("send_command_feedback", "sendCommandFeedback", "false"),
+    ("command_block_output", "commandBlockOutput", "false"),
+    ("log_admin_commands", "logAdminCommands", "false"),
+    ("max_command_sequence_length", "maxCommandChainLength", "2147483647"),
+    ("max_command_forks", "maxCommandForkCount", "2147483647"),
+]
 
 
 def _free_port() -> int:
@@ -180,10 +207,17 @@ class Server:
 
     def _write_pack_skeleton(self):
         os.makedirs(self.function_dir(), exist_ok=True)
-        fmt = DATA_PACK_FORMAT[self.version]
+        fmt = data_pack_format(self.version)
+        # Format 82+ (1.21.9+) uses `min_format`/`max_format` and REJECTS
+        # `supported_formats` in a pack that only targets 82+; older
+        # versions use `pack_format`.
+        pack = {"description": "mcverify ground-truth tests"}
+        if fmt >= 82:
+            pack.update(min_format=fmt, max_format=fmt)
+        else:
+            pack.update(pack_format=fmt)
         with open(os.path.join(self.pack_dir(), "pack.mcmeta"), "w") as f:
-            json.dump({"pack": {"description": "mcverify ground-truth tests",
-                                "min_format": fmt, "max_format": fmt}}, f)
+            json.dump({"pack": pack}, f)
 
     # ---------- lifecycle ----------
     def _pid(self) -> int | None:
@@ -236,17 +270,17 @@ class Server:
         raise RuntimeError("could not connect to RCON")
 
     def _init_world(self):
-        for c in ["tick freeze",                       # nothing advances unless we step
-                  "gamerule advance_weather false",
-                  "gamerule spawn_mobs false",
-                  "gamerule random_tick_speed 0",
-                  "gamerule send_command_feedback false",
-                  "gamerule command_block_output false",
-                  "gamerule log_admin_commands false",
-                  "gamerule max_command_sequence_length 2147483647",
-                  "gamerule max_command_forks 2147483647",
-                  "scoreboard objectives add vars dummy"]:
-            self.cmd(c)
+        self.cmd("tick freeze")                    # nothing advances unless we step
+        for new, old, value in GAMERULES:
+            out = self.cmd(f"gamerule {new} {value}")
+            if "now set" not in out and "set to" not in out:
+                self.cmd(f"gamerule {old} {value}")
+        self.cmd("scoreboard objectives add vars dummy")
+
+    def gamerule(self, new: str, old: str) -> str:
+        """Query a game rule by whichever name this version uses."""
+        out = self.cmd(f"gamerule {new}")
+        return out if "currently set" in out else self.cmd(f"gamerule {old}")
 
     def stop(self):
         pid = self._pid()

@@ -17,9 +17,8 @@ This is the gate that catches what `sim.py` cannot:
 
 ## Pre-reqs
 
-- Minecraft Java Edition 1.20.5 or later (the `pack_format: 41`
-  baseline; `supported_formats: [41, 81]` widens the accepted range
-  through 1.21.x).
+- Minecraft Java Edition 1.21 or later (data formats 48-121, tested
+  through 26.3; see tools/README.md).
 - A creative-mode test world. A fresh flat world is fine; the test
   suites don't touch blocks or entities. (Exception: the graph
   visualization demo — `mcaml_graph`, see tools/README.md — builds
@@ -84,7 +83,8 @@ This is the gate that catches what `sim.py` cannot:
    packed datapack. Also confirm the chain limit was raised:
 
    ```
-   /gamerule maxCommandChainLength
+   /gamerule max_command_sequence_length      (1.21.11 and later)
+   /gamerule maxCommandChainLength            (1.21.10 and older)
    ```
 
    should print 10000000 (the packer default), not 65536. At the
@@ -181,7 +181,7 @@ This is the gate that catches what `sim.py` cannot:
    prints the sim's count N for `driver(10)`. In-game:
 
    ```
-   /gamerule maxCommandChainLength <N>
+   /gamerule maxCommandChainLength <N>     (max_command_sequence_length on 1.21.11+)
    /scoreboard players set $ret vars -99
    /scoreboard players set param_0 vars 10
    /function mcaml:driver
@@ -238,8 +238,8 @@ This is the gate that catches what `sim.py` cannot:
 ## Troubleshooting
 
 - **`/reload` reports a pack error.** Inspect
-  `<save>/datapacks/mcaml_test/pack.mcmeta` — it should be the exact
-  literal from `tools/pack_datapack.py::PACK_MCMETA`. If you've edited
+  `<save>/datapacks/mcaml_test/pack.mcmeta` — it should match
+  `tools/pack_datapack.py::pack_mcmeta()`. If you've edited
   the script, re-pack from a clean `build/`.
 - **`$ret` reads as `0` or is missing.** Check
   `/scoreboard objectives list` for `vars`. If it's missing, `init`
