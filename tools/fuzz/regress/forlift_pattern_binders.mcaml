@@ -1,0 +1,34 @@
+(* Fuzzer finding (tools/fuzz): For_lift typed every match-pattern binder
+   as int when threading its env, so a for loop capturing a bool / list /
+   ADT / tuple binder got an `int` capture param and the program failed
+   to compile ("App f__for1: arg type mismatch (cannot unify bool with
+   int)"). *)
+
+type shape = Dot | Box of int * int
+
+fun bool_binder(p0: int, p1: int, p2: int): int =
+  let r = ref 0 in
+  (match (p0, p0 > 2) with
+   | (x, big) -> for i = 0 to 3 do (if big then r := !r + x else r := !r - 1) done);
+  !r
+(* expect: bool_binder(5, 0, 0) ret=15 say= *)
+(* expect: bool_binder(1, 0, 0) ret=-3 say= *)
+
+fun len(l: list): int = match l with | [] -> 0 | h :: t -> 1 + len(t)
+
+fun list_binder(p0: int, p1: int, p2: int): int =
+  let r = ref 0 in
+  (match [p0; p1; p2] with
+   | [] -> ()
+   | h :: t -> for i = 0 to 2 do r := !r + h + len(t) done);
+  !r
+(* expect: list_binder(4, 0, 0) ret=12 say= *)
+
+fun area(s: shape): int = match s with | Dot -> 1 | Box(w, h) -> w * h
+
+fun adt_binder(p0: int, p1: int, p2: int): int =
+  let r = ref 0 in
+  (match (Box(p0, p1), p2) with
+   | (s, k) -> for i = 0 to k do r := !r + area(s) done);
+  !r
+(* expect: adt_binder(2, 3, 2) ret=12 say= *)
