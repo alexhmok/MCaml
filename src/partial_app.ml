@@ -110,3 +110,6 @@ let run (program : def list) : def list =
   List.map (function
     | Fun (name, params, ret, body) -> Fun (name, params, ret, rw m body)
     | d -> d) program
+
+(* Restart temp numbering (language server re-analysis). *)
+let reset () = counter := 0

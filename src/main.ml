@@ -110,70 +110,9 @@ let register_type_decls program =
     | _ -> ()
   ) program
 
-(* Phase G: collect top-level `val` definitions as globals. v1 scope:
-   each val's RHS must be an `Array [...]` literal with int-constant
-   elements (no runtime computation). The val's stable aid is
-   `__g_<name>`; typing and knormal are seeded with the binding
-   before Phase 1 runs so every function body that references the
-   name resolves through the global env. The concatenated init
-   commands are emitted as a synthetic `__globals_init.mcfunction`
-   that real Minecraft runs at datapack load (wired by
-   tools/pack_datapack.py), and that sim test harnesses must run
-   explicitly before the function under test. *)
-let collect_globals program : (string * typ * int list) list =
-  let globals : (string * typ * int list) list =
-    List.filter_map (fun d ->
-      match (match d with
-             | Val (n, e) -> Val (n, Ast.strip_loc e)
-             | d -> d) with
-      | Val (name, Array elems) ->
-          (* Infer element type from the literals: if any element is
-             a Float literal, the val is TArrStatic(TFloat, n);
-             otherwise TArrStatic(TInt, n). The runtime representation
-             is identical per §12.1 — 32-bit ints in storage — but
-             the declared element type matters for typing downstream,
-             because TFloat subscripts return TFloat which can flow
-             into fmul/fdiv/etc. without an explicit coercion. *)
-          let has_float = List.exists (fun e ->
-            match e with Float _ -> true | _ -> false) elems
-          in
-          let elt_ty = if has_float then TFloat else TInt in
-          let ints = List.map (fun e ->
-            match e with
-            | Int i -> i
-            | Float f ->
-                (* Apply the same Q16.16 encoding knormal uses for
-                   float literals so a `val lut = [| 1.5; 2.5 |]`
-                   produces the expected encoded ints in storage. *)
-                let scaled = Float.round (f *. 65536.0) in
-                if scaled < -2147483648.0 || scaled > 2147483647.0 then
-                  failwith
-                    (Printf.sprintf
-                       "mcaml: global val %s: float literal %g out of \
-                        Q16.16 range" name f);
-                int_of_float scaled
-            | _ ->
-                failwith
-                  (Printf.sprintf
-                     "mcaml: global val %s: element is not an int/float \
-                      literal (v1 supports constant literals only)" name)
-          ) elems in
-          Some (name, TArrStatic (elt_ty, List.length ints), ints)
-      | Val (name, _) ->
-          failwith
-            (Printf.sprintf
-               "mcaml: global val %s: RHS must be an array literal \
-                `[| ... |]` in v1" name)
-      | Fun _ | TypeDecl _ | RecordDecl _ -> None
-    ) program
-  in
-  List.iter (fun (name, ty, ints) ->
-    let aid = "__g_" ^ name in
-    let length = List.length ints in
-    Typing.register_global_val name ty;
-    Knormal.register_global_array name aid length
-  ) globals;
-  globals
+(* Phase G: top-level `val`s — see global_vals.ml (shared with the
+   language server). *)
+let collect_globals = Global_vals.collect
 
 (* Phase 1a (E4): type every user-written Fun in source order —
    check bodies against declared/omitted return types and

@@ -336,3 +336,9 @@ let instantiate_fun (qs, params, ret) : typ list * typ =
     let mapping = List.map (fun q -> (q, fresh_tvar ())) qs in
     (List.map (copy_with mapping) params, copy_with mapping ret)
   end
+
+(* Forget generalized schemes and tvar display names (re-analysis in
+   one process; see Typing.reset). *)
+let reset_state () : unit =
+  tvar_names := [];
+  Hashtbl.reset fun_schemes

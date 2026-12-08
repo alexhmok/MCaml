@@ -72,3 +72,11 @@ let loc_of_exn (e : exn) : t option =
    lines are removed (verify_canary.py checks it): markers must never
    change an optimization decision. *)
 let debug_info : bool = Sys.getenv_opt "MCAML_DEBUG_INFO" = Some "1"
+
+(* Forget the line map, file name and error attribution (language
+   server re-analysis in one process). *)
+let reset () : unit =
+  line_map := [||];
+  default_file := "<stdin>";
+  current := None;
+  last_exn := None

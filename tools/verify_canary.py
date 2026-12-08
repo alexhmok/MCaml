@@ -192,6 +192,11 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # 6d: language server driven over stdio (lsp/mcaml_lsp.exe).
+    d = subprocess.run(["python3", "tools/test_lsp.py"], capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
                        capture_output=True)

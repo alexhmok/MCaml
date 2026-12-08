@@ -373,3 +373,8 @@ let lift_def (d : def) : def list =
 
 let run (prog : program) : program =
   List.concat_map lift_def prog
+
+(* Restart helper numbering and forget captures (language server). *)
+let reset () =
+  counter := 0;
+  Hashtbl.reset ref_captures

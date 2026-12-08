@@ -13,6 +13,8 @@
  (depends
   (ocaml (>= 4.14))
   (alcotest :with-test)
+  ; JSON for the language server (lsp/mcaml_lsp.exe)
+  (yojson (>= 2.0))
   ; menhir/ocamllex output (lexer.ml, parser.ml/.mli) is checked in;
   ; menhir is only needed when modifying parser.mly, hence :dev
   (menhir :dev)))

@@ -27,3 +27,6 @@ val loc_of_exn : exn -> t option
 
 (* MCAML_DEBUG_INFO=1: emit source-line markers (see srcloc.ml). *)
 val debug_info : bool
+
+(* Forget line map, default file and recorded exception locations. *)
+val reset : unit -> unit
