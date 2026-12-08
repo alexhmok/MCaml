@@ -875,7 +875,7 @@ and 's _menhir_cell0_PLUSDOT =
   | MenhirCell0_PLUSDOT of 's * Lexing.position
 
 and ('s, 'r) _menhir_cell1_PUB = 
-  | MenhirCell1_PUB of 's * ('s, 'r) _menhir_state
+  | MenhirCell1_PUB of 's * ('s, 'r) _menhir_state * Lexing.position
 
 and ('s, 'r) _menhir_cell1_REF = 
   | MenhirCell1_REF of 's * ('s, 'r) _menhir_state * Lexing.position
@@ -925,7 +925,7 @@ and _menhir_box_prog =
 let _menhir_action_001 =
   fun () ->
     (
-# 428 "parser.mly"
+# 430 "parser.mly"
     ( [] )
 # 931 "parser.ml"
      : 
@@ -937,7 +937,7 @@ let _menhir_action_001 =
 let _menhir_action_002 =
   fun l ->
     (
-# 429 "parser.mly"
+# 431 "parser.mly"
                           ( l )
 # 943 "parser.ml"
      : 
@@ -949,7 +949,7 @@ let _menhir_action_002 =
 let _menhir_action_003 =
   fun i ->
     (
-# 389 "parser.mly"
+# 391 "parser.mly"
             ( PInt i )
 # 955 "parser.ml"
      : 
@@ -961,7 +961,7 @@ let _menhir_action_003 =
 let _menhir_action_004 =
   fun i ->
     (
-# 390 "parser.mly"
+# 392 "parser.mly"
                   ( PInt (-i) )
 # 967 "parser.ml"
      : 
@@ -973,7 +973,7 @@ let _menhir_action_004 =
 let _menhir_action_005 =
   fun name ->
     (
-# 391 "parser.mly"
+# 393 "parser.mly"
               ( pattern_of_id name )
 # 979 "parser.ml"
      : 
@@ -985,7 +985,7 @@ let _menhir_action_005 =
 let _menhir_action_006 =
   fun name ps ->
     (
-# 393 "parser.mly"
+# 395 "parser.mly"
       ( if not (is_ctor_name name) then
           failwith (Printf.sprintf
             "pattern %s(...): only constructors (Capitalized) can take \
@@ -1001,7 +1001,7 @@ let _menhir_action_006 =
 let _menhir_action_007 =
   fun () ->
     (
-# 398 "parser.mly"
+# 400 "parser.mly"
                   ( PNil )
 # 1007 "parser.ml"
      : 
@@ -1013,7 +1013,7 @@ let _menhir_action_007 =
 let _menhir_action_008 =
   fun p ->
     (
-# 399 "parser.mly"
+# 401 "parser.mly"
                               ( p )
 # 1019 "parser.ml"
      : 
@@ -1025,7 +1025,7 @@ let _menhir_action_008 =
 let _menhir_action_009 =
   fun p ps ->
     (
-# 402 "parser.mly"
+# 404 "parser.mly"
                                                             ( PTuple (p :: ps) )
 # 1031 "parser.ml"
      : 
@@ -1037,7 +1037,7 @@ let _menhir_action_009 =
 let _menhir_action_010 =
   fun fields ->
     (
-# 405 "parser.mly"
+# 407 "parser.mly"
                                              ( PRecord fields )
 # 1043 "parser.ml"
      : 
@@ -1049,7 +1049,7 @@ let _menhir_action_010 =
 let _menhir_action_011 =
   fun f ->
     (
-# 436 "parser.mly"
+# 438 "parser.mly"
               ( Abs f )
 # 1055 "parser.ml"
      : 
@@ -1061,7 +1061,7 @@ let _menhir_action_011 =
 let _menhir_action_012 =
   fun i ->
     (
-# 437 "parser.mly"
+# 439 "parser.mly"
               ( Abs (float_of_int i) )
 # 1067 "parser.ml"
      : 
@@ -1073,7 +1073,7 @@ let _menhir_action_012 =
 let _menhir_action_013 =
   fun f ->
     (
-# 438 "parser.mly"
+# 440 "parser.mly"
                     ( Abs (-.f) )
 # 1079 "parser.ml"
      : 
@@ -1085,7 +1085,7 @@ let _menhir_action_013 =
 let _menhir_action_014 =
   fun i ->
     (
-# 439 "parser.mly"
+# 441 "parser.mly"
                     ( Abs (float_of_int (-i)) )
 # 1091 "parser.ml"
      : 
@@ -1097,7 +1097,7 @@ let _menhir_action_014 =
 let _menhir_action_015 =
   fun () ->
     (
-# 440 "parser.mly"
+# 442 "parser.mly"
               ( Rel None )
 # 1103 "parser.ml"
      : 
@@ -1109,7 +1109,7 @@ let _menhir_action_015 =
 let _menhir_action_016 =
   fun f ->
     (
-# 441 "parser.mly"
+# 443 "parser.mly"
                     ( Rel (Some f) )
 # 1115 "parser.ml"
      : 
@@ -1121,7 +1121,7 @@ let _menhir_action_016 =
 let _menhir_action_017 =
   fun i ->
     (
-# 442 "parser.mly"
+# 444 "parser.mly"
                     ( Rel (Some (float_of_int i)) )
 # 1127 "parser.ml"
      : 
@@ -1133,7 +1133,7 @@ let _menhir_action_017 =
 let _menhir_action_018 =
   fun f ->
     (
-# 443 "parser.mly"
+# 445 "parser.mly"
                           ( Rel (Some (-.f)) )
 # 1139 "parser.ml"
      : 
@@ -1145,7 +1145,7 @@ let _menhir_action_018 =
 let _menhir_action_019 =
   fun i ->
     (
-# 444 "parser.mly"
+# 446 "parser.mly"
                           ( Rel (Some (float_of_int (-i))) )
 # 1151 "parser.ml"
      : 
@@ -1157,7 +1157,7 @@ let _menhir_action_019 =
 let _menhir_action_020 =
   fun () ->
     (
-# 445 "parser.mly"
+# 447 "parser.mly"
               ( Local None )
 # 1163 "parser.ml"
      : 
@@ -1169,7 +1169,7 @@ let _menhir_action_020 =
 let _menhir_action_021 =
   fun f ->
     (
-# 446 "parser.mly"
+# 448 "parser.mly"
                     ( Local (Some f) )
 # 1175 "parser.ml"
      : 
@@ -1181,7 +1181,7 @@ let _menhir_action_021 =
 let _menhir_action_022 =
   fun i ->
     (
-# 447 "parser.mly"
+# 449 "parser.mly"
                     ( Local (Some (float_of_int i)) )
 # 1187 "parser.ml"
      : 
@@ -1193,7 +1193,7 @@ let _menhir_action_022 =
 let _menhir_action_023 =
   fun f ->
     (
-# 448 "parser.mly"
+# 450 "parser.mly"
                           ( Local (Some (-.f)) )
 # 1199 "parser.ml"
      : 
@@ -1205,7 +1205,7 @@ let _menhir_action_023 =
 let _menhir_action_024 =
   fun i ->
     (
-# 449 "parser.mly"
+# 451 "parser.mly"
                           ( Local (Some (float_of_int (-i))) )
 # 1211 "parser.ml"
      : 
@@ -1217,7 +1217,7 @@ let _menhir_action_024 =
 let _menhir_action_025 =
   fun name ->
     (
-# 171 "parser.mly"
+# 173 "parser.mly"
               ( (name, []) )
 # 1223 "parser.ml"
      : 
@@ -1229,7 +1229,7 @@ let _menhir_action_025 =
 let _menhir_action_026 =
   fun name ts ->
     (
-# 172 "parser.mly"
+# 174 "parser.mly"
                                 ( (name, ts) )
 # 1235 "parser.ml"
      : 
@@ -1241,7 +1241,7 @@ let _menhir_action_026 =
 let _menhir_action_027 =
   fun c ->
     (
-# 167 "parser.mly"
+# 169 "parser.mly"
              ( [c] )
 # 1247 "parser.ml"
      : 
@@ -1253,7 +1253,7 @@ let _menhir_action_027 =
 let _menhir_action_028 =
   fun c rest ->
     (
-# 168 "parser.mly"
+# 170 "parser.mly"
                                   ( c :: rest )
 # 1259 "parser.ml"
      : 
@@ -1265,7 +1265,7 @@ let _menhir_action_028 =
 let _menhir_action_029 =
   fun t ->
     (
-# 179 "parser.mly"
+# 181 "parser.mly"
                  ( [t] )
 # 1271 "parser.ml"
      : 
@@ -1277,7 +1277,7 @@ let _menhir_action_029 =
 let _menhir_action_030 =
   fun rest t ->
     (
-# 180 "parser.mly"
+# 182 "parser.mly"
                                         ( t :: rest )
 # 1283 "parser.ml"
      : 
@@ -1311,836 +1311,838 @@ let _menhir_action_032 =
     )
 
 let _menhir_action_033 =
-  fun d ->
+  fun _startpos__1_ d ->
+    let _startpos = _startpos__1_ in
     (
-# 138 "parser.mly"
+# 139 "parser.mly"
     ( (match d with
-       | Fun (name, _, _, _) -> Ast.pub_funs := name :: !Ast.pub_funs
+       | Fun (name, _, _, _) ->
+           Ast.pub_funs := (name, Srcloc.of_lexpos _startpos) :: !Ast.pub_funs
        | _ -> ());
       d )
-# 1322 "parser.ml"
+# 1324 "parser.ml"
      : 
 # 61 "parser.mly"
       (Ast.def)
-# 1326 "parser.ml"
+# 1328 "parser.ml"
     )
 
 let _menhir_action_034 =
   fun ctors name ->
     (
-# 143 "parser.mly"
+# 145 "parser.mly"
     ( TypeDecl(name, [], ctors) )
-# 1334 "parser.ml"
+# 1336 "parser.ml"
      : 
 # 61 "parser.mly"
       (Ast.def)
-# 1338 "parser.ml"
+# 1340 "parser.ml"
     )
 
 let _menhir_action_035 =
   fun ctors name tv ->
     (
-# 148 "parser.mly"
+# 150 "parser.mly"
     ( TypeDecl(name, [strip_tyvar tv], ctors) )
-# 1346 "parser.ml"
+# 1348 "parser.ml"
      : 
 # 61 "parser.mly"
       (Ast.def)
-# 1350 "parser.ml"
+# 1352 "parser.ml"
     )
 
 let _menhir_action_036 =
   fun ctors name tvs ->
     (
-# 152 "parser.mly"
+# 154 "parser.mly"
     ( TypeDecl(name, List.map strip_tyvar tvs, ctors) )
-# 1358 "parser.ml"
+# 1360 "parser.ml"
      : 
 # 61 "parser.mly"
       (Ast.def)
-# 1362 "parser.ml"
+# 1364 "parser.ml"
     )
 
 let _menhir_action_037 =
   fun fields name ->
     (
-# 156 "parser.mly"
+# 158 "parser.mly"
     ( RecordDecl(name, fields) )
-# 1370 "parser.ml"
+# 1372 "parser.ml"
      : 
 # 61 "parser.mly"
       (Ast.def)
-# 1374 "parser.ml"
+# 1376 "parser.ml"
     )
 
 let _menhir_action_038 =
   fun i ->
     (
-# 272 "parser.mly"
+# 274 "parser.mly"
             ( Int i )
-# 1382 "parser.ml"
+# 1384 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1386 "parser.ml"
+# 1388 "parser.ml"
     )
 
 let _menhir_action_039 =
   fun f ->
     (
-# 273 "parser.mly"
+# 275 "parser.mly"
               ( Float f )
-# 1394 "parser.ml"
+# 1396 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1398 "parser.ml"
+# 1400 "parser.ml"
     )
 
 let _menhir_action_040 =
   fun () ->
     (
-# 274 "parser.mly"
+# 276 "parser.mly"
          ( Bool true )
-# 1406 "parser.ml"
+# 1408 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1410 "parser.ml"
+# 1412 "parser.ml"
     )
 
 let _menhir_action_041 =
   fun () ->
     (
-# 275 "parser.mly"
+# 277 "parser.mly"
           ( Bool false )
-# 1418 "parser.ml"
+# 1420 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1422 "parser.ml"
+# 1424 "parser.ml"
     )
 
 let _menhir_action_042 =
   fun s ->
     (
-# 276 "parser.mly"
+# 278 "parser.mly"
                ( Str s )
-# 1430 "parser.ml"
+# 1432 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1434 "parser.ml"
+# 1436 "parser.ml"
     )
 
 let _menhir_action_043 =
   fun id ->
     (
-# 277 "parser.mly"
+# 279 "parser.mly"
             ( Var id )
-# 1442 "parser.ml"
+# 1444 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1446 "parser.ml"
+# 1448 "parser.ml"
     )
 
 let _menhir_action_044 =
   fun sel ->
     (
-# 278 "parser.mly"
+# 280 "parser.mly"
                    ( Selector sel )
-# 1454 "parser.ml"
+# 1456 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1458 "parser.ml"
+# 1460 "parser.ml"
     )
 
 let _menhir_action_045 =
   fun x y z ->
     (
-# 281 "parser.mly"
+# 283 "parser.mly"
     ( Coord(x, y, z) )
-# 1466 "parser.ml"
+# 1468 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1470 "parser.ml"
+# 1472 "parser.ml"
     )
 
 let _menhir_action_046 =
   fun _startpos__1_ s ->
     let _startpos = _startpos__1_ in
     (
-# 284 "parser.mly"
+# 286 "parser.mly"
                    ( at _startpos (Command s) )
-# 1479 "parser.ml"
+# 1481 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1483 "parser.ml"
+# 1485 "parser.ml"
     )
 
 let _menhir_action_047 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 452 "parser.mly"
+# 454 "parser.mly"
          ( Add )
-# 1491 "parser.ml"
+# 1493 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1497 "parser.ml"
+# 1499 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1501 "parser.ml"
+# 1503 "parser.ml"
     )
 
 let _menhir_action_048 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 452 "parser.mly"
+# 454 "parser.mly"
                          ( Sub )
-# 1509 "parser.ml"
+# 1511 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1515 "parser.ml"
+# 1517 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1519 "parser.ml"
+# 1521 "parser.ml"
     )
 
 let _menhir_action_049 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 452 "parser.mly"
+# 454 "parser.mly"
                                          ( Mult )
-# 1527 "parser.ml"
+# 1529 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1533 "parser.ml"
+# 1535 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1537 "parser.ml"
+# 1539 "parser.ml"
     )
 
 let _menhir_action_050 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 452 "parser.mly"
+# 454 "parser.mly"
                                                         ( Div )
-# 1545 "parser.ml"
+# 1547 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1551 "parser.ml"
+# 1553 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1555 "parser.ml"
+# 1557 "parser.ml"
     )
 
 let _menhir_action_051 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 452 "parser.mly"
+# 454 "parser.mly"
                                                                           ( Mod )
-# 1563 "parser.ml"
+# 1565 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1569 "parser.ml"
+# 1571 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1573 "parser.ml"
+# 1575 "parser.ml"
     )
 
 let _menhir_action_052 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 453 "parser.mly"
+# 455 "parser.mly"
             ( FAdd )
-# 1581 "parser.ml"
+# 1583 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1587 "parser.ml"
+# 1589 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1591 "parser.ml"
+# 1593 "parser.ml"
     )
 
 let _menhir_action_053 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 453 "parser.mly"
+# 455 "parser.mly"
                                 ( FSub )
-# 1599 "parser.ml"
+# 1601 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1605 "parser.ml"
+# 1607 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1609 "parser.ml"
+# 1611 "parser.ml"
     )
 
 let _menhir_action_054 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 453 "parser.mly"
+# 455 "parser.mly"
                                                     ( FMult )
-# 1617 "parser.ml"
+# 1619 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1623 "parser.ml"
+# 1625 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1627 "parser.ml"
+# 1629 "parser.ml"
     )
 
 let _menhir_action_055 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 453 "parser.mly"
+# 455 "parser.mly"
                                                                        ( FDiv )
-# 1635 "parser.ml"
+# 1637 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1641 "parser.ml"
+# 1643 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1645 "parser.ml"
+# 1647 "parser.ml"
     )
 
 let _menhir_action_056 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 454 "parser.mly"
+# 456 "parser.mly"
           ( Eq )
-# 1653 "parser.ml"
+# 1655 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1659 "parser.ml"
+# 1661 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1663 "parser.ml"
+# 1665 "parser.ml"
     )
 
 let _menhir_action_057 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 454 "parser.mly"
+# 456 "parser.mly"
                        ( Neq )
-# 1671 "parser.ml"
+# 1673 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1677 "parser.ml"
+# 1679 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1681 "parser.ml"
+# 1683 "parser.ml"
     )
 
 let _menhir_action_058 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 454 "parser.mly"
+# 456 "parser.mly"
                                     ( Lt )
-# 1689 "parser.ml"
+# 1691 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1695 "parser.ml"
+# 1697 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1699 "parser.ml"
+# 1701 "parser.ml"
     )
 
 let _menhir_action_059 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 454 "parser.mly"
+# 456 "parser.mly"
                                                 ( Gt )
-# 1707 "parser.ml"
+# 1709 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1713 "parser.ml"
+# 1715 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1717 "parser.ml"
+# 1719 "parser.ml"
     )
 
 let _menhir_action_060 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 454 "parser.mly"
+# 456 "parser.mly"
                                                              ( Leq )
-# 1725 "parser.ml"
+# 1727 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1731 "parser.ml"
+# 1733 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1735 "parser.ml"
+# 1737 "parser.ml"
     )
 
 let _menhir_action_061 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 454 "parser.mly"
+# 456 "parser.mly"
                                                                            ( Geq )
-# 1743 "parser.ml"
+# 1745 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1749 "parser.ml"
+# 1751 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1753 "parser.ml"
+# 1755 "parser.ml"
     )
 
 let _menhir_action_062 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 455 "parser.mly"
+# 457 "parser.mly"
         ( And )
-# 1761 "parser.ml"
+# 1763 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1767 "parser.ml"
+# 1769 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1771 "parser.ml"
+# 1773 "parser.ml"
     )
 
 let _menhir_action_063 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 455 "parser.mly"
+# 457 "parser.mly"
                      ( Or )
-# 1779 "parser.ml"
+# 1781 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
-# 286 "parser.mly"
+# 288 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 1785 "parser.ml"
+# 1787 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1789 "parser.ml"
+# 1791 "parser.ml"
     )
 
 let _menhir_action_064 =
   fun _startpos__2_ e1 e2 ->
     (
-# 287 "parser.mly"
+# 289 "parser.mly"
                              ( at _startpos__2_ (Cons(e1, e2)) )
-# 1797 "parser.ml"
+# 1799 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1801 "parser.ml"
+# 1803 "parser.ml"
     )
 
 let _menhir_action_065 =
   fun _startpos__1_ e1 e2 x ->
     let _startpos = _startpos__1_ in
     (
-# 289 "parser.mly"
+# 291 "parser.mly"
                                                     ( at _startpos (Let(x, e1, e2)) )
-# 1810 "parser.ml"
+# 1812 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1814 "parser.ml"
+# 1816 "parser.ml"
     )
 
 let _menhir_action_066 =
   fun _startpos__1_ e1 e2 p ps ->
     let _startpos = _startpos__1_ in
     (
-# 295 "parser.mly"
+# 297 "parser.mly"
       ( at _startpos (Match(e1, [ (PTuple (p :: ps), e2) ])) )
-# 1823 "parser.ml"
+# 1825 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1827 "parser.ml"
+# 1829 "parser.ml"
     )
 
 let _menhir_action_067 =
   fun _startpos__1_ cond e1 e2 ->
     let _startpos = _startpos__1_ in
     (
-# 296 "parser.mly"
+# 298 "parser.mly"
                                                  ( at _startpos (If(cond, e1, e2)) )
-# 1836 "parser.ml"
+# 1838 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1840 "parser.ml"
+# 1842 "parser.ml"
     )
 
 let _menhir_action_068 =
   fun _startpos_func_ args func ->
     let _startpos = _startpos_func_ in
     (
-# 298 "parser.mly"
+# 300 "parser.mly"
                                             ( at _startpos (App(func, args)) )
-# 1849 "parser.ml"
+# 1851 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1853 "parser.ml"
+# 1855 "parser.ml"
     )
 
 let _menhir_action_069 =
   fun _startpos_func_ arg func ->
     (
-# 301 "parser.mly"
+# 303 "parser.mly"
     ( at _startpos_func_ (App(func, [arg])) )
-# 1861 "parser.ml"
+# 1863 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1865 "parser.ml"
+# 1867 "parser.ml"
     )
 
 let _menhir_action_070 =
   fun _startpos_func_ arg func other_args ->
     (
-# 303 "parser.mly"
+# 305 "parser.mly"
     ( at _startpos_func_ (App(func, arg :: other_args)) )
-# 1873 "parser.ml"
+# 1875 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1877 "parser.ml"
+# 1879 "parser.ml"
     )
 
 let _menhir_action_071 =
   fun e ->
     (
-# 305 "parser.mly"
+# 307 "parser.mly"
                                ( e )
-# 1885 "parser.ml"
+# 1887 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1889 "parser.ml"
+# 1891 "parser.ml"
     )
 
 let _menhir_action_072 =
   fun () ->
     (
-# 306 "parser.mly"
+# 308 "parser.mly"
                   ( Unit )
-# 1897 "parser.ml"
+# 1899 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1901 "parser.ml"
+# 1903 "parser.ml"
     )
 
 let _menhir_action_073 =
   fun _startpos__1_ e rest ->
     let _startpos = _startpos__1_ in
     (
-# 310 "parser.mly"
+# 312 "parser.mly"
                                                           ( at _startpos (Tuple (e :: rest)) )
-# 1910 "parser.ml"
+# 1912 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1914 "parser.ml"
+# 1916 "parser.ml"
     )
 
 let _menhir_action_074 =
   fun _startpos__1_ fields ->
     let _startpos = _startpos__1_ in
     (
-# 313 "parser.mly"
+# 315 "parser.mly"
                                               ( at _startpos (Record fields) )
-# 1923 "parser.ml"
+# 1925 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1927 "parser.ml"
+# 1929 "parser.ml"
     )
 
 let _menhir_action_075 =
   fun _startpos_field_ e field ->
     (
-# 314 "parser.mly"
+# 316 "parser.mly"
                             ( at _startpos_field_ (Field(e, field)) )
-# 1935 "parser.ml"
+# 1937 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1939 "parser.ml"
+# 1941 "parser.ml"
     )
 
 let _menhir_action_076 =
   fun _startpos__1_ e ->
     let _startpos = _startpos__1_ in
     (
-# 316 "parser.mly"
+# 318 "parser.mly"
                  ( at _startpos (Ref e) )
-# 1948 "parser.ml"
+# 1950 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1952 "parser.ml"
+# 1954 "parser.ml"
     )
 
 let _menhir_action_077 =
   fun _startpos__1_ e ->
     let _startpos = _startpos__1_ in
     (
-# 317 "parser.mly"
+# 319 "parser.mly"
                   ( at _startpos (Deref e) )
-# 1961 "parser.ml"
+# 1963 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1965 "parser.ml"
+# 1967 "parser.ml"
     )
 
 let _menhir_action_078 =
   fun _startpos__1_ e ->
     let _startpos = _startpos__1_ in
     (
-# 321 "parser.mly"
+# 323 "parser.mly"
                                        ( at _startpos (BinOp(FSub, Float 0.0, e)) )
-# 1974 "parser.ml"
+# 1976 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1978 "parser.ml"
+# 1980 "parser.ml"
     )
 
 let _menhir_action_079 =
   fun _startpos__1_ e ->
     let _startpos = _startpos__1_ in
     (
-# 329 "parser.mly"
+# 331 "parser.mly"
     ( match e with
       | Int i -> Int (-i)
       | Float f -> Float (-.f)
       | e -> at _startpos (BinOp(Sub, Int 0, e)) )
-# 1990 "parser.ml"
+# 1992 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 1994 "parser.ml"
+# 1996 "parser.ml"
     )
 
 let _menhir_action_080 =
   fun _startpos__2_ e1 e2 ->
     (
-# 333 "parser.mly"
+# 335 "parser.mly"
                               ( at _startpos__2_ (RefSet(e1, e2)) )
-# 2002 "parser.ml"
+# 2004 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2006 "parser.ml"
+# 2008 "parser.ml"
     )
 
 let _menhir_action_081 =
   fun _startpos__1_ body hi i lo ->
     let _startpos = _startpos__1_ in
     (
-# 334 "parser.mly"
+# 336 "parser.mly"
                                                                     ( at _startpos (For(i, lo, hi, body)) )
-# 2015 "parser.ml"
+# 2017 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2019 "parser.ml"
+# 2021 "parser.ml"
     )
 
 let _menhir_action_082 =
   fun _startpos__1_ elems ->
     let _startpos = _startpos__1_ in
     (
-# 336 "parser.mly"
+# 338 "parser.mly"
                                      ( at _startpos (Array elems) )
-# 2028 "parser.ml"
+# 2030 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2032 "parser.ml"
+# 2034 "parser.ml"
     )
 
 let _menhir_action_083 =
   fun () ->
     (
-# 337 "parser.mly"
+# 339 "parser.mly"
                   ( Nil )
-# 2040 "parser.ml"
+# 2042 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2044 "parser.ml"
+# 2046 "parser.ml"
     )
 
 let _menhir_action_084 =
   fun _startpos__1_ elems ->
     let _startpos = _startpos__1_ in
     (
-# 339 "parser.mly"
+# 341 "parser.mly"
       ( at _startpos (List.fold_right (fun h t -> Cons(h, t)) elems Nil) )
-# 2053 "parser.ml"
+# 2055 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2057 "parser.ml"
+# 2059 "parser.ml"
     )
 
 let _menhir_action_085 =
   fun _startpos__2_ e i ->
     (
-# 340 "parser.mly"
+# 342 "parser.mly"
                                     ( at _startpos__2_ (Index1(e, i)) )
-# 2065 "parser.ml"
+# 2067 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2069 "parser.ml"
+# 2071 "parser.ml"
     )
 
 let _menhir_action_086 =
   fun _startpos__2_ e i j ->
     (
-# 341 "parser.mly"
+# 343 "parser.mly"
                                                    ( at _startpos__2_ (Index2(e, i, j)) )
-# 2077 "parser.ml"
+# 2079 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2081 "parser.ml"
+# 2083 "parser.ml"
     )
 
 let _menhir_action_087 =
   fun _startpos__1_ body ->
     let _startpos = _startpos__1_ in
     (
-# 343 "parser.mly"
+# 345 "parser.mly"
                                                                  ( at _startpos (Region (ref TUnit, body)) )
-# 2090 "parser.ml"
+# 2092 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2094 "parser.ml"
+# 2096 "parser.ml"
     )
 
 let _menhir_action_088 =
   fun _startpos__1_ body params ->
     let _startpos = _startpos__1_ in
     (
-# 362 "parser.mly"
+# 364 "parser.mly"
     ( at _startpos (Lambda (params, body)) )
-# 2103 "parser.ml"
+# 2105 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2107 "parser.ml"
+# 2109 "parser.ml"
     )
 
 let _menhir_action_089 =
   fun _startpos__1_ arms e ->
     let _startpos = _startpos__1_ in
     (
-# 364 "parser.mly"
+# 366 "parser.mly"
                                                       ( at _startpos (Match(e, arms)) )
-# 2116 "parser.ml"
+# 2118 "parser.ml"
      : 
 # 64 "parser.mly"
       (Ast.expr)
-# 2120 "parser.ml"
+# 2122 "parser.ml"
     )
 
 let _menhir_action_090 =
   fun () ->
     (
-# 420 "parser.mly"
+# 422 "parser.mly"
     ( [] )
-# 2128 "parser.ml"
+# 2130 "parser.ml"
      : 
 # 78 "parser.mly"
       (Ast.expr list)
-# 2132 "parser.ml"
+# 2134 "parser.ml"
     )
 
 let _menhir_action_091 =
   fun l ->
     (
-# 421 "parser.mly"
+# 423 "parser.mly"
                                 ( l )
-# 2140 "parser.ml"
+# 2142 "parser.ml"
      : 
 # 78 "parser.mly"
       (Ast.expr list)
-# 2144 "parser.ml"
+# 2146 "parser.ml"
     )
 
 let _menhir_action_092 =
@@ -2148,11 +2150,11 @@ let _menhir_action_092 =
     (
 # 123 "parser.mly"
     ( Fun(name, params, ret_type, body) )
-# 2152 "parser.ml"
+# 2154 "parser.ml"
      : 
 # 62 "parser.mly"
       (Ast.def)
-# 2156 "parser.ml"
+# 2158 "parser.ml"
     )
 
 let _menhir_action_093 =
@@ -2160,11 +2162,11 @@ let _menhir_action_093 =
     (
 # 128 "parser.mly"
     ( Fun(name, params, TVar (ref None), body) )
-# 2164 "parser.ml"
+# 2166 "parser.ml"
      : 
 # 62 "parser.mly"
       (Ast.def)
-# 2168 "parser.ml"
+# 2170 "parser.ml"
     )
 
 let _menhir_action_094 =
@@ -2172,11 +2174,11 @@ let _menhir_action_094 =
     (
 # 118 "parser.mly"
     ( [] )
-# 2176 "parser.ml"
+# 2178 "parser.ml"
      : 
 # 63 "parser.mly"
       (Ast.def list)
-# 2180 "parser.ml"
+# 2182 "parser.ml"
     )
 
 let _menhir_action_095 =
@@ -2184,239 +2186,239 @@ let _menhir_action_095 =
     (
 # 119 "parser.mly"
                                           ( d :: rest )
-# 2188 "parser.ml"
+# 2190 "parser.ml"
      : 
 # 63 "parser.mly"
       (Ast.def list)
-# 2192 "parser.ml"
+# 2194 "parser.ml"
     )
 
 let _menhir_action_096 =
   fun body p ->
     (
-# 376 "parser.mly"
+# 378 "parser.mly"
                                                   ( (p, body) )
-# 2200 "parser.ml"
+# 2202 "parser.ml"
      : 
 # 84 "parser.mly"
       (Ast.pattern * Ast.expr)
-# 2204 "parser.ml"
+# 2206 "parser.ml"
     )
 
 let _menhir_action_097 =
   fun a ->
     (
-# 367 "parser.mly"
+# 369 "parser.mly"
                                   ( [a] )
-# 2212 "parser.ml"
+# 2214 "parser.ml"
      : 
 # 83 "parser.mly"
       ((Ast.pattern * Ast.expr) list)
-# 2216 "parser.ml"
+# 2218 "parser.ml"
     )
 
 let _menhir_action_098 =
   fun a rest ->
     (
-# 368 "parser.mly"
+# 370 "parser.mly"
                                         ( a :: rest )
-# 2224 "parser.ml"
+# 2226 "parser.ml"
      : 
 # 83 "parser.mly"
       ((Ast.pattern * Ast.expr) list)
-# 2228 "parser.ml"
+# 2230 "parser.ml"
     )
 
 let _menhir_action_099 =
   fun e ->
     (
-# 432 "parser.mly"
+# 434 "parser.mly"
              ( [e] )
-# 2236 "parser.ml"
+# 2238 "parser.ml"
      : 
 # 77 "parser.mly"
       (Ast.expr list)
-# 2240 "parser.ml"
+# 2242 "parser.ml"
     )
 
 let _menhir_action_100 =
   fun e rest ->
     (
-# 433 "parser.mly"
+# 435 "parser.mly"
                                             ( e :: rest )
-# 2248 "parser.ml"
+# 2250 "parser.ml"
      : 
 # 77 "parser.mly"
       (Ast.expr list)
-# 2252 "parser.ml"
+# 2254 "parser.ml"
     )
 
 let _menhir_action_101 =
   fun e ->
     (
-# 424 "parser.mly"
+# 426 "parser.mly"
              ( [e] )
-# 2260 "parser.ml"
+# 2262 "parser.ml"
      : 
 # 79 "parser.mly"
       (Ast.expr list)
-# 2264 "parser.ml"
+# 2266 "parser.ml"
     )
 
 let _menhir_action_102 =
   fun e rest ->
     (
-# 425 "parser.mly"
+# 427 "parser.mly"
                                                       ( e :: rest )
-# 2272 "parser.ml"
+# 2274 "parser.ml"
      : 
 # 79 "parser.mly"
       (Ast.expr list)
-# 2276 "parser.ml"
+# 2278 "parser.ml"
     )
 
 let _menhir_action_103 =
   fun p ->
     (
-# 187 "parser.mly"
+# 189 "parser.mly"
               ( [p] )
-# 2284 "parser.ml"
+# 2286 "parser.ml"
      : 
 # 75 "parser.mly"
       ((string * Ast.typ) list)
-# 2288 "parser.ml"
+# 2290 "parser.ml"
     )
 
 let _menhir_action_104 =
   fun p rest ->
     (
-# 188 "parser.mly"
+# 190 "parser.mly"
                                                ( p :: rest )
-# 2296 "parser.ml"
+# 2298 "parser.ml"
      : 
 # 75 "parser.mly"
       ((string * Ast.typ) list)
-# 2300 "parser.ml"
+# 2302 "parser.ml"
     )
 
 let _menhir_action_105 =
   fun () ->
     (
-# 163 "parser.mly"
+# 165 "parser.mly"
     ( () )
-# 2308 "parser.ml"
+# 2310 "parser.ml"
      : 
 # 91 "parser.mly"
       (unit)
-# 2312 "parser.ml"
+# 2314 "parser.ml"
     )
 
 let _menhir_action_106 =
   fun () ->
     (
-# 164 "parser.mly"
+# 166 "parser.mly"
         ( () )
-# 2320 "parser.ml"
+# 2322 "parser.ml"
      : 
 # 91 "parser.mly"
       (unit)
-# 2324 "parser.ml"
+# 2326 "parser.ml"
     )
 
 let _menhir_action_107 =
   fun name t ->
     (
-# 191 "parser.mly"
+# 193 "parser.mly"
                             ( (name, t) )
-# 2332 "parser.ml"
+# 2334 "parser.ml"
      : 
 # 72 "parser.mly"
       ((string * Ast.typ))
-# 2336 "parser.ml"
+# 2338 "parser.ml"
     )
 
 let _menhir_action_108 =
   fun name ->
     (
-# 193 "parser.mly"
+# 195 "parser.mly"
               ( (name, TVar (ref None)) )
-# 2344 "parser.ml"
+# 2346 "parser.ml"
      : 
 # 72 "parser.mly"
       ((string * Ast.typ))
-# 2348 "parser.ml"
+# 2350 "parser.ml"
     )
 
 let _menhir_action_109 =
   fun () ->
     (
-# 183 "parser.mly"
+# 185 "parser.mly"
     ( [] )
-# 2356 "parser.ml"
+# 2358 "parser.ml"
      : 
 # 74 "parser.mly"
       ((string * Ast.typ) list)
-# 2360 "parser.ml"
+# 2362 "parser.ml"
     )
 
 let _menhir_action_110 =
   fun l ->
     (
-# 184 "parser.mly"
+# 186 "parser.mly"
                             ( l )
-# 2368 "parser.ml"
+# 2370 "parser.ml"
      : 
 # 74 "parser.mly"
       ((string * Ast.typ) list)
-# 2372 "parser.ml"
+# 2374 "parser.ml"
     )
 
 let _menhir_action_111 =
   fun p rest ->
     (
-# 385 "parser.mly"
+# 387 "parser.mly"
                                          ( PCons(p, rest) )
-# 2380 "parser.ml"
+# 2382 "parser.ml"
      : 
 # 80 "parser.mly"
       (Ast.pattern)
-# 2384 "parser.ml"
+# 2386 "parser.ml"
     )
 
 let _menhir_action_112 =
   fun p ->
     (
-# 386 "parser.mly"
+# 388 "parser.mly"
                      ( p )
-# 2392 "parser.ml"
+# 2394 "parser.ml"
      : 
 # 80 "parser.mly"
       (Ast.pattern)
-# 2396 "parser.ml"
+# 2398 "parser.ml"
     )
 
 let _menhir_action_113 =
   fun p ->
     (
-# 408 "parser.mly"
+# 410 "parser.mly"
                 ( [p] )
-# 2404 "parser.ml"
+# 2406 "parser.ml"
      : 
 # 82 "parser.mly"
       (Ast.pattern list)
-# 2408 "parser.ml"
+# 2410 "parser.ml"
     )
 
 let _menhir_action_114 =
   fun p rest ->
     (
-# 409 "parser.mly"
+# 411 "parser.mly"
                                                 ( p :: rest )
-# 2416 "parser.ml"
+# 2418 "parser.ml"
      : 
 # 82 "parser.mly"
       (Ast.pattern list)
-# 2420 "parser.ml"
+# 2422 "parser.ml"
     )
 
 let _menhir_action_115 =
@@ -2424,467 +2426,467 @@ let _menhir_action_115 =
     (
 # 115 "parser.mly"
                                       ( definitions )
-# 2428 "parser.ml"
+# 2430 "parser.ml"
      : 
 # 60 "parser.mly"
       (Ast.program)
-# 2432 "parser.ml"
+# 2434 "parser.ml"
     )
 
 let _menhir_action_116 =
   fun f t ->
     (
-# 159 "parser.mly"
+# 161 "parser.mly"
                          ( [(f, t)] )
-# 2440 "parser.ml"
+# 2442 "parser.ml"
      : 
 # 88 "parser.mly"
       ((string * Ast.typ) list)
-# 2444 "parser.ml"
+# 2446 "parser.ml"
     )
 
 let _menhir_action_117 =
   fun f rest t ->
     (
-# 160 "parser.mly"
+# 162 "parser.mly"
                                                              ( (f, t) :: rest )
-# 2452 "parser.ml"
+# 2454 "parser.ml"
      : 
 # 88 "parser.mly"
       ((string * Ast.typ) list)
-# 2456 "parser.ml"
+# 2458 "parser.ml"
     )
 
 let _menhir_action_118 =
   fun e f ->
     (
-# 412 "parser.mly"
+# 414 "parser.mly"
                           ( [(f, e)] )
-# 2464 "parser.ml"
+# 2466 "parser.ml"
      : 
 # 89 "parser.mly"
       ((string * Ast.expr) list)
-# 2468 "parser.ml"
+# 2470 "parser.ml"
     )
 
 let _menhir_action_119 =
   fun e f rest ->
     (
-# 413 "parser.mly"
+# 415 "parser.mly"
                                                               ( (f, e) :: rest )
-# 2476 "parser.ml"
+# 2478 "parser.ml"
      : 
 # 89 "parser.mly"
       ((string * Ast.expr) list)
-# 2480 "parser.ml"
+# 2482 "parser.ml"
     )
 
 let _menhir_action_120 =
   fun f p ->
     (
-# 416 "parser.mly"
+# 418 "parser.mly"
                              ( [(f, p)] )
-# 2488 "parser.ml"
+# 2490 "parser.ml"
      : 
 # 90 "parser.mly"
       ((string * Ast.pattern) list)
-# 2492 "parser.ml"
+# 2494 "parser.ml"
     )
 
 let _menhir_action_121 =
   fun f p rest ->
     (
-# 417 "parser.mly"
+# 419 "parser.mly"
                                                                 ( (f, p) :: rest )
-# 2500 "parser.ml"
+# 2502 "parser.ml"
      : 
 # 90 "parser.mly"
       ((string * Ast.pattern) list)
-# 2504 "parser.ml"
+# 2506 "parser.ml"
     )
 
 let _menhir_action_122 =
   fun e ->
     (
-# 268 "parser.mly"
+# 270 "parser.mly"
                               ( e )
-# 2512 "parser.ml"
+# 2514 "parser.ml"
      : 
 # 65 "parser.mly"
       (Ast.expr)
-# 2516 "parser.ml"
+# 2518 "parser.ml"
     )
 
 let _menhir_action_123 =
   fun e1 e2 ->
     (
-# 269 "parser.mly"
+# 271 "parser.mly"
                                       ( Seq(e1, e2) )
-# 2524 "parser.ml"
+# 2526 "parser.ml"
      : 
 # 65 "parser.mly"
       (Ast.expr)
-# 2528 "parser.ml"
+# 2530 "parser.ml"
     )
 
 let _menhir_action_124 =
   fun t ->
     (
-# 229 "parser.mly"
+# 231 "parser.mly"
                  ( [t] )
-# 2536 "parser.ml"
+# 2538 "parser.ml"
      : 
 # 69 "parser.mly"
       (Ast.typ list)
-# 2540 "parser.ml"
+# 2542 "parser.ml"
     )
 
 let _menhir_action_125 =
   fun rest t ->
     (
-# 230 "parser.mly"
+# 232 "parser.mly"
                                             ( t :: rest )
-# 2548 "parser.ml"
+# 2550 "parser.ml"
      : 
 # 69 "parser.mly"
       (Ast.typ list)
-# 2552 "parser.ml"
+# 2554 "parser.ml"
     )
 
 let _menhir_action_126 =
   fun ret t ->
     (
-# 211 "parser.mly"
+# 213 "parser.mly"
       ( TFun ([(match t with [x] -> x | ts -> TTuple ts)], ret) )
-# 2560 "parser.ml"
+# 2562 "parser.ml"
      : 
 # 67 "parser.mly"
       (Ast.typ)
-# 2564 "parser.ml"
+# 2566 "parser.ml"
     )
 
 let _menhir_action_127 =
   fun ret ->
     (
-# 213 "parser.mly"
+# 215 "parser.mly"
       ( TFun ([], ret) )
-# 2572 "parser.ml"
+# 2574 "parser.ml"
      : 
 # 67 "parser.mly"
       (Ast.typ)
-# 2576 "parser.ml"
+# 2578 "parser.ml"
     )
 
 let _menhir_action_128 =
   fun rest ret t ->
     (
-# 216 "parser.mly"
+# 218 "parser.mly"
       ( TFun (t :: rest, ret) )
-# 2584 "parser.ml"
+# 2586 "parser.ml"
      : 
 # 67 "parser.mly"
       (Ast.typ)
-# 2588 "parser.ml"
+# 2590 "parser.ml"
     )
 
 let _menhir_action_129 =
   fun ts ->
     (
-# 217 "parser.mly"
+# 219 "parser.mly"
                        ( match ts with [t] -> t | ts -> TTuple ts )
-# 2596 "parser.ml"
+# 2598 "parser.ml"
      : 
 # 67 "parser.mly"
       (Ast.typ)
-# 2600 "parser.ml"
+# 2602 "parser.ml"
     )
 
 let _menhir_action_130 =
   fun () ->
     (
-# 233 "parser.mly"
+# 235 "parser.mly"
           ( TInt )
-# 2608 "parser.ml"
+# 2610 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2612 "parser.ml"
+# 2614 "parser.ml"
     )
 
 let _menhir_action_131 =
   fun () ->
     (
-# 234 "parser.mly"
+# 236 "parser.mly"
             ( TFloat )
-# 2620 "parser.ml"
+# 2622 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2624 "parser.ml"
+# 2626 "parser.ml"
     )
 
 let _menhir_action_132 =
   fun () ->
     (
-# 235 "parser.mly"
+# 237 "parser.mly"
            ( TBool )
-# 2632 "parser.ml"
+# 2634 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2636 "parser.ml"
+# 2638 "parser.ml"
     )
 
 let _menhir_action_133 =
   fun () ->
     (
-# 236 "parser.mly"
+# 238 "parser.mly"
            ( TUnit )
-# 2644 "parser.ml"
+# 2646 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2648 "parser.ml"
+# 2650 "parser.ml"
     )
 
 let _menhir_action_134 =
   fun () ->
     (
-# 237 "parser.mly"
+# 239 "parser.mly"
           ( TSelector )
-# 2656 "parser.ml"
+# 2658 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2660 "parser.ml"
+# 2662 "parser.ml"
     )
 
 let _menhir_action_135 =
   fun () ->
     (
-# 238 "parser.mly"
+# 240 "parser.mly"
           ( TPos )
-# 2668 "parser.ml"
+# 2670 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2672 "parser.ml"
+# 2674 "parser.ml"
     )
 
 let _menhir_action_136 =
   fun n ->
     (
-# 239 "parser.mly"
+# 241 "parser.mly"
                                             ( TArrStatic(TInt, n) )
-# 2680 "parser.ml"
+# 2682 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2684 "parser.ml"
+# 2686 "parser.ml"
     )
 
 let _menhir_action_137 =
   fun n ->
     (
-# 240 "parser.mly"
+# 242 "parser.mly"
                                               ( TArrStatic(TFloat, n) )
-# 2692 "parser.ml"
+# 2694 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2696 "parser.ml"
+# 2698 "parser.ml"
     )
 
 let _menhir_action_138 =
   fun m n ->
     (
-# 241 "parser.mly"
+# 243 "parser.mly"
                                                           ( TMat(TInt, m, n) )
-# 2704 "parser.ml"
+# 2706 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2708 "parser.ml"
+# 2710 "parser.ml"
     )
 
 let _menhir_action_139 =
   fun m n ->
     (
-# 242 "parser.mly"
+# 244 "parser.mly"
                                                             ( TMat(TFloat, m, n) )
-# 2716 "parser.ml"
+# 2718 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2720 "parser.ml"
+# 2722 "parser.ml"
     )
 
 let _menhir_action_140 =
   fun () ->
     (
-# 243 "parser.mly"
+# 245 "parser.mly"
            ( TList TInt )
-# 2728 "parser.ml"
+# 2730 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2732 "parser.ml"
+# 2734 "parser.ml"
     )
 
 let _menhir_action_141 =
   fun () ->
     (
-# 244 "parser.mly"
+# 246 "parser.mly"
            ( TArrDyn TInt )
-# 2740 "parser.ml"
+# 2742 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2744 "parser.ml"
+# 2746 "parser.ml"
     )
 
 let _menhir_action_142 =
   fun name ->
     (
-# 245 "parser.mly"
+# 247 "parser.mly"
               ( TAdt (name, []) )
-# 2752 "parser.ml"
+# 2754 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2756 "parser.ml"
+# 2758 "parser.ml"
     )
 
 let _menhir_action_143 =
   fun () ->
     (
-# 246 "parser.mly"
+# 248 "parser.mly"
               ( TRef TInt )
-# 2764 "parser.ml"
+# 2766 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2768 "parser.ml"
+# 2770 "parser.ml"
     )
 
 let _menhir_action_144 =
   fun () ->
     (
-# 247 "parser.mly"
+# 249 "parser.mly"
                ( TRef TBool )
-# 2776 "parser.ml"
+# 2778 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2780 "parser.ml"
+# 2782 "parser.ml"
     )
 
 let _menhir_action_145 =
   fun t ->
     (
-# 248 "parser.mly"
+# 250 "parser.mly"
                           ( t )
-# 2788 "parser.ml"
+# 2790 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2792 "parser.ml"
+# 2794 "parser.ml"
     )
 
 let _menhir_action_146 =
   fun name t ->
     (
-# 252 "parser.mly"
+# 254 "parser.mly"
                            ( TAdt (name, [t]) )
-# 2800 "parser.ml"
+# 2802 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2804 "parser.ml"
+# 2806 "parser.ml"
     )
 
 let _menhir_action_147 =
   fun name rest t ->
     (
-# 257 "parser.mly"
+# 259 "parser.mly"
       ( TAdt (name, t :: rest) )
-# 2812 "parser.ml"
+# 2814 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2816 "parser.ml"
+# 2818 "parser.ml"
     )
 
 let _menhir_action_148 =
   fun t ->
     (
-# 261 "parser.mly"
+# 263 "parser.mly"
                         ( TList t )
-# 2824 "parser.ml"
+# 2826 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2828 "parser.ml"
+# 2830 "parser.ml"
     )
 
 let _menhir_action_149 =
   fun v ->
     (
-# 265 "parser.mly"
+# 267 "parser.mly"
               ( TParam (strip_tyvar v) )
-# 2836 "parser.ml"
+# 2838 "parser.ml"
      : 
 # 68 "parser.mly"
       (Ast.typ)
-# 2840 "parser.ml"
+# 2842 "parser.ml"
     )
 
 let _menhir_action_150 =
   fun t ->
     (
-# 220 "parser.mly"
+# 222 "parser.mly"
             ( [t] )
-# 2848 "parser.ml"
+# 2850 "parser.ml"
      : 
 # 70 "parser.mly"
       (Ast.typ list)
-# 2852 "parser.ml"
+# 2854 "parser.ml"
     )
 
 let _menhir_action_151 =
   fun rest t ->
     (
-# 221 "parser.mly"
+# 223 "parser.mly"
                                         ( t :: rest )
-# 2860 "parser.ml"
+# 2862 "parser.ml"
      : 
 # 70 "parser.mly"
       (Ast.typ list)
-# 2864 "parser.ml"
+# 2866 "parser.ml"
     )
 
 let _menhir_action_152 =
   fun tv ->
     (
-# 225 "parser.mly"
+# 227 "parser.mly"
                ( [tv] )
-# 2872 "parser.ml"
+# 2874 "parser.ml"
      : 
 # 71 "parser.mly"
       (string list)
-# 2876 "parser.ml"
+# 2878 "parser.ml"
     )
 
 let _menhir_action_153 =
   fun rest tv ->
     (
-# 226 "parser.mly"
+# 228 "parser.mly"
                                              ( tv :: rest )
-# 2884 "parser.ml"
+# 2886 "parser.ml"
      : 
 # 71 "parser.mly"
       (string list)
-# 2888 "parser.ml"
+# 2890 "parser.ml"
     )
 
 let _menhir_print_token : token -> string =
@@ -6332,7 +6334,8 @@ include struct
   
   and _menhir_run_329 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
-      let _menhir_stack = MenhirCell1_PUB (_menhir_stack, _menhir_s) in
+      let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
+      let _menhir_stack = MenhirCell1_PUB (_menhir_stack, _menhir_s, _startpos) in
       let _menhir_s = MenhirState329 in
       let _tok = _menhir_lexer _menhir_lexbuf in
       match (_tok : MenhirBasics.token) with
@@ -9624,9 +9627,9 @@ include struct
   
   and _menhir_run_341 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_PUB -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
-      let MenhirCell1_PUB (_menhir_stack, _menhir_s) = _menhir_stack in
+      let MenhirCell1_PUB (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let d = _v in
-      let _v = _menhir_action_033 d in
+      let _v = _menhir_action_033 _startpos__1_ d in
       _menhir_goto_definition _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_345 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =

@@ -30,36 +30,15 @@ let no_tick_split = try Sys.getenv "MCAML_NO_TICK_SPLIT" = "1" with Not_found ->
      - `-o <dir>` CLI flag takes precedence
      - else MCAML_OUT env var
      - else current working directory (backwards compat for test harness)
-   If the chosen directory doesn't exist, we create it (non-recursively). *)
-let parse_out_dir () : string =
-  let dir = ref None in
-  let args = Array.to_list Sys.argv in
-  let rec walk = function
-    | [] -> ()
-    | "-o" :: d :: rest -> dir := Some d; walk rest
-    | _ :: rest -> walk rest
-  in
-  walk (List.tl args);
-  match !dir with
+   If the chosen directory doesn't exist, we create it (non-recursively).
+   The optional positional input file (`./mcaml prog.mcaml -o build`) is
+   [cli.input]; without one the program is read from stdin. All options
+   are parsed once, by [Cli.parse]. *)
+let out_dir_of (cli : Cli.t) : string =
+  match cli.Cli.out_dir with
   | Some d -> d
   | None ->
       (try Sys.getenv "MCAML_OUT" with Not_found -> ".")
-
-(* Optional positional input file (`./mcaml prog.mcaml -o build`);
-   without one the program is read from stdin as before. Naming the
-   file lets diagnostics print it and makes relative includes resolve
-   against the file's own directory. *)
-let parse_input_file () : string option =
-  let file = ref None in
-  let rec walk = function
-    | [] -> ()
-    | ("-o" | "-e" | "--entry") :: _ :: rest -> walk rest
-    | a :: rest ->
-        if String.length a > 0 && a.[0] <> '-' then file := Some a;
-        walk rest
-  in
-  walk (List.tl (Array.to_list Sys.argv));
-  !file
 
 let ensure_dir (d : string) : unit =
   if d = "." || d = "" then ()
@@ -731,12 +710,27 @@ let write_files out_dir final_files : unit =
 (* The entry set: `pub fun` names, then MCAML_ENTRIES / -e names.
    Empty means no dead-function elimination (every function is an
    entry, as before). Each name must be a user-written, directly
-   invocable function. *)
-let resolve_entries ~user_funs fn_table : string list =
-  let requested =
+   invocable function.
+
+   `pub` counts only in the top-level text ([top_file]: the input file,
+   or <stdin>), never in an `include`d file: a library marking its own
+   API `pub` must not silently turn on pruning — and drop every
+   function of the program that includes it. An ignored `pub` gets a
+   note on stderr. *)
+let resolve_entries ~user_funs ~top_file ~requested fn_table : string list =
+  let pubs =
     List.rev !Ast.pub_funs
-    @ Dfe.requested_entries (List.tl (Array.to_list Sys.argv))
+    |> List.filter_map (fun (n, (l : Srcloc.t)) ->
+         if l.Srcloc.file = top_file then Some n
+         else begin
+           Printf.eprintf
+             "%s: note: `pub` ignored in an included file (only the \
+              top-level file declares entry points)\n%!"
+             (Srcloc.to_string l);
+           None
+         end)
   in
+  let requested = pubs @ requested in
   let requested =
     List.fold_left (fun acc n -> if List.mem n acc then acc else acc @ [n])
       [] requested
@@ -758,8 +752,14 @@ let resolve_entries ~user_funs fn_table : string list =
 (* ---- driver ---- *)
 
 let () =
-  let out_dir = parse_out_dir () in
-  let input_file = parse_input_file () in
+  let cli, env_entries =
+    try
+      let cli = Cli.parse (List.tl (Array.to_list Sys.argv)) in
+      (cli, Cli.env_entries ())
+    with Failure m -> Printf.eprintf "%s\n" m; exit 2
+  in
+  let out_dir = out_dir_of cli in
+  let input_file = cli.Cli.input in
   ensure_dir out_dir;
   let lexbuf_ref = ref (Lexing.from_string "") in
   (* "<file>:<line>:<col>: " when the error has a recorded location. *)
@@ -841,7 +841,11 @@ let () =
     run_dump_hooks fn_table fn_order;
 
     (* 4a: entry set -> reachable functions (None = keep everything). *)
-    let entries = resolve_entries ~user_funs fn_table in
+    let entries =
+      resolve_entries ~user_funs
+        ~top_file:(Option.value input_file ~default:"<stdin>")
+        ~requested:(env_entries @ cli.Cli.entries) fn_table
+    in
     let live =
       if entries = [] then None
       else Some (Dfe.reachable_functions fn_table entries)
@@ -905,7 +909,8 @@ let () =
           let kept =
             Dfe.sweep_files ~roots:(entries @ ["__globals_init"]) final_files
           in
-          Dfe.check_consistent ~functions:fn_order l kept;
+          Dfe.check_consistent ~owner:Layout.owner
+            ~user_refs:(Dfe.user_cmd_refs fn_table) l kept;
           kept
     in
     let final_files =

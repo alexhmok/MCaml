@@ -3,7 +3,7 @@ val dump_loops : bool
 val dump_iv : bool
 val dump_costs : bool
 val no_tick_split : bool
-val parse_out_dir : unit -> string
+val out_dir_of : Cli.t -> string
 val ensure_dir : string -> unit
 val check_reserved_names : Ast.def list -> unit
 val register_type_decls : Ast.def list -> unit
@@ -44,5 +44,5 @@ val split_and_guard :
 val dedupe_files : (string * string list) list -> (string * string list) list
 val write_files : string -> (string * string list) list -> unit
 val resolve_entries :
-  user_funs:string list -> (string, Cfg.cfg_func) Hashtbl.t -> string list
-val parse_input_file : unit -> string option
+  user_funs:string list -> top_file:string -> requested:string list ->
+  (string, Cfg.cfg_func) Hashtbl.t -> string list

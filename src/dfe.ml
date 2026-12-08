@@ -25,14 +25,27 @@
       __armN, macro getters/setters, cons/obj/pool runtime helpers,
       apply_dispatch_N) without knowing how each is named.
 
-   The two must agree: a function whose own file survives the sweep
-   but that walk 1 called dead would have had its globals dropped, so
-   [check_consistent] turns that into an internal error.
+   The two must agree: a kept file owned (codegen provenance,
+   [Layout.owner]: main file, _callN, __body, __armN and their __contN
+   continuations) by a function walk 1 called dead would run with its
+   globals dropped, so [check_consistent] rejects it, and also asserts
+   that no kept file references a missing file.
+
+   Entries come from [Cli] (`-e`/`--entry`, MCAML_ENTRIES) and from
+   `pub fun` in the top-level file only (main.ml's [resolve_entries]).
 
    Phase 3 still compiles every function (dead ones included) and the
    driver's entry/reset analyses still see the whole table, so every
    surviving file is byte-identical to the unpruned build's — only
-   __globals_init and apply shrink. Pruning only removes files. *)
+   __globals_init and apply shrink. Pruning only removes files.
+
+   Known limitation: [compute_entry_info] (the dyn-heap end-of-
+   invocation reset, the region check) also still sees the whole
+   table, so a declared entry that a now-pruned function calls is not
+   "public" and gets no reset epilogue: `-e g` where a dropped f calls
+   g leaves the objpool growing by g's allocations on every
+   invocation. Same as invoking g in the unpruned build; whether
+   declared entries should count as public is an open decision. *)
 
 let needle = "function mcaml:"
 
@@ -110,38 +123,54 @@ let sweep_files ~(roots : string list)
   List.iter visit roots;
   List.filter (fun (n, _) -> Hashtbl.mem kept n) files
 
-let check_consistent ~(functions : string list)
+(* Every `function mcaml:NAME` written literally in a cmd! string of
+   any function: such a NAME may legitimately name a function outside
+   this program (another pack), so it is exempt from the dangling
+   check below. *)
+let user_cmd_refs (fn_table : (string, Cfg.cfg_func) Hashtbl.t)
+  : (string, unit) Hashtbl.t =
+  let t = Hashtbl.create 16 in
+  let note = function
+    | Cfg.ICommand c ->
+        List.iter (fun n -> Hashtbl.replace t n ()) (refs_of_cmd c)
+    | _ -> ()
+  in
+  Hashtbl.iter (fun _ (cfg : Cfg.cfg_func) ->
+    List.iter note cfg.Cfg.preheader_instrs;
+    Array.iter (fun (b : Cfg.block) -> List.iter note b.Cfg.instrs)
+      cfg.Cfg.blocks) fn_table;
+  t
+
+(* The two walks must agree, checked on the kept files:
+   - every kept file owned by a function ([owner], from codegen
+     provenance — main files, _callN, __body, __armN, and their
+     __contN continuations) belongs to a function walk 1 found live;
+     otherwise its globals may have been dropped. The way to get here
+     is a cmd! naming a compiler-generated helper of an unreachable
+     function (`cmd! "function mcaml:g__cont1"`), so the message says so;
+   - no kept file references a missing file, except for names written
+     literally in a cmd! (see [user_cmd_refs]). *)
+let check_consistent ~(owner : string -> string option)
+    ~(user_refs : (string, unit) Hashtbl.t)
     (live : (string, unit) Hashtbl.t)
     (files : (string * string list) list) : unit =
-  List.iter (fun f ->
-    if List.mem_assoc f files && not (Hashtbl.mem live f) then
-      failwith
-        (Printf.sprintf
-           "mcaml: internal: dead-function elimination: '%s' is \
-            referenced by a kept file but was not found reachable" f))
-    functions
-
-(* `MCAML_ENTRIES=f,g` and every `-e f` / `--entry f` / `--entry=f`
-   argument (each comma-separable), in order, duplicates removed. *)
-let split_names (s : string) : string list =
-  String.split_on_char ',' s
-  |> List.map String.trim
-  |> List.filter (fun s -> s <> "")
-
-let requested_entries (argv : string list) : string list =
-  let from_env =
-    match Sys.getenv_opt "MCAML_ENTRIES" with
-    | Some s -> split_names s
-    | None -> []
-  in
-  let rec walk acc = function
-    | [] -> List.rev acc
-    | ("-e" | "--entry") :: v :: rest -> walk (List.rev_append (split_names v) acc) rest
-    | a :: rest when String.starts_with ~prefix:"--entry=" a ->
-        let v = String.sub a 8 (String.length a - 8) in
-        walk (List.rev_append (split_names v) acc) rest
-    | _ :: rest -> walk acc rest
-  in
-  let all = from_env @ walk [] argv in
-  List.fold_left (fun acc n -> if List.mem n acc then acc else acc @ [n])
-    [] all
+  let present : (string, unit) Hashtbl.t = Hashtbl.create 256 in
+  List.iter (fun (n, _) -> Hashtbl.replace present n ()) files;
+  List.iter (fun (n, cmds) ->
+    (match owner n with
+     | Some f when not (Hashtbl.mem live f) ->
+         failwith
+           (Printf.sprintf
+              "mcaml: dead-function elimination: kept file '%s' belongs \
+               to function '%s', which is not reachable from the entries \
+               (does a cmd! name a compiler-generated helper? name the \
+               function itself, or add it to the entries)" n f)
+     | _ -> ());
+    List.iter (fun c ->
+      List.iter (fun r ->
+        if not (Hashtbl.mem present r) && not (Hashtbl.mem user_refs r) then
+          failwith
+            (Printf.sprintf
+               "mcaml: internal: dead-function elimination left '%s' \
+                referencing missing function file '%s'" n r))
+        (refs_of_cmd c)) cmds) files

@@ -95,8 +95,9 @@ type def =
   | RecordDecl of string * (string * typ) list
 type program = def list
 
-(* 4a: names declared `pub fun` (reverse parse order), set by the parser. *)
-val pub_funs : string list ref
+(* 4a: `pub fun` names with the location of their `pub` (reverse parse
+   order), set by the parser; main.ml keeps only top-level-file ones. *)
+val pub_funs : (string * Srcloc.t) list ref
 
 (* Peel location wrappers off an expression (shallow: only the head). *)
 val strip_loc : expr -> expr

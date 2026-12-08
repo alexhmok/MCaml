@@ -131,12 +131,14 @@ definition:
   | VAL name = ID EQUAL e = seq_expr
     { Val(name, e) }
   | d = fun_definition { d }
-  /* 4a: `pub fun` marks an entry point. Any `pub` in the program turns
-     on dead-function elimination (see dfe.ml); the AST is unchanged,
-     the name is recorded in Ast.pub_funs. */
+  /* 4a: `pub fun` marks an entry point. Any `pub` in the top-level file
+     turns on dead-function elimination (see dfe.ml; main.ml ignores
+     `pub` in included files); the AST is unchanged, the name and the
+     `pub` location are recorded in Ast.pub_funs. */
   | PUB d = fun_definition
     { (match d with
-       | Fun (name, _, _, _) -> Ast.pub_funs := name :: !Ast.pub_funs
+       | Fun (name, _, _, _) ->
+           Ast.pub_funs := (name, Srcloc.of_lexpos $startpos) :: !Ast.pub_funs
        | _ -> ());
       d }
   | TYPE name = ID EQUAL opt_bar ctors = ctor_list

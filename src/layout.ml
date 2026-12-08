@@ -51,9 +51,16 @@ let rt_dir = "rt"
 let table : (string, string) Hashtbl.t = Hashtbl.create 256
 let user_fns : (string, unit) Hashtbl.t = Hashtbl.create 64
 
+(* Provenance, recorded whatever the flag (dead-function elimination
+   reads it): flat file name -> the function whose codegen produced it
+   as its own main file or private helper ([_call<N>], [__body],
+   [__arm<N>]). Shared helpers have no owner. *)
+let owners : (string, string) Hashtbl.t = Hashtbl.create 256
+
 let set_user_functions names =
   Hashtbl.reset table;
   Hashtbl.reset user_fns;
+  Hashtbl.reset owners;
   if enabled () then List.iter (fun n ->
     if n = rt_dir then
       failwith
@@ -116,6 +123,10 @@ let private_component fname n =
     else None
 
 let register_function_files fname (files : (string * string list) list) =
+  List.iter (fun (n, _) ->
+    if (n = fname || private_component fname n <> None)
+       && not (Hashtbl.mem owners n)
+    then Hashtbl.add owners n fname) files;
   if enabled () then begin
     let base = fn_path fname in
     List.iter (fun (n, _) ->
@@ -132,6 +143,23 @@ let register_shared files =
 
 let register_root files =
   if enabled () then List.iter (fun (n, _) -> register n n) files
+
+(* The function owning flat file [n]: its own registration, or for a
+   tick_split continuation [<parent>__cont<N>] the parent's owner. *)
+let rec owner n =
+  match Hashtbl.find_opt owners n with
+  | Some f -> Some f
+  | None ->
+      let needle = "__cont" in
+      let ln = String.length needle in
+      let rec scan i =
+        if i < 0 then None
+        else if String.sub n i ln = needle
+             && is_digits (String.sub n (i + ln) (String.length n - i - ln))
+        then owner (String.sub n 0 i)
+        else scan (i - 1)
+      in
+      scan (String.length n - ln)
 
 (* [<parent>__cont<N>] with a registered parent. *)
 let cont_path n =

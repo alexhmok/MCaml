@@ -18,10 +18,11 @@ val sweep_files :
   roots:string list -> (string * string list) list ->
   (string * string list) list
 
-(* Internal error if a kept file is a function walk 1 found dead. *)
-val check_consistent :
-  functions:string list -> (string, unit) Hashtbl.t ->
-  (string * string list) list -> unit
+(* Names written literally in cmd! strings (exempt from the dangling check). *)
+val user_cmd_refs : (string, Cfg.cfg_func) Hashtbl.t -> (string, unit) Hashtbl.t
 
-(* Entry names from MCAML_ENTRIES and -e/--entry arguments. *)
-val requested_entries : string list -> string list
+(* Fails if a kept file is owned by a function walk 1 found dead, or
+   references a missing file (other than a cmd! literal). *)
+val check_consistent :
+  owner:(string -> string option) -> user_refs:(string, unit) Hashtbl.t ->
+  (string, unit) Hashtbl.t -> (string * string list) list -> unit
