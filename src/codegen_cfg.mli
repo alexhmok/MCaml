@@ -1,9 +1,14 @@
+type entry =
+  | Cmd of (Cfg.vreg * Cfg.polarity) list * string * bool
+  | Mark of string
 type state = {
   cfg : Cfg.cfg_func;
   liveness : Liveness.instr_liveness;
-  mutable main_cmds : string list;
+  mutable main_cmds : entry list;
   mutable helpers : (string * string list) list;
   mutable helper_ctr : int;
+  mutable arm_ctr : int;
+  recursive_call : string -> bool;
   emitted_macros : (Cfg.aid, unit) Hashtbl.t;
   emitted_setters : (Cfg.aid, unit) Hashtbl.t;
   mutable heap_get_pools : Ast.heap_pool list;
@@ -18,4 +23,5 @@ type state = {
 }
 val emit :
   ?closure_layout:Closure_layout.t ->
+  ?recursive_call:(string -> bool) ->
   Cfg.cfg_func -> (string * string list) list

@@ -48,6 +48,16 @@ let wrap_cmd (prefix : string) (inner : string) : string =
 
 (* ---- per-instruction lowering ---- *)
 
+(* One line of the function's main file, recorded with its guard chain
+   rather than pre-rendered, so that [assemble_output] can either render
+   it flat (every line carries its full `execute if/unless …` chain) or
+   outline guarded runs into their own files ([outline_arms]). *)
+type entry =
+  | Cmd  of (vreg * polarity) list * string * bool
+      (* guard chain, inner cmd, hot: a call that can recurse back into
+         this function — see [outline_arms] *)
+  | Mark of string                           (* `# file:line`, unguarded *)
+
 (* Mutable state that [emit] threads through the block walk. All of it is
    local to a single [emit] call; nothing persists across calls. *)
 type state = {
@@ -56,9 +66,14 @@ type state = {
     (* re-computed at the start of [emit] over the post-regalloc CFG, so
        per_instr sets contain physical slot names. Used to compute the
        narrow save/restore set at each ICall. *)
-  mutable main_cmds   : string list;      (* reversed; flipped at end *)
+  mutable main_cmds   : entry list;       (* reversed; flipped at end *)
   mutable helpers     : (string * string list) list;  (* reversed *)
   mutable helper_ctr  : int;
+  mutable arm_ctr     : int;
+  recursive_call      : string -> bool;
+    (* does a call to this callee (transitively) reach this function?
+       Supplied by codegen.ml from the whole-program fn_table. *)
+    (* counter for [<fname>__arm<N>] files minted by [outline_arms] *)
   emitted_macros   : (aid, unit) Hashtbl.t;
   emitted_setters  : (aid, unit) Hashtbl.t;
   (* Phase A: per-pool shared-macro-helper usage. Set the first time a
@@ -132,15 +147,21 @@ let ensure_macro_setter (st : state) (id : aid) : unit =
     add_helper st (Printf.sprintf "%s_set" id) [macro_setter_body id]
   end
 
-let push_cmd (st : state) (prefix : string) (inner : string) : unit =
-  st.main_cmds <- wrap_cmd prefix inner :: st.main_cmds
+let push_cmd (st : state) (guards : (vreg * polarity) list) (inner : string) : unit =
+  st.main_cmds <- Cmd (guards, inner, false) :: st.main_cmds
 
-let push_cmds (st : state) (prefix : string) (cmds : string list) : unit =
+(* Flag the most recently pushed command (a call dispatch) as hot. *)
+let mark_last_hot (st : state) : unit =
+  match st.main_cmds with
+  | Cmd (g, s, _) :: rest -> st.main_cmds <- Cmd (g, s, true) :: rest
+  | _ -> ()
+
+let push_cmds (st : state) (prefix : (vreg * polarity) list) (cmds : string list) : unit =
   List.iter (fun c -> push_cmd st prefix c) cmds
 
 (* Shared tail of the ICall/IApply lowerings: copy $ret into the call's
    dest, unless there is no dest or the dest IS $ret. *)
-let push_ret_copy (st : state) (prefix : string) (d_opt : vreg option) : unit =
+let push_ret_copy (st : state) (prefix : (vreg * polarity) list) (d_opt : vreg option) : unit =
   match d_opt with
   | Some d when d <> "$ret" -> push_cmd st prefix (cmd_score_copy d "$ret")
   | _ -> ()
@@ -205,7 +226,7 @@ let slots_live_across_call
    containing block. [b] and [i] are the containing block and the
    instruction's index within it; needed only for ICall to look up the
    live-across set. *)
-let emit_instr (st : state) (prefix : string) (b : block) (i : int) (instr : instr) : unit =
+let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : int) (instr : instr) : unit =
   match instr with
   | IConst (d, k) ->
       push_cmd st prefix (cmd_score_set d k)
@@ -219,7 +240,8 @@ let emit_instr (st : state) (prefix : string) (b : block) (i : int) (instr : ins
       (* Debug-info comment: never guard-wrapped (vanilla drops `#`
          lines at load, so they cost nothing at runtime). *)
       st.main_cmds <-
-        Printf.sprintf "# %s:%d" l.Srcloc.file l.Srcloc.line :: st.main_cmds
+        Mark (Printf.sprintf "# %s:%d" l.Srcloc.file l.Srcloc.line)
+        :: st.main_cmds
   | IBinOp (d, op, a, b') ->
       push_cmds st prefix (cmd_score_binop d op a b')
   | ICall (d_opt, f, args) ->
@@ -235,6 +257,7 @@ let emit_instr (st : state) (prefix : string) (b : block) (i : int) (instr : ins
         add_helper st helper (cmd_call_helper_body_narrow ~slots ~target:f ~args);
         push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
       end;
+      if st.recursive_call f then mark_last_hot st;
       push_ret_copy st prefix d_opt
   | IArrLitConst (id, ints) ->
       ensure_macro_helper st id;
@@ -367,7 +390,7 @@ let emit_instr (st : state) (prefix : string) (b : block) (i : int) (instr : ins
    to [<fname>__body]. External callers that issue [function
    mcaml:<fname>] still hit the wrapper, which runs the preheader once
    and then dispatches to the body. *)
-let emit_term (st : state) (prefix : string) (t : terminator) : unit =
+let emit_term (st : state) (prefix : (vreg * polarity) list) (t : terminator) : unit =
   match t with
   | TRet | TJump _ | TBranch _ | TUnreachable -> ()
   | TTail (f, args) ->
@@ -403,7 +426,7 @@ let emit_term (st : state) (prefix : string) (t : terminator) : unit =
 
 let emit_block (st : state) (b : block) : unit =
   if block_is_reachable st.cfg b then begin
-    let prefix = build_guard_prefix b.guards in
+    let prefix = b.guards in
     List.iteri (fun i instr -> emit_instr st prefix b i instr) b.instrs;
     emit_term st prefix b.term
   end
@@ -449,9 +472,145 @@ let append_flagged_helpers (st : state) : unit =
     add_helper st "region_walker_list_rebuild" region_walker_list_rebuild_body
   end
 
+(* ---- guarded-arm outlining (MCAML_OUTLINE_ARMS=1, prototype) ----
+
+   Vanilla charges a command against maxCommandChainLength for every
+   line it reaches, including an `execute if … run …` whose guard fails.
+   The flat layout therefore pays for BOTH arms of every if/else. This
+   transform moves a maximal run of consecutive lines that share a guard
+   head into its own file [<fname>__arm<N>] and leaves a single
+   `execute <common guard prefix> run function mcaml:<fname>__arm<N>` in
+   its place: a skipped arm of k lines costs 1 command instead of k; a
+   taken arm costs k+1. Inside the arm file the already-tested prefix is
+   stripped from every line, so nested arms get shorter chains and can
+   be outlined recursively.
+
+   The arm file shares the caller's scoreboard slots (`$rN` are global
+   scores), so no frame save/restore is needed: it is a jump, not a call.
+
+   Semantics. The flat file re-tests the guard on every line; the
+   outlined form tests it once. These agree as long as no line of the
+   run writes a guard slot, which liveness's guard-chain pinning already
+   guarantees (a cond is live across every block it guards, so regalloc
+   never reuses its slot there). [writes_slot] re-checks it defensively
+   and declines the run if violated.
+
+   A run is NOT outlined (it is emitted inline with its full chain, its
+   sub-runs still eligible) when:
+   - it contains a `return` (TTail's `return run function …`, region
+     helpers' `return 0`): inside an arm file that would return from the
+     arm only and the parent would resume its next lines — the exact
+     fall-through hazard `return run` exists to prevent. This also keeps
+     TCO loop bodies inline, which is the profitable choice anyway: the
+     body arm is taken on every iteration but the last, so outlining it
+     would add one command per iteration;
+   - it contains exactly one hot call — one whose callee can reach this
+     function again (self or mutual non-tail recursion). That is linear
+     recursion: the recursive arm is taken at every level but the last,
+     so, as with loop bodies, outlining it costs a command per level
+     and saves only on the single base case. With two or more recursive
+     call sites (tree recursion: fib, tree walks) base cases are about
+     half of all invocations, so outlining the recursive arm wins and
+     the run stays eligible;
+   - it has fewer than [outline_min] commands (default 2).
+
+   Debug-info invariant: `# file:line` markers adopt the guard chain of
+   the next command and never count toward a run's size, so the set of
+   runs, their names and their contents are identical with markers
+   stripped. *)
+
+let outline_enabled () =
+  try Sys.getenv "MCAML_OUTLINE_ARMS" = "1" with Not_found -> false
+
+let outline_min () =
+  try int_of_string (Sys.getenv "MCAML_OUTLINE_MIN") with _ -> 2
+
+let contains_sub (s : string) (sub : string) : bool =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  go 0
+
+let writes_slot (inner : string) (slot : vreg) : bool =
+  List.exists (fun pat -> contains_sub inner (pat ^ slot ^ " "))
+    [ "players set "; "players operation "; "players add ";
+      "players remove "; "players reset ";
+      "store result score "; "store success score " ]
+
+let render_flat (entries : entry list) : string list =
+  List.map (function
+    | Cmd (g, s, _) -> wrap_cmd (build_guard_prefix g) s
+    | Mark s -> s) entries
+
+let outline_arms (st : state) (entries : entry list) : string list =
+  let min_k = outline_min () in
+  (* Markers adopt the guards of the next command (or [] when trailing). *)
+  let items =
+    fst (List.fold_right (fun e (acc, next_g) ->
+      match e with
+      | Cmd (g, _, _) -> ((g, e) :: acc, g)
+      | Mark _ -> ((next_g, e) :: acc, next_g))
+      entries ([], []))
+  in
+  let rec drop n l = if n = 0 then l else drop (n - 1) (List.tl l) in
+  let rec common a b = match a, b with
+    | x :: a', y :: b' when x = y -> x :: common a' b'
+    | _ -> [] in
+  let fresh () =
+    let n = st.arm_ctr in
+    st.arm_ctr <- n + 1;
+    Printf.sprintf "%s__arm%d" st.cfg.fname n
+  in
+  (* [extra]: guards of enclosing runs that were emitted inline (not
+     outlined) and so must still be re-tested on every line. Items'
+     guards are relative to the current file. *)
+  let rec render extra items =
+    match items with
+    | [] -> []
+    | ([], e) :: rest ->
+        let line = match e with
+          | Cmd (_, s, _) -> wrap_cmd (build_guard_prefix extra) s
+          | Mark s -> s in
+        line :: render extra rest
+    | ((g1 :: _), _) :: _ ->
+        let rec span acc = function
+          | ((h :: _), _ as it) :: tl when h = g1 -> span (it :: acc) tl
+          | tl -> (List.rev acc, tl) in
+        let run, rest = span [] items in
+        let cmds = List.filter_map (function
+          | (g, Cmd (_, s, _)) -> Some (g, s) | (_, Mark _) -> None) run in
+        let p = match cmds with
+          | (g, _) :: tl -> List.fold_left (fun p (g, _) -> common p g) g tl
+          | [] -> [g1] in
+        let np = List.length p in
+        let run' = List.map (fun (g, e) -> (drop np g, e)) run in
+        let ok =
+          List.length cmds >= min_k
+          && not (List.exists (fun (_, s) -> contains_sub s "return ") cmds)
+          && List.length (List.filter (function
+                    | (_, Cmd (_, _, hot)) -> hot | _ -> false) run) <> 1
+          && not (List.exists (fun (_, s) ->
+                    List.exists (fun (c, _) -> writes_slot s c) p) cmds)
+        in
+        let head =
+          if ok then begin
+            let name = fresh () in
+            let body = render [] run' in
+            add_helper st name body;
+            [ wrap_cmd (build_guard_prefix (extra @ p))
+                ("function mcaml:" ^ name) ]
+          end else render (extra @ p) run'
+        in
+        head @ render extra rest
+  in
+  render [] items
+
 (* Assemble the final (filename, commands) list from the emitted state. *)
 let assemble_output (st : state) (cfg : cfg_func) : (string * string list) list =
-  let body_cmds = List.rev st.main_cmds in
+  let body_entries = List.rev st.main_cmds in
+  let body_cmds =
+    if outline_enabled () then outline_arms st body_entries
+    else render_flat body_entries
+  in
   if cfg.preheader_instrs = [] then
     (cfg.fname, body_cmds) :: List.rev st.helpers
   else begin
@@ -465,8 +624,8 @@ let assemble_output (st : state) (cfg : cfg_func) : (string * string list) list 
     st.main_cmds <- [];
     let dummy_block = make_block (-1) in
     List.iteri (fun i instr ->
-      emit_instr st "" dummy_block i instr) cfg.preheader_instrs;
-    let wrapper_cmds = List.rev st.main_cmds in
+      emit_instr st [] dummy_block i instr) cfg.preheader_instrs;
+    let wrapper_cmds = render_flat (List.rev st.main_cmds) in
     let body_name = cfg.fname ^ "__body" in
     let wrapper_full =
       wrapper_cmds @ [Printf.sprintf "function mcaml:%s" body_name]
@@ -476,7 +635,9 @@ let assemble_output (st : state) (cfg : cfg_func) : (string * string list) list 
     :: List.rev st.helpers
   end
 
-let emit ?(closure_layout = Closure_layout.empty) (cfg : cfg_func) : (string * string list) list =
+let emit ?(closure_layout = Closure_layout.empty)
+    ?(recursive_call = fun _ -> false) (cfg : cfg_func)
+    : (string * string list) list =
   let liveness = Liveness.analyze cfg in
   let st = {
     cfg;
@@ -484,6 +645,8 @@ let emit ?(closure_layout = Closure_layout.empty) (cfg : cfg_func) : (string * s
     main_cmds   = [];
     helpers     = [];
     helper_ctr  = 0;
+    arm_ctr     = 0;
+    recursive_call;
     emitted_macros = Hashtbl.create 8;
     emitted_setters = Hashtbl.create 8;
     heap_get_pools = [];

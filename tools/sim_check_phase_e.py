@@ -150,7 +150,8 @@ def main() -> int:
                   if f.startswith(fn) and f.endswith(".mcfunction")
                   and f != fn + ".mcfunction"
                   and not f.startswith(fn + "_call")
-                  and not f.startswith(fn + "__for")]
+                  and not f.startswith(fn + "__for")
+                  and not f.startswith(fn + "__arm")]  # MCAML_OUTLINE_ARMS
         if clones:
             print(f"FAIL: polymorphic {fn} has unexpected clones: {clones}")
             ok = False

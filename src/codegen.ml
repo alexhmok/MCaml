@@ -21,6 +21,31 @@ let compile_def_to_cfg (d : def) : Cfg.cfg_func option =
       let optimized = Tco.optimize_tail name norm in
       Some (Cfg_build.of_kexpr name params optimized)
 
+(* [reaches_back fn_table self callee]: can a call to [callee] reach
+   [self] again through direct ICall / TTail edges of [fn_table]? Used
+   only by codegen_cfg's arm-outlining cost heuristic (a recursive call
+   marks its arm hot), so an over-approximation just declines an
+   outlining; closure applications (IApply) are not followed. *)
+let reaches_back (fn_table : (string, Cfg.cfg_func) Hashtbl.t)
+    (self : string) (callee : string) : bool =
+  let seen = Hashtbl.create 16 in
+  let rec go f =
+    f = self
+    || (not (Hashtbl.mem seen f) && begin
+          Hashtbl.add seen f ();
+          match Hashtbl.find_opt fn_table f with
+          | None -> false
+          | Some cfg ->
+              Array.exists (fun (b : Cfg.block) ->
+                List.exists (function
+                  | Cfg.ICall (_, g, _) -> go g
+                  | _ -> false) b.instrs
+                || (match b.term with Cfg.TTail (g, _) -> go g | _ -> false))
+                cfg.Cfg.blocks
+        end)
+  in
+  go callee
+
 let compile_cfg_to_files
     ?fn_table ?closure_layout (cfg : Cfg.cfg_func) : (string * string list) list =
   Optimize.run ?fn_table cfg;
@@ -31,4 +56,7 @@ let compile_cfg_to_files
      whole-table pass. *)
   Closure_spec.check_hot_loop cfg;
   Regalloc_cfg.alloc cfg;
-  Codegen_cfg.emit ?closure_layout cfg
+  Codegen_cfg.emit ?closure_layout
+    ?recursive_call:(if Sys.getenv_opt "MCAML_OUTLINE_HOT" = Some "0" then None
+                     else Option.map (fun t -> reaches_back t cfg.Cfg.fname) fn_table)
+    cfg
