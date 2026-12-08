@@ -25,10 +25,14 @@ import layout  # noqa: E402  (flat names in either file layout)
 
 def guard_limit(build_dir: str) -> int:
     """Parse the per-loop iteration limit out of msum's guard line. The
-    guard sits in the file every iteration re-enters: msum itself, or
-    msum__body when LICM gave msum a preheader wrapper."""
+    guard sits in the file every iteration re-enters: msum itself,
+    msum__body when LICM gave msum a preheader wrapper, or msum__e0 when
+    MCAML_YIELD_UNWIND=1 moved a loop entry behind its busy guard. Under
+    MCAML_YIELD_UNWIND=1 the limit is the global budget / msum's
+    per-iteration checkpoint cost: there the stale state to guard
+    against is a budget left over by run 1."""
     files = layout.files(build_dir)
-    for name in ("msum__body", "msum"):
+    for name in ("msum__body", "msum__e0", "msum"):
         if name not in files:
             continue
         with open(os.path.join(build_dir, files[name] + ".mcfunction")) as f:
@@ -38,6 +42,15 @@ def guard_limit(build_dir: str) -> int:
                     r' vars matches (\d+)\.\.', line)
                 if m:
                     return int(m.group(1))
+                m = re.match(r'scoreboard players remove \$budget vars (\d+)$',
+                             line)
+                if m:
+                    refill = files["__budget_refill"]
+                    with open(os.path.join(build_dir,
+                                           refill + ".mcfunction")) as g:
+                        n = int(re.search(r'set \$budget vars (\d+)', g.read())
+                                .group(1))
+                    return n // int(m.group(1))
     raise SystemExit("FAIL: no tick_guard limit line found for msum")
 
 

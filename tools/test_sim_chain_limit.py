@@ -47,6 +47,7 @@ def main() -> int:
                                      if not k.startswith(("MCAML_OUTLINE",
                                                           "MCAML_NESTED",
                                                           "MCAML_O0",
+                                                          "MCAML_YIELD_UNWIND",
                                                           "MCAML_NO_"))},
                                     MCAML_DEBUG_INFO="1"))
         if r.returncode != 0:
