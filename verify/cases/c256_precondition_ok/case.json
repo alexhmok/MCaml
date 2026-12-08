@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "uses the runtime constant slot $c256 = 256 (precondition)"
+}

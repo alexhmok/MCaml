@@ -1,0 +1,5 @@
+{
+  "fn": "classify3",
+  "expect": "refuted",
+  "note": "..10 instead of ..9: wrong at x = 10"
+}

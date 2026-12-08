@@ -1,0 +1,5 @@
+{
+  "fn": "t54_relu",
+  "expect": "proved",
+  "note": "real 25-command test driver checked against itself (scaling smoke test)"
+}

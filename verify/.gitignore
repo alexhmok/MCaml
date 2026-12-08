@@ -1,0 +1,7 @@
+.lake/
+work/
+
+# Fixtures are hand-written inputs, not build output (the root .gitignore
+# ignores every *.mcfunction).
+!cases/**/*.mcfunction
+!tests/**/*.mcfunction
