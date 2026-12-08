@@ -135,8 +135,13 @@ push and on pull requests into `main`: build, `mcaml.opam` in sync with
 `dune-project`, checked-in `lexer.ml`/`parser.ml(i)` byte-identical to a
 fresh ocamllex/menhir run (CI pins OCaml 5.4.1 and menhir 20260209 for
 this — bump both there when regenerating with newer tools), `dune test`,
-then `verify_canary.py` four times: default, `MCAML_OUTLINE_ARMS=1`,
-`MCAML_NESTED_FILES=1`, and both. Output-preserving gates that need a
+then `verify_canary.py` five times: default, `MCAML_OUTLINE_ARMS=1`,
+`MCAML_NESTED_FILES=1`, both, and `MCAML_O0=1`. Checks that assert an
+optimization *fired* (the regression suite's SR-carrier and unroll-shape
+checks) print `SKIP` when that pass is disabled; checks that pin one
+build's exact commands (chain-limit boundaries) compile with the layout
+and optimizer flags stripped; the debugger's stepi check reads the
+expected command from the build it compiled. Output-preserving gates that need a
 base revision (`verify_identical.py`, `verify_sim.py`) are not in CI,
 because a deliberate output or sim change legitimately fails them; run
 them locally as before.

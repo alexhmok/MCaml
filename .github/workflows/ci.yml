@@ -87,3 +87,10 @@ jobs:
         env:
           MCAML_OUTLINE_ARMS: "1"
           MCAML_NESTED_FILES: "1"
+
+      # The unoptimized baseline: every optimization pass off. It is the
+      # mode that exposed the `return run` tail-dispatch fall-through.
+      - name: Canary (MCAML_O0=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_O0: "1"

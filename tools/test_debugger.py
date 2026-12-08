@@ -24,8 +24,6 @@ MCAML = os.path.join(REPO, "mcaml")
 DEBUG = os.path.join(REPO, "sim", "debug.py")
 TEST_ALL = "scripts/tests/test_all.mcaml"
 NESTED_REF = "scripts/tests/test_nested_ref.mcaml"
-CALL1 = ("driver/call1" if os.environ.get("MCAML_NESTED_FILES") == "1"
-         else "driver_call1")
 
 
 def compile_(src, outdir, **env):
@@ -153,14 +151,22 @@ def main() -> int:
             "acc = 5", "n = 4"])
 
         # Lines without a marker are flagged; stepi shows raw commands.
+        # `start` stops on the first command after driver's line-46
+        # marker; stepi runs it and shows the next physical command. Read
+        # that command from the build rather than pinning one build's code
+        # (MCAML_O0 emits an extra copy there; MCAML_NESTED_FILES moves the
+        # call helper to driver/call1).
+        with open(os.path.join(ta, layout.files(ta)["driver"] + ".mcfunction")) as f:
+            drv = f.read().splitlines()
+        at46 = next(i for i, l in enumerate(drv)
+                    if l.startswith("# ") and l.endswith("test_all.mcaml:46"))
+        after46 = [l for l in drv[at46 + 1:] if not l.startswith("#")]
         out = drive(ta, ["driver", "5"], [
             "break 33", "start", "stepi", "quit"])
         ok &= expect_in_order("no-marker/start/stepi", out, [
             "Note: no code is marked for line 33",
             "driver at test_all.mcaml:46",
-            # stepi shows the physical command: under
-            # MCAML_NESTED_FILES=1 the helper lives at driver/call1.
-            "driver: function mcaml:" + CALL1])
+            "driver: " + after46[1]])
 
         # Location-only: no debuginfo, breakpoints and raw scores still work.
         out = drive(ta, ["driver", "5", "--no-debuginfo"], [

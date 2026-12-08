@@ -39,7 +39,9 @@ def main() -> int:
                            # nested file layout are forced off.
                            env=dict({k: v for k, v in os.environ.items()
                                      if not k.startswith(("MCAML_OUTLINE",
-                                                          "MCAML_NESTED"))},
+                                                          "MCAML_NESTED",
+                                                          "MCAML_O0",
+                                                          "MCAML_NO_"))},
                                     MCAML_DEBUG_INFO="1"))
         if r.returncode != 0:
             print(r.stderr.decode())
