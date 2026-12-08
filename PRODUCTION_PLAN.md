@@ -147,7 +147,8 @@ this file tracks the larger program of work.
   `linol`) running lex→parse→alpha→typing per edit: diagnostics (from
   the located errors; better with 1d), hover types (typing tables),
   go-to-definition (alpha binder → Loc). Plug into `tools/vscode-mcaml`.
-- **6e. REPL.** Accumulate defs, wrap each expression in a temp entry
+- **6e. REPL.** DONE (sim backend: `tools/repl.py`, tested by
+  `tools/test_repl.py`; RCON backend still open). Accumulate defs, wrap each expression in a temp entry
   function, recompile, run in sim, print `$ret`. Later the same loop over
   RCON (shares 5b's plumbing).
 - **6f. Formatter.** Lexer must preserve comments first; then an AST
