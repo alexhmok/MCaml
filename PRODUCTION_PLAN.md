@@ -152,7 +152,9 @@ this file tracks the larger program of work.
   function, recompile, run in sim, print `$ret`. Later the same loop over
   RCON (shares 5b's plumbing).
 - **6f. Formatter.** Lexer must preserve comments first; then an AST
-  pretty-printer (strip_locs-aware).
+  pretty-printer (strip_locs-aware). **DONE** — `mcamlfmt` (src/mcfmt.ml,
+  fmt/), gated by tools/verify_fmt.py; the repo's sources are not yet
+  reformatted.
 - **6g. Language spec.** DONE (`docs/SPEC.md`; new pins in `scripts/tests/spec_pins.mcaml` + `tools/sim_check_spec.py`). One document consolidating semantics now spread
   over CLAUDE.md caveats and code comments; each rule cites the test
   that pins it.

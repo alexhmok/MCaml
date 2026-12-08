@@ -205,6 +205,13 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # 6f: mcamlfmt over the corpus (idempotent, same compiled output,
+    # no comment lost) plus a comment fuzz.
+    d = subprocess.run(["python3", "tools/verify_fmt.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     return ok
 
 
