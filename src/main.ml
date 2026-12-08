@@ -619,7 +619,7 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
            [append_reset], so it rides into the terminal __cont slice.
            Skipped when tick_guard itself is disabled — no guard, no
            counter to reset. *)
-        if Tick_guard.disabled () then files
+        if Tick_guard.disabled () || Yield_unwind.enabled () then files
         else begin
           let target = Tick_guard.entry_file_name files name in
           let reset = Tick_guard.reset_cmd ~target_fname:target in
@@ -692,7 +692,9 @@ let split_and_guard all_files guarded_funs
     if no_tick_split then all_files
     else Tick_split.run all_files
   in
-  Tick_guard.run ~guarded:guarded_funs split_files
+  if Yield_unwind.enabled ()
+  then Yield_unwind.checkpoints ~guarded:guarded_funs split_files
+  else Tick_guard.run ~guarded:guarded_funs split_files
 
 (* Phase A: dedupe by filename (keep first occurrence). Shared dyn-heap
    macro helpers (scratch_get, scratch_set, …) are appended by every
@@ -840,6 +842,22 @@ let () =
 
     let final_files = split_and_guard all_files guarded_funs in
     let final_files = dedupe_files final_files in
+    (* MCAML_YIELD_UNWIND=1: unwind-and-resume yields (prototype). *)
+    let final_files =
+      if not (Yield_unwind.enabled ()) then final_files
+      else begin
+        let public_targets =
+          List.filter_map (fun n ->
+            if is_public_entry n && List.mem_assoc n final_files
+            then Some (Tick_guard.entry_file_name final_files n) else None)
+            fn_order
+        in
+        let fs = Yield_unwind.rewrite ~public_targets final_files in
+        Layout.register_shared
+          (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
+        fs
+      end
+    in
     let final_files =
       if Srcloc.debug_info then
         List.map (fun (f, cmds) -> (f, Debuginfo.tidy_markers cmds)) final_files

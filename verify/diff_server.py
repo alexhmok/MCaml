@@ -80,6 +80,12 @@ EDGE = [0, 1, -1, 2, -2, 3, 7, 10, 100, 255, 256, 65536,
 SAY_RE = re.compile(r"\[Not Secure\] \[[^\]]+\] (.*)$|\[Rcon\] (.*)$")
 
 
+# Slots holding a game-time reading (MCAML_YIELD_UNWIND's budget clock):
+# the server's real game time vs sim.py's one-tick-per-top-level-run
+# model, so they differ by construction and are not compared.
+CLOCK_SLOTS = {"$budget_now", "$budget_tick"}
+
+
 # ---------------------------------------------------------------- helpers
 def load_dir(d):
     return {f[:-len(".mcfunction")]: open(os.path.join(d, f)).read()
@@ -261,7 +267,7 @@ def mode_suite(a, g):
     w = sim_run(d, a.init + [a.entry], {"$c256": 256})
     sv = dict(w.scores)
     keys = sorted(set(gv) | set(sv))
-    diffs = {k: (gv.get(k), sv.get(k)) for k in keys if gv.get(k) != sv.get(k)}
+    diffs = {k: (gv.get(k), sv.get(k)) for k in keys if gv.get(k) != sv.get(k) and k not in CLOCK_SLOTS}
     say_ok = gs == list(w.say)
     print(f"{a.entry}: server ran in {secs:.2f}s; {len(gv)} scores, {len(gs)} say lines")
     for k in ("$pass", "$fail", "$ret"):
@@ -326,7 +332,7 @@ def mode_canary(a, g):
                 continue
             sv = dict(w.scores)
             diffs = {k: (gv.get(k), sv.get(k)) for k in sorted(set(gv) | set(sv))
-                     if gv.get(k) != sv.get(k)}
+                     if gv.get(k) != sv.get(k) and k not in CLOCK_SLOTS}
             if diffs or gs != list(w.say):
                 bad += 1
                 print(f"MISMATCH {os.path.basename(d)}:{e} (server, sim): "
@@ -469,7 +475,7 @@ def mode_packed(a, g):
                 w = sim_packed_world(d, init + [e], init_lines)
                 sv = dict(w.scores)
                 diffs = {k: (gv.get(k), sv.get(k)) for k in sorted(set(gv) | set(sv))
-                         if gv.get(k) != sv.get(k)}
+                         if gv.get(k) != sv.get(k) and k not in CLOCK_SLOTS}
                 if diffs or gs != list(w.say):
                     bad += 1
                     print(f"MISMATCH {name}:{e} (server, sim): {dict(list(diffs.items())[:8])}"

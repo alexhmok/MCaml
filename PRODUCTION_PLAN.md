@@ -97,6 +97,20 @@ this file tracks the larger program of work.
   Long-running programs allocating outside a region grow without bound.
   Upgrade path per the plan: tracing GC over the same objpool IR.
 
+- **3d. Pausing at any call depth (prototype: `MCAML_YIELD_UNWIND=1`).**
+  tick_guard's yield returns one level, so a loop called from anything
+  but the top breaks its caller (README hazard, 2b), and per-loop
+  budgets let nested loops overrun a tick. The prototype unwinds the
+  whole stack through function return values (`execute if function`),
+  resumes from continuation segments via a `__resume` dispatcher, and
+  uses one global `$budget`. Validated: canary in every mode, the
+  real 26.3 server (canary, packed, nested resume on the live
+  scheduler), fuzzing with a 60-command budget, byte-identical with the
+  flag off. Before default-on: checkpoints in loop-free recursion,
+  tick_split cuts as conditional pauses, a busy guard (one task at a
+  time), and a cost model priced in vanilla's chain cost (the budget
+  overshoots ~1.7x today, as tick_guard does).
+
 ## 4. Scale and modularity
 
 - **4a. Entry points + dead-function elimination.** Add an explicit entry

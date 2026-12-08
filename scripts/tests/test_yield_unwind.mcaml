@@ -1,0 +1,46 @@
+(* test_yield_unwind.mcaml — MCAML_YIELD_UNWIND=1 regression program
+   (tools/test_yield_unwind.py compiles it with a tiny tick budget so
+   every loop pauses, at every call depth, and replays the schedule).
+   Each entry point mixes loops with work that must happen AFTER a
+   paused call returns: the README's wrapper hazard, live values across
+   nested calls, nested loops, for loops, a closure, both branch arms. *)
+
+(* README hazard: a wrapper plain-calls a long loop, then uses its result. *)
+fun sum_loop(i: int, n: int, acc: int): int =
+  if i > n then acc else sum_loop(i + 1, n, acc + i)
+
+fun wrapper(n: int): int =
+  let s = sum_loop(1, n, 0) in
+  s * 2 + 1
+
+(* three levels of plain calls with live values across each call *)
+fun lvl3(n: int): int = sum_loop(1, n, 0) + 7
+fun lvl2(n: int): int = let a = n * 3 in let b = lvl3(n) in a + b
+fun lvl1(n: int): int = let c = n + 100 in let d = lvl2(n) in let e = lvl2(n / 2) in c * 1000 + d - e
+
+(* nested loops: an inner loop called from an outer loop body *)
+fun inner(j: int, m: int, acc: int): int =
+  if j >= m then acc else inner(j + 1, m, acc + j * j)
+fun outer(i: int, n: int, m: int, acc: int): int =
+  if i >= n then acc else outer(i + 1, n, m, acc + inner(0, m, 0) + i)
+fun nested(n: int, m: int): int = outer(0, n, m, 0) + 1
+
+(* for loops (for_lift helpers) with a ref accumulator *)
+fun forloops(n: int, m: int): int =
+  let r = ref 0 in
+  for i = 0 to n do
+    for j = 0 to m do
+      r := !r + i * j + 1
+    done
+  done;
+  !r
+
+(* closures: a loop reached through a higher-order call *)
+fun apply_twice(f: int -> int, x: int): int = f(f(x) % 1000)
+fun hof(n: int): int = apply_twice(fun (k: int) -> sum_loop(1, n + k, 0), 3) + 5
+
+(* branches: calls in both arms, results combined after the join *)
+fun branchy(n: int): int =
+  let x = if n > 50 then sum_loop(1, n, 0) else inner(0, n, 0) in
+  let y = if n % 2 = 0 then lvl3(n) else 0 - lvl3(n) in
+  x - y
