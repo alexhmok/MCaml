@@ -227,14 +227,17 @@ def main() -> int:
             "n = 2", "(mdb) rc", "Breakpoint 1, sum_to", "n = 3",
             "(mdb) rc", "Breakpoint 1, sum_to", "n = 4"])
 
-        # Refs print by source name from their reserved scores.
+        # Refs print by source name from their reserved scores. !s is
+        # read at the third stop: the optimized build (P2 inlining +
+        # Ref_fold) folds the unrolled inner loop, so s's score is only
+        # written where its final value is needed.
         nr = os.path.join(work, "nr")
         compile_(NESTED_REF, nr)
         out = drive(nr, ["nested_sum"], [
-            "break test_nested_ref.mcaml:20", "run", "print !r", "print !s",
-            "c", "print !r", "delete", "c"])
+            "break test_nested_ref.mcaml:20", "run", "print !r", "c",
+            "print !r", "c", "print !s", "print !r", "delete", "c"])
         ok &= expect_in_order("refs", out, [
-            "!r = 0", "!s = 3", "!r = 3",
+            "!r = 0", "!r = 3", "!s = 3", "!r = 6",
             "[program exited] nested_sum returned $ret = 9"])
     finally:
         shutil.rmtree(work, ignore_errors=True)

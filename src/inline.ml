@@ -225,3 +225,252 @@ let run (table : (string, cfg_func) Hashtbl.t) : unit =
             Hashtbl.replace table caller_name new_caller
     done
   ) caller_names
+
+(* ---- P2: post-optimize re-inline round ---- *)
+
+(* Optimizer plan P2. Phase 2a runs on raw, pre-optimize CFGs, so a
+   [__for] helper is never a leaf there (it still loops) and a
+   monomorphized array helper is far over [max_leaf_size] before M3a.
+   After Phase 3's optimize sweep a fully unrolled helper IS a small
+   leaf, and so, once that helper is spliced in, is its caller: the dot
+   chain main_test -> dot__arr1_arr2 -> dot__for1__arr1_arr2 collapses
+   into main_test, whose array literals then meet their static reads in
+   one function and SROA can promote them.
+
+   [run_post] differs from [run] in four ways:
+     - Sizes and leafness are measured on REACHABLE blocks only (the
+       unroller leaves its dead original body, stale self-[TTail]
+       included, in the CFG — see [Cfg.block_is_reachable]); IMark
+       never counts. Unreachable callee blocks are cloned as empty
+       [TUnreachable] blocks, so a stale TTail never enters the caller.
+     - Callees are processed before callers (post-order over the
+       reachable ICall graph) and leafness is re-evaluated on the
+       current table, so chains collapse. A function that received an
+       inline is re-run through [m3a] (passed in by the driver) before
+       any caller looks at its size.
+     - Growth cap: max (3 * initial, initial + 40), initial = the
+       caller's post-optimize size.
+     - A callee's [preheader_instrs] (LICM/SR wrapper code: it runs once
+       per call, before the body) are spliced in front of the cloned
+       entry block.
+   Afterwards every non-template function that no longer has a caller
+   and is not [keep] (user-written functions and closure targets: the
+   driver's provenance test) is REMOVED from the table: an internal
+   helper whose every call site was inlined is dead, and leaving it in
+   the table would keep SROA's cross-function escape gate closed on the
+   arrays it touches. Returns the removed names. *)
+
+let reachable_size (f : cfg_func) : int =
+  Array.fold_left (fun acc (b : block) ->
+    if block_is_reachable f b then
+      acc + List.length
+              (List.filter (function IMark _ -> false | _ -> true) b.instrs)
+    else acc)
+    0 f.blocks
+
+let is_reachable_leaf (f : cfg_func) : bool =
+  Array.for_all (fun (b : block) ->
+    not (block_is_reachable f b)
+    || (List.for_all (function
+          | ICall _ | IRegionEnter _ | IRegionExit _ -> false
+          | _ -> true) b.instrs
+        && (match b.term with TTail _ -> false | _ -> true))
+  ) f.blocks
+
+let reachable_callees (f : cfg_func) : string list =
+  Array.fold_left (fun acc (b : block) ->
+    if block_is_reachable f b then
+      List.fold_left (fun acc i ->
+        match i with
+        | ICall (_, g, _) when not (List.mem g acc) -> g :: acc
+        | _ -> acc) acc b.instrs
+    else acc) [] f.blocks
+  |> List.rev
+
+(* Like [splice_once], with the callee's unreachable blocks blanked and
+   its preheader prepended to the cloned entry. Unlike Phase 2a, this
+   round also meets calls with a destination ([ICall (Some d, ..)] —
+   closure_spec's rewritten applies, and calls Phase 2a already spliced
+   out of a callee): the result arrives in [$ret], so the continuation
+   starts with [d := $ret]. *)
+let splice_post (caller : cfg_func) (callee : cfg_func)
+    ~block_idx ~instr_idx ~dest ~args : cfg_func =
+  let blanked =
+    Array.map (fun (b : block) ->
+      if block_is_reachable callee b then
+        if b.label = callee.entry then
+          { b with instrs = callee.preheader_instrs @ b.instrs }
+        else b
+      else { (make_block b.label) with term = TUnreachable })
+      callee.blocks
+  in
+  let kont_label = Array.length caller.blocks + Array.length callee.blocks in
+  let f =
+    splice_once caller { callee with blocks = blanked; preheader_instrs = [] }
+      ~block_idx ~instr_idx ~args
+  in
+  (match dest with
+   | Some d when d <> "$ret" ->
+       let k = f.blocks.(kont_label) in
+       k.instrs <- ICopy (d, "$ret") :: k.instrs
+   | _ -> ());
+  f
+
+(* Fuse straight-line [TJump] chains that splicing leaves behind
+   (caller head -> inlined entry -> ... -> kont): M3a is per block, so
+   without this a constant defined in the caller never meets the inlined
+   arithmetic that reads it. A block [a] ending in [TJump b] absorbs [b]
+   when [b] is not the entry, [a] is [b]'s only predecessor, both carry
+   the same guard chain, and no [TBranch] names [b] (as an arm or as the
+   merge label codegen's layout walks to). [b] is left in place empty
+   and unreachable so labels stay array indices. *)
+let merge_straight_line (f : cfg_func) : unit =
+  let named_by_branch l =
+    Array.exists (fun (b : block) ->
+      match b.term with
+      | TBranch (_, lt, le, lj) -> lt = l || le = l || lj = l
+      | _ -> false) f.blocks
+  in
+  let progress = ref true in
+  while !progress do
+    progress := false;
+    Array.iter (fun (a : block) ->
+      if block_is_reachable f a then
+        match a.term with
+        | TJump l when l <> f.entry && l <> a.label ->
+            let b = f.blocks.(l) in
+            if b.preds = [a.label] && b.guards = a.guards
+               && not (named_by_branch l) then begin
+              a.instrs <- a.instrs @ b.instrs;
+              a.term <- b.term;
+              b.instrs <- [];
+              b.term <- TUnreachable;
+              populate_preds f.blocks;
+              progress := true
+            end
+        | _ -> ()) f.blocks
+  done
+
+let run_post ~(m3a : cfg_func -> unit) ~(keep : string -> bool)
+    ~(order : string list) (table : (string, cfg_func) Hashtbl.t)
+  : string list =
+  (* Post-order over the call graph, roots in [order]. *)
+  let visited = Hashtbl.create 32 in
+  let post = ref [] in
+  let rec visit n =
+    if not (Hashtbl.mem visited n) then begin
+      Hashtbl.add visited n ();
+      match Hashtbl.find_opt table n with
+      | Some f when not f.is_template ->
+          List.iter visit (reachable_callees f);
+          post := n :: !post
+      | _ -> ()
+    end
+  in
+  List.iter visit order;
+  let post = List.rev !post in
+  let inlinable caller_name n =
+    n <> caller_name
+    && (match Hashtbl.find_opt table n with
+        | Some g ->
+            (not g.is_template) && is_reachable_leaf g
+            && reachable_size g <= max_leaf_size
+        | None -> false)
+  in
+  List.iter (fun name ->
+    let f0 = Hashtbl.find table name in
+    let initial = reachable_size f0 in
+    let cap = max (initial * max_caller_growth) (initial + 40) in
+    let changed = ref false in
+    let keep_going = ref true in
+    while !keep_going do
+      let caller = Hashtbl.find table name in
+      if reachable_size caller > cap then keep_going := false
+      else
+        (* [find_call] scans every block; restrict it to reachable ones
+           by rejecting calls found in dead blocks. *)
+        let found = ref None in
+        (try
+           Array.iter (fun (b : block) ->
+             if block_is_reachable caller b then
+               List.iteri (fun i instr ->
+                 match instr with
+                 | ICall (dest, g, args) when inlinable name g ->
+                     found := Some (b.label, i, dest, g, args); raise Exit
+                 | _ -> ()) b.instrs) caller.blocks
+         with Exit -> ());
+        match !found with
+        | None -> keep_going := false
+        | Some (bl, i, dest, g, args) ->
+            let callee = Hashtbl.find table g in
+            Hashtbl.replace table name
+              (splice_post caller callee ~block_idx:bl ~instr_idx:i ~dest
+                 ~args);
+            changed := true
+    done;
+    if !changed then begin
+      let f = Hashtbl.find table name in
+      merge_straight_line f;
+      m3a f
+    end
+  ) post;
+  (* Dead internal helpers. Iterate: removing one may orphan another
+     (its only caller was itself dead). *)
+  let referenced () =
+    let r = Hashtbl.create 32 in
+    Hashtbl.iter (fun name (f : cfg_func) ->
+      if not f.is_template then
+        Array.iter (fun (b : block) ->
+          List.iter (function
+            | ICall (_, g, _) | IClosureMake (_, g, _) ->
+                if g <> name then Hashtbl.replace r g ()
+            | _ -> ()) b.instrs;
+          (match b.term with
+           | TTail (g, _) when g <> name -> Hashtbl.replace r g ()
+           | _ -> ())
+        ) f.blocks
+    ) table;
+    r
+  in
+  let mentioned_in_commands name =
+    let needle = "mcaml:" ^ name in
+    let hit = ref false in
+    Hashtbl.iter (fun _ (f : cfg_func) ->
+      Array.iter (fun (b : block) ->
+        List.iter (function
+          | ICommand c ->
+              (* Whole-name match: next char must end the name. *)
+              let lc = String.length c and ln = String.length needle in
+              let rec scan i =
+                if i + ln > lc then ()
+                else if String.sub c i ln = needle
+                     && (i + ln = lc
+                         || not (match c.[i + ln] with
+                                 | 'a'..'z' | '0'..'9' | '_' | '/' | '.' | '-' -> true
+                                 | _ -> false))
+                then hit := true
+                else scan (i + 1)
+              in
+              scan 0
+          | _ -> ()) b.instrs) f.blocks) table;
+    !hit
+  in
+  let removed = ref [] in
+  let progress = ref true in
+  while !progress do
+    progress := false;
+    let r = referenced () in
+    let dead =
+      Hashtbl.fold (fun name (f : cfg_func) acc ->
+        if (not f.is_template) && not (keep name)
+           && not (Hashtbl.mem r name)
+           && not (mentioned_in_commands name)
+        then name :: acc else acc) table []
+      |> List.sort compare
+    in
+    List.iter (fun n ->
+      Hashtbl.remove table n;
+      removed := n :: !removed;
+      progress := true) dead
+  done;
+  List.rev !removed

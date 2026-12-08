@@ -79,6 +79,11 @@ def main() -> int:
     mults = body.count("*=")
     if pass_off("MCAML_NO_UNROLL"):
         print("SKIP: unroll_stale shape check (unrolling disabled)")
+    elif body == "" and not pass_off("MCAML_NO_INLINE2"):
+        # Optimizer plan P2 only inlines loop-free leaves: the helper
+        # being gone means it was unrolled (the value check above pins
+        # the trip count).
+        print("OK: unroll_stale unrolled and inlined (P2)")
     elif mults == 3:
         print("OK: unroll_stale unrolled to 3 multiplies")
     else:

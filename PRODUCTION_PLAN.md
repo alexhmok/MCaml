@@ -161,6 +161,8 @@ step≠+1. Output-changing — follow the ground rules.
 
 - **P1 — in review** (branch `lane/p1-licm-scalar`): `licm_scalar.ml`,
   `MCAML_NO_LICM_SCALAR`; pinned by `scripts/tests/test_opt_plan.mcaml`.
+- **P2 — in review** (branch `lane/p2-inline2`, stacked on P1):
+  `Inline.run_post` + `ref_fold.ml`, `MCAML_NO_INLINE2` / `MCAML_NO_REF_FOLD`.
 
 ---
 

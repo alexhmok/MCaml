@@ -264,6 +264,9 @@ let () =
   let source = Source_include.expand (In_channel.input_all stdin) in
   let lexbuf = Lexing.from_string source in
   let program = Parser.prog Lexer.read lexbuf in
+  let user_fns =
+    List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
+      program in
   dump_program "STAGE 1: raw AST (include-spliced, Parser.prog Lexer.read)"
     program;
 
@@ -370,7 +373,58 @@ let () =
   Cost.k_max_captured := closure_layout.Closure_layout.k_max_captured;
 
   (* Phase 3, per function: optimize (pass-by-pass) -> liveness ->
-     regalloc -> codegen. *)
+     regalloc -> codegen. Unless MCAML_NO_INLINE2=1, main.ml optimizes
+     the whole table first (sweeps + loop pass), runs the P2 re-inline
+     round, then finishes each function (SROA + Ref_fold/M3a + scalar
+     LICM) before regalloc/codegen; mirror both shapes. *)
+  let inline2 = not (Cfg.pass_disabled "MCAML_NO_INLINE2") in
+  let optimize_core name cfg =
+    m3a_instrumented name "sweep 1" cfg;
+    loop_pass_instrumented name fn_table cfg;
+    m3a_instrumented name "sweep 2" cfg
+  in
+  let licm_scalar name cfg =
+    if Licm_scalar.run cfg then
+      dump_cfg (Printf.sprintf "%s after Licm_scalar.run (P1)" name) cfg
+    else pf "  [%s] Licm_scalar.run -> no change\n" name
+  in
+  let fn_order =
+    if not inline2 then fn_order
+    else begin
+      List.iter (fun name ->
+        let cfg = Hashtbl.find fn_table name in
+        if not cfg.Cfg.is_template then begin
+          banner (Printf.sprintf "PHASE 3a [%s]: optimize (pre-inline2)" name);
+          optimize_core name cfg
+        end) fn_order;
+      let keep n =
+        List.mem n user_fns
+        || Hashtbl.mem closure_layout.Closure_layout.shapes n in
+      let removed =
+        Inline.run_post ~m3a:Optimize.m3a_fixedpoint ~keep ~order:fn_order
+          fn_table in
+      let fn_order = List.filter (fun n -> not (List.mem n removed)) fn_order in
+      pf "\nP2 Inline.run_post removed: [%s]\n" (String.concat "; " removed);
+      dump_table "PHASE 3b: full fn_table after Inline.run_post" fn_table
+        fn_order;
+      List.iter (fun name ->
+        let cfg = Hashtbl.find fn_table name in
+        if not cfg.Cfg.is_template then begin
+          if Sroa.run ~fn_table cfg then begin
+            dump_cfg (Printf.sprintf "%s after final Sroa.run (P2)" name) cfg;
+            m3a_instrumented name "post-SROA" cfg
+          end;
+          let i = ref 0 in
+          while !i < 10 && Ref_fold.run cfg do
+            incr i;
+            dump_cfg (Printf.sprintf "%s after Ref_fold.run (P2)" name) cfg;
+            m3a_instrumented name "post-Ref_fold" cfg
+          done;
+          licm_scalar name cfg
+        end) fn_order;
+      fn_order
+    end
+  in
   let all_files : (string * string list) list ref = ref [] in
   let guarded_funs : (string * int) list ref = ref [] in
   List.iter (fun name ->
@@ -380,12 +434,10 @@ let () =
     else begin
       banner (Printf.sprintf "PHASE 3 [%s]: optimize -> regalloc -> codegen"
                 name);
-      m3a_instrumented name "sweep 1" cfg;
-      loop_pass_instrumented name fn_table cfg;
-      m3a_instrumented name "sweep 2" cfg;
-      if Licm_scalar.run cfg then
-        dump_cfg (Printf.sprintf "%s after Licm_scalar.run (P1)" name) cfg
-      else pf "  [%s] Licm_scalar.run -> no change\n" name;
+      if not inline2 then begin
+        optimize_core name cfg;
+        licm_scalar name cfg
+      end;
       Closure_spec.check_hot_loop cfg;
       pf "\n--- [%s] liveness (guard-chain pinning visible here) ---\n" name;
       dump_liveness cfg;

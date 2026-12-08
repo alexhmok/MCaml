@@ -580,6 +580,41 @@ let report_cfg name (cfg : Cfg.cfg_func)
    function that is its own self-tail-call target — those need a
    tick guard prepended in Phase 5. Returns (all_files, guarded_funs)
    in emission order. *)
+(* Optimizer plan P2 (MCAML_NO_INLINE2=1 / MCAML_O0=1 to skip): instead
+   of optimizing each function right before its regalloc/codegen, optimize
+   the whole table first, run the post-optimize re-inline round
+   ([Inline.run_post]: unrolled helpers are small leaves by now, so
+   chains like main_test -> dot -> dot__for1 collapse), drop internal
+   helpers it left without callers, then finish each function (SROA +
+   M3a + scalar LICM). User-written functions and closure targets are
+   never dropped. With the flag set the driver is exactly the old
+   interleaved optimize/regalloc/codegen loop. *)
+let no_inline2 = Cfg.pass_disabled "MCAML_NO_INLINE2"
+
+let pre_optimize ~fn_table ~closure_layout ~fn_order ~user_fns
+  : string list =
+  if no_inline2 then fn_order
+  else begin
+    List.iter (fun name ->
+      let cfg = Hashtbl.find fn_table name in
+      if not cfg.Cfg.is_template then Optimize.run_core ~fn_table cfg)
+      fn_order;
+    let keep n =
+      List.mem n user_fns
+      || Hashtbl.mem closure_layout.Closure_layout.shapes n
+    in
+    let removed =
+      Inline.run_post ~m3a:Optimize.m3a_fixedpoint ~keep ~order:fn_order
+        fn_table
+    in
+    let fn_order = List.filter (fun n -> not (List.mem n removed)) fn_order in
+    List.iter (fun name ->
+      let cfg = Hashtbl.find fn_table name in
+      if not cfg.Cfg.is_template then Optimize.finish ~fn_table cfg)
+      fn_order;
+    fn_order
+  end
+
 let emit_functions ~fn_table ~closure_layout ~fn_order
     ~any_dyn_heap_use ~is_public_entry
   : (string * string list) list * (string * int) list =
@@ -591,7 +626,9 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
   List.iter (fun name ->
     let cfg = Hashtbl.find fn_table name in
     if cfg.Cfg.is_template then () else
-    let files = Codegen.compile_cfg_to_files ~fn_table ~closure_layout cfg in
+    let files =
+      Codegen.compile_cfg_to_files ~fn_table ~closure_layout
+        ~optimized:(not no_inline2) cfg in
     Layout.register_function_files name files;
     let files =
       if any_dyn_heap_use && is_public_entry name
@@ -765,9 +802,10 @@ let () =
       else program
     in
     check_reserved_names program;
-    Layout.set_user_functions
-      (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
-         program);
+    let user_fns =
+      List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
+        program in
+    Layout.set_user_functions user_fns;
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
     let program = List.map (Alpha.h Alpha.M.empty) program in
@@ -819,6 +857,8 @@ let () =
 
     let any_dyn_heap_use, is_public_entry =
       compute_entry_info fn_table closure_layout in
+    let fn_order =
+      pre_optimize ~fn_table ~closure_layout ~fn_order ~user_fns in
     let all_files, guarded_funs =
       emit_functions ~fn_table ~closure_layout ~fn_order
         ~any_dyn_heap_use ~is_public_entry

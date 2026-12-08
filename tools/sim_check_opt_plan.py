@@ -49,6 +49,9 @@ def main() -> int:
         ("licm_const", 205),
         ("licm_reentrant", 861),
         ("licm_unroll", 60),
+        ("p2_dot", 70),
+        ("p2_hof", 49),
+        ("p2_rf_barrier", 22),
     ]
     for name, want in checks:
         w = sim.World()
@@ -71,10 +74,25 @@ def main() -> int:
     else:
         t = text_of(build_dir,
                     lambda f: f.startswith("licm_unroll_loop__for"))
-        report(t != "" and "return run function" not in t,
+        # P2 inlines the unrolled (loop-free) helper and drops it, so
+        # an empty file set also means it unrolled.
+        report("return run function" not in t,
                "licm_unroll_loop's __for helper unrolled",
                "licm_unroll_loop's __for helper still loops "
                "(bounds not resolved through $ref_licm_* carriers?)")
+
+    # P2: the dot chain collapsed into p2_dot: no call, no NBT read, and
+    # the result is a constant.
+    if pass_off("MCAML_NO_INLINE2"):
+        print("SKIP: p2_dot shape check (re-inline round disabled)")
+    else:
+        t = text_of(build_dir, lambda f: f == "p2_dot")
+        report("function mcaml:" not in t and "data get" not in t
+               and "scoreboard players set $ret vars 70" in t
+               and not any(f.startswith("dot3__")
+                           for f in layout.files(build_dir)),
+               "p2_dot folds to $ret = 70 (helpers inlined and dropped)",
+               "p2_dot still calls/reads storage or does not fold:\n" + t)
 
     print("OPT_PLAN " + ("PASSED" if ok else "FAILED"))
     return 0 if ok else 1
