@@ -31,7 +31,15 @@ class _ReturnFromFunction(Exception):
 
 class _ChainLimit(Exception):
     """maxCommandChainLength exceeded: vanilla discards the rest of the
-    chain (server log: "Command execution stopped due to limit")."""
+    chain (server log: "Command execution stopped due to limit").
+    Raised BEFORE the overrunning command runs, so the world is left
+    exactly as it was after the last command within the limit. Each
+    function level it unwinds through records itself in [stack]."""
+
+    def __init__(self, command: str):
+        super().__init__(command)
+        self.command = command
+        self.stack: list[str] = []
 
 
 # maxCommandChainLength emulation. Vanilla counts EVERY command executed
@@ -69,6 +77,8 @@ class World:
         # One record per top-level run cut off by the limit:
         # {"function": entry name, "at": file the cut hit, "limit": n}.
         self.chain_aborts: list[dict] = []
+        # True while a chain cut off by the limit is unwinding.
+        self.chain_overrun: bool = False
         self.scores: dict[str, int] = {"$c256": 256}
         self.storage: dict[str, dict] = {}
         self.say: list[str] = []
@@ -638,10 +648,12 @@ def load_annotated(name: str) -> list[tuple[str, tuple[str, int] | None]]:
     return out
 
 
-def _count(world: World, name: str) -> None:
+def _count(world: World, line: str) -> None:
     world.chain_count += 1
     if world.chain_limit is not None and world.chain_count > world.chain_limit:
-        raise _ChainLimit(name)
+        world.chain_count -= 1          # the dropped command never ran
+        world.chain_overrun = True
+        raise _ChainLimit(line)
 
 
 def _run_traced(world: World, name: str, depth: int,
@@ -654,10 +666,13 @@ def _run_traced(world: World, name: str, depth: int,
             if macros and line.startswith('$'):
                 line = _apply_macros(line, macros)
             tr.line(world, name, idx, line, marker, depth)
-            _count(world, name)
+            _count(world, line)
             _exec_line(world, line, depth, macros)
     except _ReturnFromFunction:
         pass
+    except _ChainLimit as e:
+        e.stack.append(name)
+        raise
     finally:
         tr.exit(world, name, depth)
 
@@ -667,14 +682,18 @@ def run_function(world: World, name: str, depth: int = 0,
     if depth == 0:
         # A top-level run is a fresh command chain.
         world.chain_count = 0
+        world.chain_overrun = False
         try:
             _run_body(world, name, depth, macros)
         except _ChainLimit as e:
+            stack = list(reversed(e.stack))   # outermost first
             world.chain_aborts.append(
-                {"function": name, "at": str(e), "limit": world.chain_limit})
+                {"function": name, "at": stack[-1], "stack": stack,
+                 "command": e.command, "limit": world.chain_limit})
             print(f"sim: maxCommandChainLength {world.chain_limit} exceeded "
-                  f"running mcaml:{name} (in {e}); rest of the chain "
-                  f"dropped, as vanilla does", file=sys.stderr)
+                  f"running mcaml:{name} (in {stack[-1]}, before: "
+                  f"{e.command}); rest of the chain dropped, as vanilla "
+                  f"does", file=sys.stderr)
         return
     _run_body(world, name, depth, macros)
 
@@ -689,7 +708,10 @@ def _run_body(world: World, name: str, depth: int,
         for line in lines:
             if macros and line.startswith('$'):
                 line = _apply_macros(line, macros)
-            _count(world, name)
+            _count(world, line)
             _exec_line(world, line, depth, macros)
     except _ReturnFromFunction:
         return
+    except _ChainLimit as e:
+        e.stack.append(name)
+        raise

@@ -31,7 +31,10 @@ def main() -> int:
     try:
         r = subprocess.run([os.path.join(REPO, "mcaml"),
                             "scripts/tests/test_all.mcaml", "-o", work],
-                           cwd=REPO, capture_output=True)
+                           cwd=REPO, capture_output=True,
+                           # markers + debuginfo.json for the debugger
+                           # session; `#` lines are never counted.
+                           env=dict(os.environ, MCAML_DEBUG_INFO="1"))
         if r.returncode != 0:
             print(r.stderr.decode())
             return 1
@@ -83,6 +86,23 @@ def main() -> int:
         check(len(w.chain_aborts) == 1
               and w.chain_aborts[0]["function"] == "driver",
               f"driver(10) at count-1: aborts={w.chain_aborts}")
+        # The abort is raised BEFORE the overrunning command: the world is
+        # the state after the last command that fit, and the record names
+        # the dropped command and the call stack it was in.
+        last = sim.load("driver")[-1]
+        a = w.chain_aborts[0] if w.chain_aborts else {}
+        check(a.get("stack") == ["driver"] and a.get("command") == last,
+              f"driver(10) at count-1: record {a}, want stack ['driver'] "
+              f"and command {last!r}")
+        check(w.chain_count == total - 1,
+              f"count after abort {w.chain_count}, want {total - 1}")
+        w = sim.World(chain_limit=500)
+        w.scores["param_0"] = 10
+        sim.run_function(w, "driver")
+        st = w.chain_aborts[0]["stack"] if w.chain_aborts else []
+        check(st[:2] == ["driver", "driver_call2"] and st.count("fib") >= 5
+              and st[-1] == w.chain_aborts[0]["at"],
+              f"driver(10) at 500: stack {st}")
 
         # Defaults: the packer's 10M; MCAML_SIM_CHAIN_LIMIT overrides
         # (0 = unlimited).
@@ -97,12 +117,30 @@ def main() -> int:
             check(o.stdout.strip() == want,
                   f"MCAML_SIM_CHAIN_LIMIT={env}: got {o.stdout.strip()}")
 
-        # Debugger reports a cut-off run.
+        # Debugger stops before the overrunning command with the stack
+        # intact (here: first line of fib_call2, before its saves — the
+        # slots are still live in the scoreboard), then reports the drop.
         o = subprocess.run([sys.executable, "sim/debug.py", work, "driver",
                             "10", "--chain-limit", "500"], cwd=REPO,
-                           input="run\n", capture_output=True, text=True)
-        check("[chain limit] maxCommandChainLength 500 exceeded" in o.stdout,
-              f"debugger chain-limit report missing:\n{o.stdout}")
+                           input="run\nbt\ninfo locals\nup\nprint n\nc\n",
+                           capture_output=True, text=True)
+        out = o.stdout
+        want = ["[chain limit reached] maxCommandChainLength 500 used up",
+                "  fib_call2: data modify storage mcaml:stk frames append",
+                "Stopped in fib at test_all.mcaml:35",
+                "#5  fib", "#6  driver at test_all.mcaml:47",
+                "n = 5  ($r0)", "#1  fib", "n = 6",
+                "[chain limit] maxCommandChainLength 500 exceeded in "
+                "mcaml:fib_call2",
+                "call stack: driver > driver_call2 > fib",
+                "[program exited] driver returned"]
+        pos = 0
+        for wnt in want:
+            i = out.find(wnt, pos)
+            if i < 0:
+                check(False, f"debugger transcript missing {wnt!r}:\n{out}")
+                break
+            pos = i + len(wnt)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for f in fails:

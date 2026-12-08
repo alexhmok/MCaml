@@ -29,8 +29,10 @@ returns, scheduled functions run as later ticks (tick_guard yields).
 
 maxCommandChainLength is emulated per top-level run (the entry, and each
 scheduled tick): --chain-limit N sets it (default: sim's, i.e. the
-10,000,000 the packer sets; 65536 = vanilla; 0 = unlimited). A run cut
-off by the limit is reported and the rest of its chain is dropped.
+10,000,000 the packer sets; 65536 = vanilla; 0 = unlimited). When the
+next command would overrun it, the debugger stops there with the call
+stack intact (bt / info locals / print show the state after the last
+command that fit); resuming drops the rest of the chain, as vanilla does.
 
 Commands:
   break FILE:LINE | LINE | FN  (b)   set a breakpoint (FILE: path suffix)
@@ -102,6 +104,7 @@ class Phys:
         self.tail = tail
         self.pending = None     # marker seen, stop point not reached yet
         self.marker = None      # last stop point's (file, line)
+        self.called = False     # has this file dispatched a call yet?
 
 
 class Frame:
@@ -181,11 +184,13 @@ class Debugger:
         return self._save_maps[helper]
 
     def slot_value(self, fr: Frame, slot: str):
-        """Value of [slot] in logical frame [fr]: live scoreboard for the
-        frame that is running, the saved stack copy for a frame suspended
-        inside one of its `_callN` helpers."""
+        """Value of [slot] in logical frame [fr]: the saved stack copy once
+        one of its `_callN` helpers has dispatched the call (the callee
+        clobbers the scoreboard slots until the helper restores them),
+        otherwise the live scoreboard — including inside a helper that is
+        still saving, before its call."""
         top = fr.phys[-1]
-        if not re.search(r'_call\d+$', top.name):
+        if not re.search(r'_call\d+$', top.name) or not top.called:
             return self.world.scores.get(slot, 0)
         idx = 0
         for p in self.phys:
@@ -341,6 +346,8 @@ class Debugger:
     def enter(self, world, name, depth):
         p = Phys(name, self.next_tail)
         self.next_tail = False
+        if self.phys:
+            self.phys[-1].called = True
         before = self.frames()
         self.phys.append(p)
         after = self.frames()
@@ -359,6 +366,19 @@ class Debugger:
         p = self.phys[-1]
         if marker is not None:
             p.pending = marker
+        if world.chain_limit is not None \
+                and world.chain_count >= world.chain_limit:
+            # This command would overrun maxCommandChainLength: stop with
+            # the call stack intact; the world is the state after the
+            # last command that fit. Resuming drops the rest of the chain.
+            if p.pending is not None and guards_pass(world, line):
+                p.marker, p.pending = p.pending, None
+            self.out(f'[chain limit reached] maxCommandChainLength '
+                     f'{world.chain_limit} used up; next command would '
+                     f'overrun:')
+            self.out(f'  {name}: {line}')
+            self.stop('Stopped in ')
+            return
         if self.mode == 'stepi':
             if p.pending is not None and guards_pass(world, line):
                 p.marker, p.pending = p.pending, None
@@ -385,8 +405,7 @@ class Debugger:
         if self.quitting:
             return
         self.phys.pop()
-        if world.chain_limit is not None \
-                and world.chain_count > world.chain_limit:
+        if world.chain_overrun:
             return      # unwinding a chain cut off by the limit
         self.flush_say()
         if self.mode == 'finish' and len(self.frames()) < self.mode_depth:
@@ -587,6 +606,7 @@ class Debugger:
             self.out(f'[chain limit] maxCommandChainLength {a["limit"]} '
                      f'exceeded in mcaml:{a["at"]} (run of mcaml:{name}); '
                      'rest of the chain dropped')
+            self.out('  call stack: ' + ' > '.join(a['stack']))
 
     def main(self) -> None:
         if self.info is None:
