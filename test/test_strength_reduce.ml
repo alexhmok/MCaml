@@ -9,13 +9,18 @@
    - carriers and temps come from a GLOBAL counter: two SR'd functions
      never share a carrier or temp slot (nested-loop corruption fix);
    - a param reset by a second latch is not a basic IV (multi-latch
-     poison), so nothing is rewritten. *)
+     poison), so nothing is rewritten;
+   - the latch increment never reads a raw param_N (a non-tail call in
+     the body overwrites it): a param stride goes through a preheader
+     $ref_ copy;
+   - a function that may re-enter itself through a non-tail call is
+     not rewritten (its global carrier would be re-initialised). *)
 
 open Cfg
 open Cfg_fixtures
 
 (* loop f(i, n, w, b):  if i < n then (a[i*w + b] := i; f(i+1, n, w, b)) *)
-let loop ?(fname = "f") ?(second_latch = false) () =
+let loop ?(fname = "f") ?(second_latch = false) ?(call = []) () =
   let header =
     mk_block 0
       [ ICopy ("i", "param_0"); ICopy ("n", "param_1"); ICopy ("w", "param_2");
@@ -24,9 +29,9 @@ let loop ?(fname = "f") ?(second_latch = false) () =
   in
   let body =
     mk_block 1 ~guards:[ ("c", Pos) ]
-      [ IBinOp ("m", Ast.Mult, "i", "w"); IBinOp ("j", Ast.Add, "m", "b");
-        IArrSet ("arr1", "j", "i"); IConst ("one", 1);
-        IBinOp ("i2", Ast.Add, "i", "one") ]
+      ([ IBinOp ("m", Ast.Mult, "i", "w"); IBinOp ("j", Ast.Add, "m", "b");
+        IArrSet ("arr1", "j", "i") ] @ call @ [ IConst ("one", 1);
+        IBinOp ("i2", Ast.Add, "i", "one") ])
       (TTail (fname, [ "i2"; "n"; "w"; "b" ]))
   in
   if not second_latch then
@@ -116,6 +121,39 @@ let check_multi_latch () =
   Alcotest.(check bool) "untouched" true
     (all_instrs f = before && f.preheader_instrs = [])
 
+(* loop body: ...; g(0); ... — the call writes param_0 for g. *)
+let call_g = [ IConst ("z0", 0); ICall (None, "g", [ "z0" ]) ]
+
+let check_param_stride () =
+  let f = loop ~call:call_g () in
+  let tbl = Hashtbl.create 2 in
+  Hashtbl.replace tbl "g" (mk_func ~fname:"g" [ mk_block 0 [] TRet ]);
+  Alcotest.(check bool) "rewritten" true (Strength_reduce.run ~fn_table:tbl f);
+  let carrier = carrier_of f in
+  match List.rev f.blocks.(1).instrs with
+  | IBinOp (d, Ast.Add, x, stride) :: _ when d = carrier && x = carrier ->
+      if Cfg.param_index stride <> None then
+        Alcotest.failf "latch increment reads raw %s" stride;
+      Alcotest.(check bool) "stride temp copies param_2 in the preheader"
+        true (List.mem (ICopy (stride, "param_2")) f.preheader_instrs)
+  | _ -> Alcotest.fail "latch must end with carrier += stride"
+
+let check_reenter () =
+  let self_call = [ IConst ("z0", 0); ICall (None, "f", [ "z0" ]) ] in
+  let f = loop ~call:self_call () in
+  Alcotest.(check bool) "self call: no rewrite" false (Strength_reduce.run f);
+  (* Indirect: f calls g, g calls f. *)
+  let f = loop ~call:call_g () in
+  let tbl = Hashtbl.create 2 in
+  Hashtbl.replace tbl "g"
+    (mk_func ~fname:"g" [ mk_block 0 [ ICall (None, "f", []) ] TRet ]);
+  Hashtbl.replace tbl "f" f;
+  Alcotest.(check bool) "mutual recursion: no rewrite" false
+    (Strength_reduce.run ~fn_table:tbl f);
+  (* No table: any call is assumed re-entrant. *)
+  let f = loop ~call:call_g () in
+  Alcotest.(check bool) "no table: no rewrite" false (Strength_reduce.run f)
+
 let suite =
   [ ( "strength_reduce",
       [ Alcotest.test_case "IV analysis" `Quick check_analyze;
@@ -123,4 +161,7 @@ let suite =
         Alcotest.test_case "global carrier/temp counter" `Quick
           check_global_counter;
         Alcotest.test_case "multi-latch reset poisons IV" `Quick
-          check_multi_latch ] ) ]
+          check_multi_latch;
+        Alcotest.test_case "param stride survives body calls" `Quick
+          check_param_stride;
+        Alcotest.test_case "re-entrant loop declined" `Quick check_reenter ] ) ]
