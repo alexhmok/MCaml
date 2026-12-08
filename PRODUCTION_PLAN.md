@@ -159,6 +159,9 @@ this file tracks the larger program of work.
 via `$ref_licm_<n>` carriers, P2 post-optimize re-inline round, P3 SR
 step≠+1. Output-changing — follow the ground rules.
 
+- **P1 — in review** (branch `lane/p1-licm-scalar`): `licm_scalar.ml`,
+  `MCAML_NO_LICM_SCALAR`; pinned by `scripts/tests/test_opt_plan.mcaml`.
+
 ---
 
 ## Recommended order

@@ -36,6 +36,7 @@ SUITES = [
     (["scripts/tests/test_closure_flow.mcaml"], "build_closure_flow", "tools/sim_check_closure_flow.py"),
     (["scripts/tests/test_partial_app.mcaml"], "build_partial_app", "tools/sim_check_partial_app.py"),
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
+    (["scripts/tests/test_opt_plan.mcaml"], "build_opt", "tools/sim_check_opt_plan.py"),
 ]
 
 
