@@ -45,9 +45,13 @@ jobs:
 
       - name: Generated lexer/parser match their sources
         run: |
+          # setup-ocaml's switch is local to the workspace, so resolve the
+          # tools here before running them from a temp directory.
+          ocamllex=$(opam exec -- which ocamllex)
+          menhir=$(opam exec -- which menhir)
           tmp=$(mktemp -d)
           cp src/lexer.mll src/parser.mly "$tmp"/
-          (cd "$tmp" && opam exec -- ocamllex -q lexer.mll && opam exec -- menhir parser.mly)
+          (cd "$tmp" && "$ocamllex" -q lexer.mll && "$menhir" parser.mly)
           for f in lexer.ml parser.ml parser.mli; do
             cmp "$tmp/$f" "src/$f" || {
               echo "::error file=src/$f::src/$f is stale: regenerate it from lexer.mll/parser.mly (see CLAUDE.md)"
