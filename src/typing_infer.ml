@@ -200,13 +200,44 @@ let rec infer env e =
        | TFun (param_types, ret_type) ->
            if List.length args <> List.length param_types then
              raise (Error (Printf.sprintf
-               "App %s: expected %d argument(s), got %d" f
+               "App %s: expected %d argument(s), got %d"
+               (Srcloc.user_var f)
                (List.length param_types) (List.length args)));
            List.iter2 (fun a pt ->
              unify_msg (infer env a) pt (Printf.sprintf
-               "App %s: argument type mismatch" f)) args param_types;
+               "App %s: argument type mismatch" (Srcloc.user_var f)))
+             args param_types;
            ret_type
        | _ -> assert false)
+
+  (* PRODUCTION_PLAN 2a: a local not (yet) known to be a function —
+     e.g. an unannotated HOF parameter. Its type is an unsolved tvar:
+     infer the arrow by unifying it with TFun(fresh args, fresh ret), so
+     the call's result type, the argument types and the parameter's own
+     type are all solved by HM (and zonk hands knormal a TFun param, which
+     seeds its closure_env). A local of any other type is not callable.
+     This used to fall back to TInt, which mistyped e.g. a bool-returning
+     function argument as int.
+     Only once build_sigs has run: for_lift's pre-build_sigs oracle
+     types let-RHSs in an imprecise env (match binders as int, calls to
+     unannotated functions as int), and unifying here would permanently
+     bind the parameter's shared tvar to a wrong arrow. The oracle keeps
+     the TInt fallback below, as before. *)
+  | App (f, args) when !sigs_complete && List.mem_assoc f env ->
+      let t = instantiate (List.assoc f env) in
+      (match resolve t with
+       | TVar _ ->
+           let ps = List.map (fun _ -> fresh_tvar ()) args in
+           let r = fresh_tvar () in
+           unify t (TFun (ps, r));
+           List.iter2 (fun a pt ->
+             unify_msg (infer env a) pt (Printf.sprintf
+               "App %s: argument type mismatch" (Srcloc.user_var f))) args ps;
+           r
+       | other ->
+           raise (Error (Printf.sprintf
+             "'%s' is not a function, it has type %s, so it cannot be \
+              called" (Srcloc.user_var f) (string_of_typ other))))
 
   (* Phase D: constructor application. Ctors are Capitalized and
      top-level fun names are validated lowercase (alpha.ml), so this
@@ -278,9 +309,9 @@ let rec infer env e =
             | None ->
                 raise (Error (Printf.sprintf "unbound function '%s'" f)))
        | None ->
-           (* Unknown signature: a local whose type is not (yet) a
-              known TFun — e.g. an unannotated HOF parameter — or a
-              pre-build_sigs oracle call. Fall back. *)
+           (* Pre-build_sigs oracle call (for_lift): the function table
+              is not built yet and locals are not unified (see the
+              local-call arm above), so fall back. *)
            List.iter (fun a -> let _ = infer env a in ()) args;
            TInt)
 
@@ -719,9 +750,20 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
     at_body (fun () ->
       try unify ret tbody
       with Unify_fail _ ->
-        raise (Error (Printf.sprintf
-          "fun %s: declared return type %s does not match body type %s"
-          name (string_of_typ ret) (string_of_typ tbody))))
+        match Hashtbl.find_opt lambda_parent name with
+        | Some _ ->
+            (* A lambda declares no return type: the expected one comes
+               from where the lambda is used (e.g. a HOF parameter
+               called as a condition). *)
+            raise (Error (Printf.sprintf
+              "this lambda (in '%s') returns %s, but where it is used a \
+               function returning %s is expected"
+              (Srcloc.user_fun name) (string_of_typ tbody)
+              (string_of_typ ret)))
+        | None ->
+            raise (Error (Printf.sprintf
+              "fun %s: declared return type %s does not match body type %s"
+              name (string_of_typ ret) (string_of_typ tbody))))
   in
   (* Trail every tvar write so a failure can be rolled back (below). *)
   let mark = !trail in
@@ -730,7 +772,25 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
   | () ->
       trailing := false;
       trail := mark;
-      generalize_fun name (List.map snd params) ret
+      generalize_fun name (List.map snd params) ret;
+      (* A lambda helper is typed after the def it was lifted from,
+         which was generalized already; its body can only now solve the
+         parent's quantified tvars (e.g. a captured HOF param becomes
+         'e -> 'd), moving the polymorphism onto tvars the old scheme
+         does not list. Re-generalize each enclosing def that has a
+         scheme (2a review: `fun ap2 (f, x) = let g = fun (u) -> f(u)
+         in g(x)` used at int and at bool). *)
+      let rec regen n =
+        match Hashtbl.find_opt lambda_parent n with
+        | Some p ->
+            (match Hashtbl.find_opt fun_schemes p,
+                   Hashtbl.find_opt fun_sigs p with
+             | Some _, Some (ps, r) -> generalize_fun p ps r
+             | _ -> ());
+            regen p
+        | None -> ()
+      in
+      regen name
   | exception (Error _ as e) ->
       (* The driver keeps typing later defs to report every def's first
          error (PRODUCTION_PLAN 1d), so nothing this failed inference

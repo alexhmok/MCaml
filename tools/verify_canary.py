@@ -38,6 +38,7 @@ SUITES = [
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
     (["scripts/tests/regression_licm_arrays.mcaml"], "build_licm", "tools/sim_check_licm_arrays.py"),
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
+    (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
 ]
 
 
@@ -172,6 +173,43 @@ BROKEN = [
      b"fun foo__bar (x: int) : int =\n  let a = [| 1 |] in "
      b"let g = fun (i: int) -> a[i] in g(0)\n",
      "<stdin>:2:30: a lambda in 'foo__bar' uses the array 'a'"),
+    # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
+    # parameter is typed by HM, not as `int`. These compiled before: the
+    # call's result (really bool) was used as an int.
+    ("HOF result mistyped as int",
+     b"fun test_bool (f: int -> bool, x: int) : bool = f(x)\n"
+     b"fun h (f, x: int) : int =\n  let a = f(x) in\n"
+     b"  if test_bool(f, x) then a * 100 else 7\n"
+     b"fun main () : int = h(fun (y: int) -> y > 0, 5)\n",
+     "<stdin>:4:29: Type Error: Type mismatch in binary operation "
+     "(left operand: bool, right operand: int)"),
+    ("HOF result returned as int",
+     b"fun test_bool (f: int -> bool, x: int) : bool = f(x)\n"
+     b"fun h (f, x: int) : int =\n  let a = f(x) in\n"
+     b"  if test_bool(f, x) then a else 0\n",
+     "<stdin>:4:3: Type Error: If branches must have same type "
+     "(then branch: bool, else branch: int)"),
+    ("HOF param called at two arities",
+     b"fun h (f, x: int) : int = f(x) + f(x, x)\n",
+     "<stdin>:1:34: Type Error: App f: expected 1 argument(s), got 2"),
+    ("lambda result type clash",
+     b"fun ap (f, x: int) : int = let t = f(x) in if t then 1 else 0\n"
+     b"fun main () : int = ap(fun (y: int) -> y + 1, 3)\n",
+     "<stdin>:2:42: Type Error: this lambda (in 'main') returns int, but "
+     "where it is used a function returning bool is expected"),
+    # Known limit (CLAUDE.md, typing): a HOF param captured by a FOR
+    # loop keeps its parent monomorphic in it (for bodies are not typed
+    # on their own; the param is constrained only through call sites).
+    # Pinned so a fix shows up here. Lambdas do not have this limit.
+    ("HOF param captured by a for loop is monomorphic",
+     b"fun cntp (f, x, n: int) : int =\n  let r = ref 0 in\n"
+     b"  for i = 0 to n do if f(x) then r := !r + 1 else () done; !r\n"
+     b"fun main () : int =\n  cntp(fun (y: int) -> y > 1, 5, 3)\n"
+     b"  + 10 * cntp(fun (b: bool) -> b, true, 2)\n",
+     "<stdin>:6:10: Type Error: App cntp: arg type mismatch"),
+    ("calling a non-function local",
+     b"fun f () : int = let x = 1 in x(2)\n",
+     "<stdin>:1:31: Type Error: 'x' is not a function, it has type int"),
     # PRODUCTION_PLAN 1d: every def's first error, in source order, and no
     # follow-on errors from calls into a def that failed to type.
     ("type errors in several defs",
