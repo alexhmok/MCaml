@@ -92,6 +92,25 @@ def main() -> int:
             "[say] all checks passed",
             "[program exited] driver returned $ret = 1"])
 
+        # Branch attribution: fib's base case (`n` on line 33 has no
+        # marker of its own) is laid out after line 35's code. Without the
+        # marker cfg_build restates at each branch arm it inherited line
+        # 35, so `break 35` also stopped in every base case (16 hits for
+        # fib 5 instead of the 7 calls with n >= 2).
+        out = drive(ta, ["fib", "5"], ["break 35", "run"] + ["c"] * 20)
+        hits = out.count("Breakpoint 1, fib at test_all.mcaml:35")
+        if hits != 7:
+            print(f"FAIL branch attribution: break 35 hit {hits} times "
+                  f"for fib 5 (want 7)\n--- transcript ---\n{out}")
+            ok = False
+        ok &= expect_in_order("branch attribution", out, [
+            "[program exited] fib returned $ret = 5"])
+        out = drive(ta, ["fib", "1"], ["start", "step", "print n", "step"])
+        ok &= expect_in_order("base-case step", out, [
+            "fib at test_all.mcaml:32", "(mdb) step",
+            "fib at test_all.mcaml:32", "n = 1",
+            "[program exited] fib returned $ret = 1"])
+
         # Tail recursion is a loop: frames don't pile up; function break.
         out = drive(ta, ["driver", "5"], [
             "break sum_to", "run", "next", "next", "next", "bt",

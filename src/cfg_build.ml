@@ -34,7 +34,23 @@ type builder = {
      caps at 4 levels (k ∈ [0,3]); exceeding the cap is a hard error
      because save slots are a fixed global scoreboard set. *)
   mutable region_depth : int;
+  (* MCAML_DEBUG_INFO: the source marker in force at this point of the
+     lowering (last KMark seen). Always None in default builds, which
+     contain no KMark. *)
+  mutable cur_mark     : Srcloc.t option;
 }
+
+(* MCAML_DEBUG_INFO: open a branch-arm or join block by restating the
+   marker in force at the KIf. Codegen lays blocks out in DFS order, so
+   a block without its own leading marker would otherwise inherit
+   whichever marker happens to precede it in the file — e.g. an
+   `if n <= 1 then n else …` base case (value atoms carry no Loc, so no
+   marker of their own) landing under the else arm's last line. *)
+let restate_mark (b : builder) (m : Srcloc.t option) (blk : block) : unit =
+  b.cur_mark <- m;
+  match m with
+  | Some l -> add_instr blk (IMark l)
+  | None -> ()
 
 let fresh_label (b : builder) : label =
   let l = !(b.next_label) in
@@ -79,6 +95,7 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
       add_instr b.cur (ICommand s)
 
   | Knormal.KMark l ->
+      b.cur_mark <- Some l;
       add_instr b.cur (IMark l)
 
   | Knormal.KBinOp (op, v1, v2) ->
@@ -113,8 +130,10 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
       let l_join_blk = new_block b ~guards:parent_guards in
       seal parent
         (TBranch (c, l_then_blk.label, l_else_blk.label, l_join_blk.label));
+      let mark = b.cur_mark in
       (* Lower then-arm. *)
       b.cur <- l_then_blk;
+      restate_mark b mark l_then_blk;
       lower b t ~dest;
       (* After lowering, the current block may have changed if nested
          branches were encountered. If the final block of the arm is
@@ -123,11 +142,13 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
         seal b.cur (TJump l_join_blk.label);
       (* Lower else-arm. *)
       b.cur <- l_else_blk;
+      restate_mark b mark l_else_blk;
       lower b e ~dest;
       if not (block_is_sealed b.cur) then
         seal b.cur (TJump l_join_blk.label);
       (* Continue in join. *)
-      b.cur <- l_join_blk
+      b.cur <- l_join_blk;
+      restate_mark b mark l_join_blk
 
   | Knormal.KCall (f, args) ->
       add_instr b.cur (ICall (dest, f, args))
@@ -262,6 +283,7 @@ let of_kexpr (fname : string) (params : (string * Ast.typ) list)
     blocks = blocks_tbl;
     next_label;
     region_depth = 0;
+    cur_mark = None;
   } in
 
   (* Parameter prelude: ICopy(p_name, "param_i") for each scalar parameter.
