@@ -18,10 +18,14 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "sim"))
+import layout  # noqa: E402  (flat names in either file layout)
 MCAML = os.path.join(REPO, "mcaml")
 DEBUG = os.path.join(REPO, "sim", "debug.py")
 TEST_ALL = "scripts/tests/test_all.mcaml"
 NESTED_REF = "scripts/tests/test_nested_ref.mcaml"
+CALL1 = ("driver/call1" if os.environ.get("MCAML_NESTED_FILES") == "1"
+         else "driver_call1")
 
 
 def compile_(src, outdir, **env):
@@ -72,15 +76,17 @@ def main() -> int:
         # (MCAML_OUTLINE_ARMS) runs another file's lines in the same
         # frame, so it clears the line in force, as Debuginfo.tidy_markers
         # does.
-        arm_dispatch = re.compile(r'function mcaml:\S+__arm\d+$')
-        for n in sorted(os.listdir(ta)):
-            if not n.endswith(".mcfunction"):
-                continue
+        # Both layouts: every file, nested folders included, and an arm
+        # target recognised by its flat name (`f/arm3` is `f__arm3`).
+        dispatch = re.compile(r'function mcaml:(\S+)$')
+        for rel in layout.files(ta).values():
+            n = rel + ".mcfunction"
             lines = open(os.path.join(ta, n)).read().splitlines()
             in_force = None
             for i, l in enumerate(lines):
                 if not l.startswith("# "):
-                    if arm_dispatch.search(l):
+                    m = dispatch.search(l)
+                    if m and re.search(r'__arm\d+$', layout.unnest(m.group(1))):
                         in_force = None
                     continue
                 nxt = lines[i + 1] if i + 1 < len(lines) else None
@@ -152,7 +158,9 @@ def main() -> int:
         ok &= expect_in_order("no-marker/start/stepi", out, [
             "Note: no code is marked for line 33",
             "driver at test_all.mcaml:46",
-            "driver: function mcaml:driver_call1"])
+            # stepi shows the physical command: under
+            # MCAML_NESTED_FILES=1 the helper lives at driver/call1.
+            "driver: function mcaml:" + CALL1])
 
         # Location-only: no debuginfo, breakpoints and raw scores still work.
         out = drive(ta, ["driver", "5", "--no-debuginfo"], [

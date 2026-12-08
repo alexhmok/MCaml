@@ -34,10 +34,12 @@ def main() -> int:
                            cwd=REPO, capture_output=True,
                            # markers + debuginfo.json for the debugger
                            # session; `#` lines are never counted. The
-                           # exact boundaries below pin the flat layout,
-                           # so arm outlining is forced off.
+                           # exact boundaries and helper names below pin
+                           # the flat layout, so arm outlining and the
+                           # nested file layout are forced off.
                            env=dict({k: v for k, v in os.environ.items()
-                                     if not k.startswith("MCAML_OUTLINE")},
+                                     if not k.startswith(("MCAML_OUTLINE",
+                                                          "MCAML_NESTED"))},
                                     MCAML_DEBUG_INFO="1"))
         if r.returncode != 0:
             print(r.stderr.decode())

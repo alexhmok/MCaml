@@ -75,17 +75,22 @@ def die(msg: str) -> None:
 
 
 def collect_mcfunctions(input_dir: Path) -> list[Path]:
-    files = sorted(p for p in input_dir.iterdir()
-                   if p.is_file() and p.suffix == ".mcfunction")
+    """Every .mcfunction under input_dir, as paths RELATIVE to it, sorted.
+    Subfolders are kept: an MCAML_NESTED_FILES=1 build puts helpers in
+    per-function folders (fib/call1.mcfunction is `mcaml:fib/call1`) and
+    runtime helpers in rt/."""
+    files = sorted(p.relative_to(input_dir) for p in input_dir.rglob("*.mcfunction")
+                   if p.is_file())
     if not files:
         die(f"no .mcfunction files in {input_dir}")
-    if any(p.name == "init.mcfunction" for p in files):
+    # Only the top-level file is `mcaml:init`, the synthesized loader.
+    if Path("init.mcfunction") in files:
         die(f"refusing to overwrite existing init.mcfunction in {input_dir} "
             "(reserved for the synthesized load function)")
     return files
 
 
-def build_tree(staging: Path, name: str, sources: list[Path],
+def build_tree(staging: Path, name: str, input_dir: Path, sources: list[Path],
                chain_length: int = CHAIN_LENGTH_DEFAULT) -> None:
     pack_root = staging / name
     fn_dir = pack_root / "data" / "mcaml" / "function"
@@ -100,13 +105,14 @@ def build_tree(staging: Path, name: str, sources: list[Path],
     if chain_length > 0:
         init_text = CHAIN_LENGTH_LINE.format(n=chain_length) + init_text
     (fn_dir / "init.mcfunction").write_text(init_text)
-    has_globals = any(src.name == "__globals_init.mcfunction" for src in sources)
+    has_globals = Path("__globals_init.mcfunction") in sources
     load_json = LOAD_JSON_WITH_GLOBALS if has_globals else LOAD_JSON
     (tag_dir / "load.json").write_text(
         json.dumps(load_json, indent=2) + "\n"
     )
-    for src in sources:
-        shutil.copyfile(src, fn_dir / src.name)
+    for rel in sources:
+        (fn_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(input_dir / rel, fn_dir / rel)
 
 
 def emit_directory(staging_pack: Path, output: Path) -> None:
@@ -160,7 +166,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         staging = Path(td)
-        build_tree(staging, args.name, sources, args.chain_length)
+        build_tree(staging, args.name, args.input, sources, args.chain_length)
         staging_pack = staging / args.name
         if zip_mode:
             emit_zip(staging_pack, args.output)

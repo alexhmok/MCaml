@@ -196,6 +196,45 @@ This is the gate that catches what `sim.py` cannot:
    in-game at 65536 (2026-07-10) but the sim counts ~6k for it.
    Restore the gamerule to 10000000 afterwards.
 
+9. **Nested file layout (`MCAML_NESTED_FILES=1`) — not yet validated
+   in-game.** The sim and every repo check pass on the nested layout,
+   but these assumptions about vanilla have only been checked against
+   the wiki, not a live world:
+
+   - a function in a subfolder loads and is callable by path
+     (`data/mcaml/function/fib/call1.mcfunction` → `mcaml:fib/call1`),
+     including two levels deep (`mcaml:main/for3/arm2`) and three
+     with tick splitting (`mcaml:prim_step/for25/body/cont1`; arm files are never split);
+   - a file and a folder of the same name coexist (`fib.mcfunction`
+     next to `fib/`);
+   - macro calls by path work: `function mcaml:rt/arr3_get with storage
+     mcaml:tmp args`;
+   - `schedule function mcaml:<path> 1t` resolves a folder path (the
+     tick-guard yield and `__cont` chains use it);
+   - the zip has no directory entries (it never had; nested folders are
+     the first time that matters) and still loads.
+
+   Procedure: compile the graph demo nested and with outlining (it uses
+   every helper kind — calls, arms, lifted loops, `rt/` getters and
+   setters), then repeat steps 2–6 and the graph-viz run.
+
+   ```sh
+   cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml \
+     | MCAML_NESTED_FILES=1 MCAML_OUTLINE_ARMS=1 ./mcaml -o build/
+   python3 tools/pack_datapack.py --input build/ --name mcaml_graph \
+       --output <save>/datapacks/mcaml_graph.zip
+   ```
+
+   Expect 27 files at `data/mcaml/function/` (plus the synthesized
+   `init`), `/reload` with no "Unknown function" errors in the log, and
+   identical algorithm animations to a flat build. Then compile
+   `scripts/tests/test_full_chain.mcaml` with `MCAML_TICK_BUDGET=12`
+   (forces a `schedule`d chain `mcaml:dot/for1__arr1_arr2/cont1` →
+   `cont2`) both nested and flat, run `/function mcaml:main_test` in
+   each, wait a few ticks, and compare `/scoreboard players list *` —
+   the two must match. (`$ret` itself is not meaningful across ticks;
+   see CLAUDE.md's `$ret` caveat.)
+
 ## Troubleshooting
 
 - **`/reload` reports a pack error.** Inspect
@@ -206,11 +245,13 @@ This is the gate that catches what `sim.py` cannot:
   `/scoreboard objectives list` for `vars`. If it's missing, `init`
   didn't run; verify `data/minecraft/tags/function/load.json`
   contains `{"values": ["mcaml:init"]}`.
-- **`/function mcaml:<name>` says "Unknown function".** The compiler
-  emits a flat function namespace; confirm the file is in
-  `data/mcaml/function/<name>.mcfunction` (not nested in a
-  subdirectory). The packager copies every `*.mcfunction` from
-  `--input` flat into that directory, so a missing entry means the
+- **`/function mcaml:<name>` says "Unknown function".** By default the
+  compiler emits a flat function namespace; confirm the file is in
+  `data/mcaml/function/<name>.mcfunction`. Under `MCAML_NESTED_FILES=1`
+  helpers live in folders (`mcaml:fib/call1` is
+  `data/mcaml/function/fib/call1.mcfunction`), but user entry points
+  stay at the top level. The packager copies every `*.mcfunction`
+  under `--input`, keeping subfolders, so a missing entry means the
   compiler didn't emit it.
 - **Result diverges from `sim.py`.** This is the failure mode the
   manual test exists to catch. Capture the source, both `$ret`

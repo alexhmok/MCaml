@@ -57,6 +57,11 @@ def load_module(name, path):
     return mod
 
 
+# Flat-name -> path index for either file layout (sim/layout.py), loaded
+# by path like the sims so sim/ never goes on sys.path here.
+layout = load_module("mcaml_layout", os.path.join(REPO, "sim", "layout.py"))
+
+
 def snapshot(w):
     return copy.deepcopy({
         "scores": w.scores, "storage": w.storage, "say": w.say,
@@ -297,10 +302,9 @@ def main() -> int:
                                    cwd=os.path.dirname(path))
                 if r.returncode != 0:
                     continue
-                for fn in sorted(os.listdir(od)):
-                    if not fn.endswith(".mcfunction"):
-                        continue
-                    fname = fn[:-len(".mcfunction")]
+                # Every file, nested folders included
+                # (MCAML_NESTED_FILES=1); a flat build sweeps as before.
+                for fname in layout.files(od).values():
                     n += 1
                     t = time.time()
                     a = sweep_one(ref, od, fname)

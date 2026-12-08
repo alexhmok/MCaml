@@ -15,6 +15,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "sim"))
 import sim  # noqa: E402
+import layout  # noqa: E402  (flat names in either file layout)
 
 
 def main() -> int:
@@ -46,9 +47,9 @@ def main() -> int:
     # sr_legit must still be strength-reduced, not just correct: the
     # carrier lives in a $ref_sr_* slot in the emitted commands.
     fired = False
-    for fn in os.listdir(build_dir):
-        if fn.startswith("sr_legit_inner") and fn.endswith(".mcfunction"):
-            with open(os.path.join(build_dir, fn)) as f:
+    for flat, rel in layout.files(build_dir).items():
+        if flat.startswith("sr_legit_inner"):
+            with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
                 if "$ref_sr_" in f.read():
                     fired = True
     if fired:
@@ -61,9 +62,9 @@ def main() -> int:
     # unroll_stale must actually unroll (3 multiplies, no self-tail),
     # pinning the decline-to-fire flip as well as the trip count.
     body = ""
-    for fn in os.listdir(build_dir):
-        if fn.startswith("unroll_stale__for") and fn.endswith(".mcfunction"):
-            with open(os.path.join(build_dir, fn)) as f:
+    for flat, rel in layout.files(build_dir).items():
+        if flat.startswith("unroll_stale__for"):
+            with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
                 body += f.read()
     mults = body.count("*=")
     if mults == 3:

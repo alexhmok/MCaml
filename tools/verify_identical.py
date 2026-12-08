@@ -28,6 +28,15 @@ MCAML_DEBUG_INFO=1 changes nothing but comments:
 
   python3 tools/verify_identical.py --new-env MCAML_DEBUG_INFO=1 --strip-comments
 
+--unnest maps the current build's MCAML_NESTED_FILES layout back to flat
+names first (file paths, `function mcaml:` references and the stdout
+`Generated` lines, via sim/layout.py), so
+
+  python3 tools/verify_identical.py --new-env MCAML_NESTED_FILES=1 --unnest
+
+checks that the nested layout changes nothing but file names; a nested
+build with a dangling reference or a flat-name clash counts as a mismatch.
+
 Exit 0 iff 0 mismatches.
 Run `dune build` first so the current binary is up to date.
 """
@@ -37,9 +46,12 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "sim"))
+import layout  # noqa: E402
 CURRENT = os.path.join(REPO, "_build/default/src/main.exe")
 
 
@@ -58,14 +70,37 @@ def build_baseline(rev: str, workdir: str) -> str:
                        capture_output=True)
 
 
-def run(binary, src, env, cwd, workdir):
+def run(binary, src, env, cwd, workdir, unnest=False):
     out = tempfile.mkdtemp(dir=workdir)
     r = subprocess.run([binary, "-o", out], input=src, capture_output=True,
                        env=env, cwd=cwd)
-    files = {n: open(os.path.join(out, n), "rb").read()
-             for n in sorted(os.listdir(out))}
+    stdout = r.stdout
+    if unnest and r.returncode == 0:
+        flat = tempfile.mkdtemp(dir=workdir)
+        try:
+            dangling = layout.normalize(out, flat)
+        except ValueError as e:
+            dangling = [f"clash: {e}"]
+        if dangling:
+            print(f"  nested-layout problems: {dangling[:4]}")
+            stdout += b"\n<dangling>"
+        shutil.rmtree(out)
+        out_name = out
+        out = flat
+        stdout = re.sub(rb"(Generated )(\S+)(\.mcfunction)",
+                        lambda m: m.group(1) + out_name.encode() + b"/"
+                        + layout.unnest(os.path.relpath(
+                            m.group(2).decode(), out_name)).encode()
+                        + m.group(3), stdout)
+        stdout = stdout.replace(out_name.encode(), b"<OUT>")
+    files = {}
+    for root, _, names in os.walk(out):
+        for n in names:
+            p = os.path.join(root, n)
+            files[os.path.relpath(p, out)] = open(p, "rb").read()
+    files = dict(sorted(files.items()))
     shutil.rmtree(out)
-    return r.returncode, r.stdout.replace(out.encode(), b"<OUT>"), files, r.stderr
+    return r.returncode, stdout.replace(out.encode(), b"<OUT>"), files, r.stderr
 
 
 def main() -> int:
@@ -74,6 +109,7 @@ def main() -> int:
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--new-env", action="append", default=[])
     ap.add_argument("--strip-comments", action="store_true")
+    ap.add_argument("--unnest", action="store_true")
     args = ap.parse_args()
     env = dict(os.environ)
     for kv in args.env:
@@ -102,7 +138,8 @@ def main() -> int:
                     e = dict(env, **extra)
                     cwd = os.path.dirname(path)
                     a = run(base, src, e, cwd, workdir)
-                    b = run(CURRENT, src, dict(e, **new_env), cwd, workdir)
+                    b = run(CURRENT, src, dict(e, **new_env), cwd, workdir,
+                            unnest=args.unnest)
                     if args.strip_comments:
                         stripped = {}
                         for k, v in b[2].items():

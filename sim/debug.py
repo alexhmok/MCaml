@@ -70,6 +70,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim  # noqa: E402
+import layout  # noqa: E402
 
 _HELPER_SUFFIX = re.compile(r'(_call\d+|__body|__cont\d+|__arm\d+)$')
 _GUARD = re.compile(
@@ -99,6 +100,10 @@ class _ScanDone(Exception):
 
 
 def base_fn(name: str) -> str:
+    """Logical function of physical file [name], in either layout:
+    `fib_call1` and `fib/call1` both fold into `fib`, `main/for3/arm2`
+    into `main__for3` (debuginfo.json keys are flat function names)."""
+    name = layout.unnest(name)
     while True:
         b = _HELPER_SUFFIX.sub('', name)
         if b == name:
@@ -212,7 +217,7 @@ class Debugger:
             nf.phys.append(p)
             fs[-1] = nf
             self.undo.append(old)
-        elif fs and p.name != b and fs[-1].fn == b:
+        elif fs and layout.unnest(p.name) != b and fs[-1].fn == b:
             fs[-1].phys.append(p)
             self.undo.append('joined')
         else:
@@ -247,11 +252,11 @@ class Debugger:
         otherwise the live scoreboard — including inside a helper that is
         still saving, before its call."""
         top = fr.phys[-1]
-        if not re.search(r'_call\d+$', top.name) or not top.called:
+        if not re.search(r'_call\d+$', layout.unnest(top.name)) or not top.called:
             return self.world.scores.get(slot, 0)
         idx = 0
         for p in self.phys:
-            if re.search(r'_call\d+$', p.name):
+            if re.search(r'_call\d+$', layout.unnest(p.name)):
                 idx += 1
             if p is top:
                 break
@@ -369,18 +374,16 @@ class Debugger:
             self.out(f'Note: no code is marked for line {bp["line"]} '
                      '(e.g. a line holding only a variable or literal); '
                      'the breakpoint will not be hit.')
-        elif 'fn' in bp and not os.path.exists(
-                os.path.join(self.outdir, f'{spec}.mcfunction')):
+        elif 'fn' in bp and spec not in layout.files(self.outdir):
             self.out(f'Note: no function "{spec}" in {self.outdir}.')
 
     def marked_lines(self) -> set:
         if self._marked is None:
             self._marked = set()
-            for n in os.listdir(self.outdir):
-                if n.endswith('.mcfunction'):
-                    for _, m in sim.load_annotated(n[:-len('.mcfunction')]):
-                        if m is not None:
-                            self._marked.add(m)
+            for n in layout.files(self.outdir).values():
+                for _, m in sim.load_annotated(n):
+                    if m is not None:
+                        self._marked.add(m)
         return self._marked
 
     @staticmethod
@@ -688,7 +691,7 @@ class Debugger:
             caller, fr = fs[-2], fs[-1]
             target = fr.entry_ev
             for p in reversed(caller.phys):
-                if re.search(r'_call\d+$', p.name):
+                if re.search(r'_call\d+$', layout.unnest(p.name)):
                     target = p.entry_ev
                     break
             plan['target'] = target
@@ -810,6 +813,9 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     outdir, entry = argv[0], argv[1]
+    # A flat function name also finds its file in a nested build
+    # (`main__for3` -> main/for3.mcfunction).
+    entry = layout.files(outdir).get(entry, entry)
     if not os.path.exists(os.path.join(outdir, f'{entry}.mcfunction')):
         print(f'no {entry}.mcfunction in {outdir}')
         return 2

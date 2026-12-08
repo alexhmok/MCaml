@@ -6,6 +6,11 @@ concatenation of the emitted .mcfunction files).
 Usage:  python3 tools/verify_canary.py
 Exit 0 iff all ten suites compile and pass. Compare hashes across
 commits to prove a refactor is byte-identical.
+
+Files are found recursively, so MCAML_NESTED_FILES=1 python3
+tools/verify_canary.py runs every check against the nested layout (the
+hashes then differ from a flat build's; a flat build hashes exactly as
+before, since sorted relative paths equal sorted names there).
 """
 import hashlib
 import os
@@ -28,12 +33,26 @@ SUITES = [
 ]
 
 
+def mcfunctions(outdir: str) -> list:
+    """Sorted paths (relative to outdir) of every .mcfunction under it,
+    nested folders included; [] if outdir does not exist."""
+    found = []
+    for root, _, names in os.walk(outdir):
+        found += [os.path.relpath(os.path.join(root, n), outdir)
+                  for n in names if n.endswith(".mcfunction")]
+    return sorted(found)
+
+
+def wipe(outdir: str) -> None:
+    for rel in mcfunctions(outdir):
+        os.unlink(os.path.join(outdir, rel))
+
+
 def canary_hash(outdir: str) -> str:
     h = hashlib.sha256()
-    for name in sorted(os.listdir(outdir)):
-        if name.endswith(".mcfunction"):
-            with open(os.path.join(outdir, name), "rb") as f:
-                h.update(f.read())
+    for name in mcfunctions(outdir):
+        with open(os.path.join(outdir, name), "rb") as f:
+            h.update(f.read())
     return h.hexdigest()
 
 
@@ -58,14 +77,10 @@ def check_error_exits() -> bool:
     outdir = "/tmp/build_err"
     ok = True
     for label, src, needle in BROKEN:
-        if os.path.isdir(outdir):
-            for name in os.listdir(outdir):
-                if name.endswith(".mcfunction"):
-                    os.unlink(os.path.join(outdir, name))
+        wipe(outdir)
         r = subprocess.run(["./mcaml", "-o", outdir], input=src,
                            capture_output=True)
-        emitted = [n for n in os.listdir(outdir)
-                   if n.endswith(".mcfunction")] if os.path.isdir(outdir) else []
+        emitted = mcfunctions(outdir)
         if r.returncode == 0 or emitted:
             print(f"FAIL error-exit ({label}): rc={r.returncode} "
                   f"files={emitted}")
@@ -86,10 +101,7 @@ def main() -> int:
     for sources, outdir, checker in SUITES:
         # Wipe stale output so files removed by a compiler change can't
         # linger from a previous run and mask a hash difference.
-        if os.path.isdir(outdir):
-            for name in os.listdir(outdir):
-                if name.endswith(".mcfunction"):
-                    os.unlink(os.path.join(outdir, name))
+        wipe(outdir)
         src = b"".join(open(s, "rb").read() for s in sources)
         r = subprocess.run(["./mcaml", "-o", outdir], input=src,
                            capture_output=True)
@@ -107,10 +119,7 @@ def main() -> int:
         # some pass's shape match doesn't see through Loc.
         h = canary_hash(outdir)
         nl_dir = outdir + "_nolocs"
-        if os.path.isdir(nl_dir):
-            for name in os.listdir(nl_dir):
-                if name.endswith(".mcfunction"):
-                    os.unlink(os.path.join(nl_dir, name))
+        wipe(nl_dir)
         nl = subprocess.run(["./mcaml", "-o", nl_dir], input=src,
                             capture_output=True,
                             env=dict(os.environ, MCAML_NO_LOCS="1"))
@@ -121,23 +130,19 @@ def main() -> int:
         # MCAML_DEBUG_INFO=1 may only ADD `#` source-marker comments:
         # with them removed the build must match the default build.
         dbg_dir = outdir + "_debuginfo"
-        if os.path.isdir(dbg_dir):
-            for name in os.listdir(dbg_dir):
-                if name.endswith(".mcfunction"):
-                    os.unlink(os.path.join(dbg_dir, name))
+        wipe(dbg_dir)
         dbg = subprocess.run(["./mcaml", "-o", dbg_dir], input=src,
                              capture_output=True,
                              env=dict(os.environ, MCAML_DEBUG_INFO="1"))
         hd = hashlib.sha256()
         n_comments = 0
         if dbg.returncode == 0:
-            for name in sorted(os.listdir(dbg_dir)):
-                if name.endswith(".mcfunction"):
-                    with open(os.path.join(dbg_dir, name), "rb") as f:
-                        lines = f.read().split(b"\n")
-                    keep = [l for l in lines if not l.startswith(b"#")]
-                    n_comments += len(lines) - len(keep)
-                    hd.update(b"\n".join(keep))
+            for name in mcfunctions(dbg_dir):
+                with open(os.path.join(dbg_dir, name), "rb") as f:
+                    lines = f.read().split(b"\n")
+                keep = [l for l in lines if not l.startswith(b"#")]
+                n_comments += len(lines) - len(keep)
+                hd.update(b"\n".join(keep))
         if dbg.returncode != 0 or hd.hexdigest() != h or n_comments == 0:
             print(f"FAIL {outdir}: MCAML_DEBUG_INFO=1 build differs from "
                   f"default beyond comments (rc={dbg.returncode}, "

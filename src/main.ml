@@ -592,6 +592,7 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
     let cfg = Hashtbl.find fn_table name in
     if cfg.Cfg.is_template then () else
     let files = Codegen.compile_cfg_to_files ~fn_table ~closure_layout cfg in
+    Layout.register_function_files name files;
     let files =
       if any_dyn_heap_use && is_public_entry name
       then append_reset name files
@@ -709,6 +710,8 @@ let dedupe_files final_files : (string * string list) list =
 let write_files out_dir final_files : unit =
   List.iter (fun (fname, cmds) ->
     let filename = Filename.concat out_dir (fname ^ ".mcfunction") in
+    (* MCAML_NESTED_FILES: [fname] may be a path like [fib/call1]. *)
+    ensure_dir (Filename.dirname filename);
     let oc = open_out filename in
     List.iter (fun c -> Printf.fprintf oc "%s\n" c) cmds;
     close_out oc;
@@ -762,6 +765,9 @@ let () =
       else program
     in
     check_reserved_names program;
+    Layout.set_user_functions
+      (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
+         program);
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
     let program = List.map (Alpha.h Alpha.M.empty) program in
@@ -826,8 +832,11 @@ let () =
        this prints nothing. *)
     Closure_spec.print_report ();
 
-    let all_files = all_files @ globals_init_files globals in
-    let all_files = all_files @ apply_dispatch_files closure_layout in
+    let globals_files = globals_init_files globals in
+    let dispatch_files = apply_dispatch_files closure_layout in
+    Layout.register_root globals_files;
+    Layout.register_shared dispatch_files;
+    let all_files = all_files @ globals_files @ dispatch_files in
 
     let final_files = split_and_guard all_files guarded_funs in
     let final_files = dedupe_files final_files in
@@ -836,6 +845,8 @@ let () =
         List.map (fun (f, cmds) -> (f, Debuginfo.tidy_markers cmds)) final_files
       else final_files
     in
+    (* MCAML_NESTED_FILES=1: per-function folders (identity otherwise). *)
+    let final_files = Layout.finalize final_files in
     write_files out_dir final_files;
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)

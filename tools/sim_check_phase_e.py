@@ -35,6 +35,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "sim"))
 import sim  # noqa: E402
+import layout  # noqa: E402  (flat names in either file layout)
 
 EXPECTED_CHECKS = 42
 
@@ -144,7 +145,7 @@ def main() -> int:
               "$scratch_next=0)")
 
     # --- layer 2: grep pins -------------------------------------------
-    emitted = os.listdir(sim.DIR)
+    emitted = [n + ".mcfunction" for n in layout.files(sim.DIR)]
     for fn in NO_CLONES:
         clones = [f for f in emitted
                   if f.startswith(fn) and f.endswith(".mcfunction")
