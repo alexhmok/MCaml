@@ -461,10 +461,9 @@ let analyze (cfg : cfg_func) : iv_table =
    they cannot collide with regalloc-assigned [$rN] slots.
 
    v1 scope, mirroring the analysis:
-     - Only basic IVs with [step = +1]. Other steps would need the
-       back-edge increment to be [stride * step] rather than just
-       [stride]; the analysis already records the step so the
-       generalization is mechanical, but v1 declines.
+     - Basic IVs of any constant step (P3; v1 took only [step = +1],
+       which [MCAML_NO_SR_STEP=1] restores): the back-edge increment
+       is [stride * step], see [latch_increment].
      - Only single-defining-block derived IVs (already enforced by
        the classifier walking each instruction in source order).
      - Only IVs whose defining function is not a template.
@@ -475,6 +474,7 @@ type rewrite_state = {
   defs        : (vreg, instr) Hashtbl.t;
   param_of    : (vreg, int) Hashtbl.t;   (* lv -> N for ICopy(lv, "param_N") in entry *)
   emitted     : (vreg, vreg) Hashtbl.t;  (* memoize materialize results *)
+  stable      : (vreg, vreg) Hashtbl.t;  (* param_N -> its preheader $ref_ copy *)
   mutable pre : instr list;              (* preheader instrs accumulated, reversed *)
 }
 
@@ -557,9 +557,71 @@ let mk_state (cfg : cfg_func) : rewrite_state =
     | _ -> ()
   ) header.instrs;
   { defs; param_of;
-    emitted = Hashtbl.create 16; pre = [] }
+    emitted = Hashtbl.create 16; stable = Hashtbl.create 4; pre = [] }
 
 let no_sr = Cfg.pass_disabled "MCAML_NO_SR"
+
+(* Optimizer plan P3: basic IVs with a step other than +1 (down-counting
+   [i - 1], strided [i + 2], ...). The carrier then advances by
+   [stride * step] per latch instead of [stride]; that product is
+   materialized once in the preheader into a fresh [$ref_sr_t*] temp, so
+   the latch increment never reads a raw [param_N] (a non-tail call in
+   the body may have overwritten it) even when the stride is a
+   parameter. [MCAML_NO_SR_STEP=1] restores the v1 step=+1-only scope. *)
+let no_sr_step = Cfg.pass_disabled "MCAML_NO_SR_STEP"
+
+(* The per-latch increment for a carrier of stride [stride_v] driven by a
+   basic IV of step [step]: [stride_v] itself for step +1 (v1 output,
+   unchanged), else a preheader temp holding [stride_v * step]. *)
+(* Per-run memo for [latch_increment]: one preheader temp per distinct
+   (stride slot, step) — or per distinct folded constant — shared by
+   every carrier and latch that needs it. *)
+let step_incs : (string, vreg) Hashtbl.t = Hashtbl.create 8
+
+let latch_increment (st : rewrite_state) (stride_v : vreg) (step : int)
+  : vreg =
+  if step = 1 then stride_v
+  else begin
+    (* Steps and products are scoreboard ints: wrap to int32 (a step
+       of [i - MIN_INT] is MIN_INT, not 2^31), exactly as the runtime
+       arithmetic the carrier replaces wraps. *)
+    let step = Const_fold.wrap32 step in
+    (* A constant stride (materialized as a preheader IConst) folds
+       stride * step at compile time. *)
+    let const_stride =
+      List.find_map (function
+        | IConst (d, k) when d = stride_v -> Some k
+        | _ -> None) st.pre
+    in
+    let key, emit =
+      match const_stride with
+      | Some k ->
+          let v = Const_fold.wrap32 (k * step) in
+          (Printf.sprintf "#%d" v, fun t -> st.pre <- IConst (t, v) :: st.pre)
+      | None ->
+          (Printf.sprintf "%s*%d" stride_v step, fun t ->
+             let k = fresh_tmp st in
+             st.pre <- IConst (k, step) :: st.pre;
+             st.pre <- IBinOp (t, Ast.Mult, stride_v, k) :: st.pre)
+    in
+    match Hashtbl.find_opt step_incs key with
+    | Some t -> t
+    | None ->
+        let t = fresh_tmp st in
+        emit t;
+        Hashtbl.replace step_incs key t;
+        t
+  end
+
+(* P3 profitability gate (step <> +1 only; the v1 step = +1 rewrite is
+   unchanged). Per iteration, the rewrite replaces the derived IV's
+   defining arithmetic by a carrier copy plus a latch increment (about
+   two commands). A lone [iv * stride] or [iv + base] is itself about
+   two commands, so it only breaks even per iteration while paying a
+   fixed preheader cost per invocation; [iv * stride + base] (two
+   binops) is where it saves. *)
+let worth_reducing (d : derived_iv) : bool =
+  d.stride_vreg <> None && d.base_vreg <> None
 
 let carrier_name (n : int) : vreg = Printf.sprintf "$ref_sr_%d" n
 
@@ -607,7 +669,20 @@ let useful_deriveds_of (cfg : cfg_func) (deriveds : derived_iv list)
   ) deriveds
 
 (* Materialize stride; None means stride=1, emitted as a
-   fresh IConst so the multiply has a real operand. *)
+   fresh IConst so the multiply has a real operand.
+
+   The stride is also the operand of the per-iteration latch increment
+   [carrier += stride], which runs inside the loop body. It must
+   therefore name a slot that survives the body: a raw [param_N] does
+   NOT — any non-tail call earlier in the body writes [param_N] for its
+   callee (and the latch itself rewrites [param_N] for the next
+   iteration), so [carrier += param_N] would add the callee's argument
+   instead of the stride. A stride that materializes to a raw param is
+   copied once into a [$ref_sr_t<n>] temp in the preheader (where
+   [param_N] still holds this invocation's argument) and the latch reads
+   the temp. Every other materialized value is already a [$ref_] temp;
+   [base] and the init's [param_<iv>] read are preheader-only, so they
+   may read [param_N] directly. *)
 let materialize_stride (st : rewrite_state) (d : derived_iv)
   : vreg option =
   match d.stride_vreg with
@@ -615,7 +690,17 @@ let materialize_stride (st : rewrite_state) (d : derived_iv)
       let t = fresh_tmp st in
       st.pre <- IConst (t, 1) :: st.pre;
       Some t
-  | Some v -> materialize st v
+  | Some v ->
+      (match materialize st v with
+       | Some r when param_slot_of r <> None ->
+           (match Hashtbl.find_opt st.stable r with
+            | Some t -> Some t
+            | None ->
+                let t = fresh_tmp st in
+                st.pre <- ICopy (t, r) :: st.pre;
+                Hashtbl.add st.stable r t;
+                Some t)
+       | other -> other)
 
 let materialize_base (st : rewrite_state) (d : derived_iv)
   : [ `NoBase | `Have of vreg | `Fail ] =
@@ -681,12 +766,53 @@ let append_latch_increments (cfg : cfg_func)
     end
   ) bi.latches
 
-let run (cfg : cfg_func) : bool =
+(* Can this function be re-entered while one of its own invocations is
+   still live, i.e. does it contain a non-tail call or closure
+   application whose callee can (transitively) call it again? Carriers
+   and preheader temps are global [$ref_sr_*] scoreboard slots that the
+   non-tail call's frame save ([$r0..]) does not cover, so a nested
+   invocation's wrapper would re-initialise them and the outer loop
+   would resume with the inner loop's carrier. Closure applications are
+   treated as reaching anything. Without a function table every call
+   counts as re-entrant (conservative). *)
+let may_reenter ?fn_table (cfg : cfg_func) : bool =
+  let seen = Hashtbl.create 16 in
+  let rec reaches f =
+    f = cfg.fname
+    || (not (Hashtbl.mem seen f) && begin
+          Hashtbl.add seen f ();
+          match fn_table with
+          | None -> true
+          | Some t ->
+              (match Hashtbl.find_opt t f with
+               | None -> false
+               | Some g -> body_calls_back g)
+        end)
+  and body_calls_back (g : cfg_func) =
+    Array.exists (fun (b : block) ->
+      List.exists (function
+        | ICall (_, h, _) -> reaches h
+        | IApply _ -> true
+        | _ -> false) b.instrs) g.blocks
+    (* TTail is not followed: it is always a self tail call (cfg_build
+       emits it only for TCO'd self-recursion; monomorphize retargets
+       it to the clone), so it never leaves [g]. *)
+  in
+  Array.exists (fun (b : block) ->
+    List.exists (function
+      | ICall (_, h, _) -> reaches h
+      | IApply _ -> true
+      | _ -> false) b.instrs) cfg.blocks
+
+let run ?fn_table (cfg : cfg_func) : bool =
   if no_sr || cfg.is_template then false
+  else if may_reenter ?fn_table cfg then false
   else
     let table = analyze cfg in
     if table.deriveds = [] then false
     else begin
+      (* Increment temps live in THIS function's preheader. *)
+      Hashtbl.reset step_incs;
       let basics_by_iv : (vreg, basic_iv) Hashtbl.t = Hashtbl.create 4 in
       List.iter (fun b -> Hashtbl.replace basics_by_iv b.iv_vreg b)
         table.basics;
@@ -698,7 +824,8 @@ let run (cfg : cfg_func) : bool =
       List.iter (fun (d : derived_iv) ->
         match Hashtbl.find_opt basics_by_iv d.iv with
         | None -> ()
-        | Some bi when bi.step <> 1 -> ()  (* v1: step=1 only *)
+        | Some bi when bi.step <> 1 && no_sr_step -> ()  (* v1: step=1 only *)
+        | Some bi when bi.step <> 1 && not (worth_reducing d) -> ()
         | Some _ when not (List.exists
               (fun (u : derived_iv) ->
                  u.derived_dest = d.derived_dest)
@@ -713,7 +840,7 @@ let run (cfg : cfg_func) : bool =
                  if replace_defining_instr cfg d carrier then begin
                    changed := true;
                    append_latch_increments cfg appended_increments
-                     bi carrier stride_v
+                     bi carrier (latch_increment st stride_v bi.step)
                  end)
       ) table.deriveds;
       if !changed then
