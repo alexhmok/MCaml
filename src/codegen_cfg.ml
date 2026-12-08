@@ -512,7 +512,13 @@ let append_flagged_helpers (st : state) : unit =
      call sites (tree recursion: fib, tree walks) base cases are about
      half of all invocations, so outlining the recursive arm wins and
      the run stays eligible;
-   - it has fewer than [outline_min] commands (default 2).
+   - it has fewer than [outline_min] commands (default 2);
+   - it is too big to fit in one tick_split chunk: tick_split never
+     splits an arm file (its caller would resume before a scheduled
+     continuation ran), so outlining a run that big would lose a cut
+     the flat layout could make. An arm file plus its nested arms holds
+     at most 2k lines for k commands (each nested dispatch line replaces
+     >= 1 command), so runs with 2k > budget - 2 stay inline.
 
    Debug-info invariant: `# file:line` markers adopt the guard chain of
    the next command and never count toward a run's size, so the set of
@@ -543,6 +549,7 @@ let render_flat (entries : entry list) : string list =
 
 let outline_arms (st : state) (entries : entry list) : string list =
   let min_k = outline_min () in
+  let max_k = (Tick_split.budget () - 2) / 2 in
   (* Markers adopt the guards of the next command (or [] when trailing). *)
   let items =
     fst (List.fold_right (fun e (acc, next_g) ->
@@ -585,6 +592,7 @@ let outline_arms (st : state) (entries : entry list) : string list =
         let run' = List.map (fun (g, e) -> (drop np g, e)) run in
         let ok =
           List.length cmds >= min_k
+          && List.length cmds <= max_k
           && not (List.exists (fun (_, s) -> contains_sub s "return ") cmds)
           && List.length (List.filter (function
                     | (_, Cmd (_, _, hot)) -> hot | _ -> false) run) <> 1

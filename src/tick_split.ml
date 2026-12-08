@@ -48,6 +48,12 @@ let budget () : int =
        / [region_truncate_<k>_objpool]       region-exit bump-counter restore
      - [region_walker_list_stash]
        / [region_walker_list_rebuild]        region-exit list deep-copy walker
+     - [<fname>__arm<N>]                     outlined if-arm (MCAML_OUTLINE_ARMS):
+                                              its caller resumes on the next line
+                                              as soon as the arm returns, so a
+                                              scheduled continuation inside the
+                                              arm would run AFTER the caller's
+                                              later lines
 
    Every one of these self-recurses or dispatches via a plain
    synchronous [function mcaml:...] call and its caller depends on the
@@ -79,9 +85,19 @@ let is_prefix_then_digits (name : string) (pre : string) : bool =
    let rec all_digits i = i >= n || (name.[i] >= '0' && name.[i] <= '9' && all_digits (i + 1)) in
    all_digits p)
 
+(* [<fname>__arm<N>]: outlined if-arm file (codegen_cfg's outline_arms). *)
+let is_arm_file (name : string) : bool =
+  let n = String.length name in
+  let j = ref n in
+  while !j > 0 &&
+        (let c = name.[!j - 1] in c >= '0' && c <= '9')
+  do decr j done;
+  !j < n && !j >= 5 && String.sub name (!j - 5) 5 = "__arm"
+
 let is_helper_file (name : string) : bool =
   has_suffix name "_get" || has_suffix name "_set"
   || is_call_helper name
+  || is_arm_file name
   || is_prefix_then_digits name "obj_f"
   || is_prefix_then_digits name "apply_dispatch_"
   || has_prefix name "region_truncate_"
@@ -95,16 +111,40 @@ let is_helper_file (name : string) : bool =
    exactly the same commands as a default build. *)
 let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
 
-(* Take the first [n] non-comment commands of [xs] (comments go with the
-   head), returning ([head], [tail]). *)
-let split_at (n : int) (xs : string list) : string list * string list =
-  let rec go i acc = function
-    | x :: rest when is_comment x && i > 0 -> go i (x :: acc) rest
-    | xs when i <= 0 -> (List.rev acc, xs)
-    | [] -> (List.rev acc, [])
-    | x :: rest -> go (i - 1) (x :: acc) rest
+(* Weighted splitting. A command's weight is the number of commands it
+   can run in this tick: 1, except an arm dispatch, which also runs its
+   arm file (and that file's own arm dispatches). Weighing arms this way
+   makes a parent split exactly as its flat (non-outlined) form would be
+   counted — both arms of an if/else, as before. Without outlining every
+   weight is 1 and the cuts are the historical ones. *)
+type weigh = string -> int
+
+(* Take a head of [xs] whose command weights sum to at most [cap] (but
+   at least one command, so a chain always makes progress), returning
+   ([head], [tail]). A comment goes with the head when the command after
+   it also fits — so a source marker never ends up separated from the
+   command it marks. *)
+let split_at ~(weigh : weigh) (cap : int) (xs : string list)
+    : string list * string list =
+  let rec next_weight = function
+    | x :: rest when is_comment x -> next_weight rest
+    | x :: _ -> Some (weigh x)
+    | [] -> None
   in
-  go n [] xs
+  let rec go used took acc = function
+    | x :: rest when is_comment x ->
+        let fits = match next_weight rest with
+          | None -> used < cap
+          | Some w -> used + w <= cap || not took in
+        if fits then go used took (x :: acc) rest
+        else (List.rev acc, x :: rest)
+    | [] -> (List.rev acc, [])
+    | x :: rest ->
+        let w = weigh x in
+        if used + w <= cap || not took then go (used + w) true (x :: acc) rest
+        else (List.rev acc, x :: rest)
+  in
+  go 0 false [] xs
 
 (* Split one main-body file's command list into a chain. [orig] is the
    user-visible function name (the name the original file carried); the
@@ -114,8 +154,8 @@ let split_at (n : int) (xs : string list) : string list * string list =
    The cut point is one command before the budget so the trailing
    [schedule function] line keeps the emitted-chunk size at (head+1)
    commands, still within budget. *)
-let split_one ~(budget : int) (orig : string) (cmds : string list)
-    : (string * string list) list =
+let split_one ~(weigh : weigh) ~(budget : int) (orig : string)
+    (cmds : string list) : (string * string list) list =
   let rec go cont_index cmds =
     let name =
       if cont_index = 0 then orig
@@ -125,14 +165,13 @@ let split_one ~(budget : int) (orig : string) (cmds : string list)
        [List.length cmds > budget], so do it once with a bounded scan. *)
     let rec exceeds n = function
       | c :: rest when is_comment c -> exceeds n rest
-      | _ :: rest when n > 0 -> exceeds (n - 1) rest
+      | c :: rest -> let n = n - weigh c in n < 0 || exceeds n rest
       | [] -> false
-      | _ -> true
     in
     if not (exceeds budget cmds) then [(name, cmds)]
     else begin
       let head_count = budget - 1 in
-      let head, tail = split_at head_count cmds in
+      let head, tail = split_at ~weigh head_count cmds in
       let next_name = Printf.sprintf "%s__cont%d" orig (cont_index + 1) in
       let sched =
         Printf.sprintf "schedule function mcaml:%s 1t" next_name
@@ -142,11 +181,45 @@ let split_one ~(budget : int) (orig : string) (cmds : string list)
   in
   go 0 cmds
 
+(* The arm file a command dispatches to, if any: a line ending in
+   `function mcaml:<fname>__arm<N>` (possibly behind an `execute` guard). *)
+let arm_target (c : string) : string option =
+  let key = "function mcaml:" in
+  let k = String.length key and n = String.length c in
+  let rec last i =
+    if i < 0 then None
+    else if String.sub c i k = key then Some (i + k)
+    else last (i - 1) in
+  match last (n - k) with
+  | Some start ->
+      let t = String.sub c start (n - start) in
+      if is_arm_file t && not (String.contains t ' ') then Some t else None
+  | None -> None
+
 let run (files : (string * string list) list)
     : (string * string list) list =
   let budget = budget () in
+  let table = Hashtbl.create 64 in
+  List.iter (fun (name, cmds) -> Hashtbl.replace table name cmds) files;
+  (* Memoized total weight of an arm file. Arm dispatches form a tree
+     (each arm file is minted once, under one parent), so no cycles. *)
+  let memo = Hashtbl.create 64 in
+  let rec weigh c =
+    match arm_target c with
+    | Some t when Hashtbl.mem table t -> 1 + file_weight t
+    | _ -> 1
+  and file_weight t =
+    match Hashtbl.find_opt memo t with
+    | Some w -> w
+    | None ->
+        let w = List.fold_left (fun acc c ->
+          if is_comment c then acc else acc + weigh c) 0
+          (Hashtbl.find table t) in
+        Hashtbl.add memo t w;
+        w
+  in
   List.concat_map
     (fun (name, cmds) ->
       if is_helper_file name then [(name, cmds)]
-      else split_one ~budget name cmds)
+      else split_one ~weigh ~budget name cmds)
     files
