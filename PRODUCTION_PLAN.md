@@ -139,7 +139,8 @@ this file tracks the larger program of work.
   `function mcaml:` calls, backtrace from the call chain + `mcaml:stk
   frames`, print variables by source name via 6a, print raw scores.
   Location-only breakpoints work without 6a.
-- **6c. VS Code debug adapter (DAP)** over 6b.
+- **6c. VS Code debug adapter (DAP)** over 6b. **DONE**: `sim/dap.py`
+  (debug type `mcaml` in `tools/vscode-mcaml`), tested by `tools/test_dap.py`.
 - **6d. Language server.** Separate executable (new dune target; e.g.
   `linol`) running lex→parse→alpha→typing per edit: diagnostics (from
   the located errors; better with 1d), hover types (typing tables),
