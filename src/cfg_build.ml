@@ -78,6 +78,9 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
   | Knormal.KCommand s ->
       add_instr b.cur (ICommand s)
 
+  | Knormal.KMark l ->
+      add_instr b.cur (IMark l)
+
   | Knormal.KBinOp (op, v1, v2) ->
       (match dest with
        | Some d -> add_instr b.cur (IBinOp (d, op, v1, v2))

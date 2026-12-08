@@ -62,8 +62,13 @@ let is_leaf (f : cfg_func) : bool =
     && (match b.term with TTail _ -> false | _ -> true)
   ) f.blocks
 
+(* IMark debug markers don't count: they must not change any inlining
+   decision (threshold or growth cap). *)
 let size_of (f : cfg_func) : int =
-  Array.fold_left (fun acc (b : block) -> acc + List.length b.instrs) 0 f.blocks
+  Array.fold_left (fun acc (b : block) ->
+    acc + List.length
+            (List.filter (function IMark _ -> false | _ -> true) b.instrs))
+    0 f.blocks
 
 (* ---- vreg rewriting ---- *)
 

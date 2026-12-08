@@ -40,7 +40,10 @@ def load(name: str) -> list[str]:
     path = os.path.join(DIR, f"{name}.mcfunction")
     with open(path) as f:
         lines = f.read().splitlines()
-    return [l.strip() for l in lines if l.strip()]
+    # `#` lines are comments (vanilla drops them at load; MCAML_DEBUG_INFO
+    # emits `# file:line` source markers).
+    return [l.strip() for l in lines
+            if l.strip() and not l.strip().startswith('#')]
 
 
 def _wrap32(n: int) -> int:

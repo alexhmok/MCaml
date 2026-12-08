@@ -9,6 +9,7 @@ type instr =
     IConst of vreg * int
   | ICopy of vreg * vreg
   | ICommand of string
+  | IMark of Srcloc.t
   | IBinOp of vreg * Ast.binop * vreg * vreg
   | ICall of vreg option * string * vreg list
   | IArrLitConst of aid * int list

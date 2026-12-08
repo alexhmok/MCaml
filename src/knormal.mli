@@ -5,6 +5,10 @@ type kexpr =
   | KVar of string
   | KStr of string
   | KCommand of string
+  (* MCAML_DEBUG_INFO only: source position of the code that follows.
+     No runtime effect; lowers to Cfg.IMark. Always sits in the first
+     slot of a KSeq. *)
+  | KMark of Srcloc.t
   | KBinOp of Ast.binop * string * string
   | KLet of string * kexpr * kexpr
   | KIf of string * kexpr * kexpr

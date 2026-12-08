@@ -137,6 +137,7 @@ let rec s_k (ind : int) (k : Knormal.kexpr) : string =
   | KVar v -> Printf.sprintf "KVar %S" v
   | KStr s -> Printf.sprintf "KStr %S" s
   | KCommand c -> Printf.sprintf "KCommand %S" c
+  | KMark l -> Printf.sprintf "KMark %s" (Srcloc.to_string l)
   | KBinOp (op, a, b) ->
       Printf.sprintf "KBinOp(%s, %S, %S)" (s_binop op) a b
   | KLet (x, k1, k2) -> Printf.sprintf "KLet(%S,\n%s)" x (children [k1; k2])

@@ -64,3 +64,11 @@ let loc_of_exn (e : exn) : t option =
   match !last_exn with
   | Some (e', l) when e' == e -> Some l
   | _ -> None
+
+(* MCAML_DEBUG_INFO=1: knormal emits a KMark at each new source line,
+   which travels through the CFG as IMark and is emitted by codegen as a
+   `# file:line` comment. Off by default, so default builds never contain
+   a marker. Debug builds must equal default builds once the comment
+   lines are removed (verify_canary.py checks it): markers must never
+   change an optimization decision. *)
+let debug_info : bool = Sys.getenv_opt "MCAML_DEBUG_INFO" = Some "1"

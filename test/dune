@@ -1,4 +1,4 @@
 (test
  (name test_mcaml)
- (libraries alcotest mcaml)
+ (libraries alcotest mcaml unix)
  (flags (-g)))

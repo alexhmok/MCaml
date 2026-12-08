@@ -33,7 +33,8 @@ Historical note: before Milestone 2 the codegen emitted Minecraft commands direc
 **Frontend**
 - `source_include.ml` — pre-lex `include "path"` splicing (line-wise directive, once-per-file, includer-relative paths, `cat` semantics). Runs on the raw stdin text in `main.ml` before the lexer.
 - `srcloc.ml` — source locations for diagnostics. `Source_include.expand_with_map` returns a per-line `(file, line)` map of the include-expanded text; `Srcloc.of_lexpos` resolves lexer positions through it. Error attribution is by **exception identity**: every pass enters an `Ast.Loc` node via `Srcloc.with_loc`, and the innermost `with_loc` an exception escapes records `(exn, loc)`; `main.ml`'s handlers print `file:line:col: ` via `Srcloc.loc_of_exn`. No raise site knows about locations, and a raised-then-recovered error (for_lift's typing oracle) can't lend its location to a later one.
-- `ast.ml` — AST types. `Loc of Srcloc.t * expr` wraps every **compound** expression the parser builds (BinOp/Cons/Index/Field/RefSet located at their operator token, the rest at their first token); atoms (literals, `Var`, `Selector`, `Coord`, `Command`, `Unit`, `Nil`) are never wrapped. Every pass passes `Loc` through; a shape match on a *compound* child must see through it (`Ast.strip_loc`, e.g. alpha's `a[i] := v` rewrite, knormal's `let x = ref/[|…|]/array_make` arms, `collect_globals`' val RHS). Locations are diagnostics-only: output must stay byte-identical with or without them. `Ast.strip_locs`/`strip_locs_def` remove them deeply (tests comparing AST shapes use it). `MCAML_NO_LOCS=1` strips them right after parsing; `verify_canary.py` builds every suite both ways and fails on any hash difference. `typ` includes `TInt`/`TBool`/`TUnit`/`TSelector`/`TPos` plus `TArr of typ * int` and `TMat of typ * int * int` for arrays and matrices.
+- `ast.ml` — AST types. `Loc of Srcloc.t * expr` wraps every **compound** expression the parser builds, plus `cmd!` commands (BinOp/Cons/Index/Field/RefSet located at their operator token, the rest at their first token); value atoms (literals, `Var`, `Selector`, `Coord`, `Unit`, `Nil`) are never wrapped. Every pass passes `Loc` through; a shape match on a *compound* child must see through it (`Ast.strip_loc`, e.g. alpha's `a[i] := v` rewrite, knormal's `let x = ref/[|…|]/array_make` arms, `collect_globals`' val RHS). Locations are diagnostics-only: output must stay byte-identical with or without them. `Ast.strip_locs`/`strip_locs_def` remove them deeply (tests comparing AST shapes use it). `MCAML_NO_LOCS=1` strips them right after parsing; `verify_canary.py` builds every suite both ways and fails on any hash difference.
+- **Debug info (`MCAML_DEBUG_INFO=1`)** — knormal's `Loc` arm emits `KSeq (KMark l, k)` at each new source line (deduped per function in lowering order); cfg_build lowers it to `IMark l` (no def/use, kept by DCE, cost 0); codegen emits an unguarded `# <file>:<line>` comment. Vanilla drops `#` lines at load; `sim.py` skips them; `tick_split` doesn't count them against the budget. **Invariant: a debug build with `#` lines removed is byte-identical to a default build** — markers must never influence a decision (the inliner's `size_of` filters them out; any new size/shape/position heuristic must too). Default builds contain no markers at all. Checked per suite by `verify_canary.py` and corpus-wide by `verify_identical.py --new-env MCAML_DEBUG_INFO=1 --strip-comments`. `typ` includes `TInt`/`TBool`/`TUnit`/`TSelector`/`TPos` plus `TArr of typ * int` and `TMat of typ * int * int` for arrays and matrices.
 - `lexer.mll` — ocamllex source (generates `lexer.ml`, checked in).
 - `parser.mly` — menhir grammar (generates `parser.ml`/`.mli`, checked in). Uses a `seq_expr`/`expr` split to avoid a reduce/reduce conflict between list-separator `;` inside `[| … |]` and statement-level `Seq`.
 - `alpha.ml` — scope analysis; renames every user binder to `name_N` for uniqueness.
@@ -115,7 +116,9 @@ For output-preserving changes also run `python3 tools/verify_identical.py
 [--base REV] [--env K=V]`: it builds REV (default HEAD) in a temporary
 worktree and compares every repo `.mcaml` (alone and with lib/math, opt
 and O0 — 224 compiles) against the working-tree build: same exit codes,
-byte-identical files for successful compiles.
+byte-identical files for successful compiles. `--new-env K=V` applies a
+variable to the working-tree build only and `--strip-comments` drops its
+`#` lines, which together check the debug-info invariant.
 
 Unit tests: alcotest suites in `test/` (the repo's only external dep,
 test-only — `opam install alcotest`), run with `dune test`. Tranche 1
@@ -146,6 +149,8 @@ MCAML_O0=1 ./mcaml < …                       # unoptimized baseline: implies A
                                              # Monomorphize (required for array params), tick_split, and tick_guard
                                              # still run — those are correctness mechanisms, not optimizations.
                                              # Implemented as Cfg.pass_disabled, which every pass flag reads through.
+MCAML_DEBUG_INFO=1 ./mcaml < …              # emit `# file:line` source-marker comments in .mcfunction output
+                                             # (otherwise byte-identical to a default build — canary-checked)
 MCAML_NO_LOCS=1 ./mcaml < …                 # strip source locations after parsing (diagnostics lose
                                              # file:line:col; output must be byte-identical — canary-checked)
 MCAML_DUMP_LOOPS=1 ./mcaml < …               # stderr dumps idom + detected loops

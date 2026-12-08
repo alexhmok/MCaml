@@ -215,6 +215,11 @@ let emit_instr (st : state) (prefix : string) (b : block) (i : int) (instr : ins
       push_cmd st prefix (cmd_score_copy d s)
   | ICommand s ->
       push_cmd st prefix s
+  | IMark l ->
+      (* Debug-info comment: never guard-wrapped (vanilla drops `#`
+         lines at load, so they cost nothing at runtime). *)
+      st.main_cmds <-
+        Printf.sprintf "# %s:%d" l.Srcloc.file l.Srcloc.line :: st.main_cmds
   | IBinOp (d, op, a, b') ->
       push_cmds st prefix (cmd_score_binop d op a b')
   | ICall (d_opt, f, args) ->

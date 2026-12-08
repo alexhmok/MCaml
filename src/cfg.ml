@@ -54,6 +54,7 @@ type instr =
   | IConst        of vreg * int
   | ICopy         of vreg * vreg
   | ICommand      of string
+  | IMark         of Srcloc.t  (* MCAML_DEBUG_INFO only: source position of what follows; no def, no use, no runtime effect; codegen emits a `# file:line` comment. Passes must not let it influence any decision (sizes, shapes, positions). *)
   | IBinOp        of vreg * Ast.binop * vreg * vreg
   | ICall         of vreg option * string * vreg list
   | IArrLitConst  of aid * int list
@@ -211,7 +212,7 @@ let instr_def (i : instr) : vreg option =
   match i with
   | IConst (d, _)           -> Some d
   | ICopy (d, _)            -> Some d
-  | ICommand _              -> None
+  | ICommand _ | IMark _    -> None
   | IBinOp (d, _, _, _)     -> Some d
   | ICall (d_opt, _, _)     -> d_opt
   | IArrLitConst _          -> None
@@ -243,7 +244,7 @@ let instr_uses (i : instr) : vreg list =
   match i with
   | IConst _                -> []
   | ICopy (_, v)            -> [v]
-  | ICommand _              -> []
+  | ICommand _ | IMark _    -> []
   | IBinOp (_, _, a, b)     -> [a; b]
   | ICall (_, _, args)      -> args
   | IArrLitConst _          -> []
@@ -284,7 +285,7 @@ let map_instr_operands ~(def : vreg -> vreg) ~(use : vreg -> vreg)
   match i with
   | IConst (d, k)            -> IConst (def d, k)
   | ICopy (d, v)             -> ICopy (def d, use v)
-  | ICommand _               -> i
+  | ICommand _ | IMark _     -> i
   | IBinOp (d, op, a, b)     -> IBinOp (def d, op, use a, use b)
   | ICall (d_opt, f, args)   -> ICall (Option.map def d_opt, f, List.map use args)
   | IArrLitConst _           -> i
@@ -429,6 +430,7 @@ let string_of_instr (i : instr) : string =
   | IConst (d, k) -> Printf.sprintf "%s := %d" d k
   | ICopy (d, v) -> Printf.sprintf "%s := %s" d v
   | ICommand s -> Printf.sprintf "cmd \"%s\"" s
+  | IMark l -> "mark " ^ Srcloc.to_string l
   | IBinOp (d, op, a, b) ->
       Printf.sprintf "%s := %s %s %s" d a (string_of_binop op) b
   | ICall (Some d, f, args) ->

@@ -24,3 +24,6 @@ val with_loc : t -> (unit -> 'a) -> 'a
 
 (* Location recorded for this exact (physically equal) exception value. *)
 val loc_of_exn : exn -> t option
+
+(* MCAML_DEBUG_INFO=1: emit source-line markers (see srcloc.ml). *)
+val debug_info : bool

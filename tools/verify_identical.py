@@ -18,9 +18,17 @@ than verify_canary.py, but runs no sim checkers.
 
 Usage:
   python3 tools/verify_identical.py [--base REV] [--env K=V ...]
+                                    [--new-env K=V ...] [--strip-comments]
 
 --env sets a variable for BOTH binaries (e.g. --env MCAML_NO_LOCS=1;
-a baseline that predates the flag ignores it). Exit 0 iff 0 mismatches.
+a baseline that predates the flag ignores it). --new-env sets it for
+the current build only, and --strip-comments drops `#` lines from the
+current build's files before comparing — together they check that
+MCAML_DEBUG_INFO=1 changes nothing but comments:
+
+  python3 tools/verify_identical.py --new-env MCAML_DEBUG_INFO=1 --strip-comments
+
+Exit 0 iff 0 mismatches.
 Run `dune build` first so the current binary is up to date.
 """
 import argparse
@@ -64,11 +72,14 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="HEAD")
     ap.add_argument("--env", action="append", default=[])
+    ap.add_argument("--new-env", action="append", default=[])
+    ap.add_argument("--strip-comments", action="store_true")
     args = ap.parse_args()
     env = dict(os.environ)
     for kv in args.env:
         k, _, v = kv.partition("=")
         env[k] = v
+    new_env = dict(kv.partition("=")[::2] for kv in args.new_env)
 
     if not os.path.exists(CURRENT):
         print("no current build: run `dune build` first")
@@ -81,7 +92,7 @@ def main() -> int:
     workdir = tempfile.mkdtemp(prefix="mcaml_identical_")
     try:
         base = build_baseline(args.base, workdir)
-        n = ok = bad = 0
+        n = ok = bad = comments = 0
         for path in srcs:
             raw = open(path, "rb").read()
             tag0 = os.path.relpath(path, REPO)
@@ -91,7 +102,15 @@ def main() -> int:
                     e = dict(env, **extra)
                     cwd = os.path.dirname(path)
                     a = run(base, src, e, cwd, workdir)
-                    b = run(CURRENT, src, e, cwd, workdir)
+                    b = run(CURRENT, src, dict(e, **new_env), cwd, workdir)
+                    if args.strip_comments:
+                        stripped = {}
+                        for k, v in b[2].items():
+                            lines = v.split(b"\n")
+                            keep = [l for l in lines if not l.startswith(b"#")]
+                            comments += len(lines) - len(keep)
+                            stripped[k] = b"\n".join(keep)
+                        b = (b[0], b[1], stripped, b[3])
                     tag = f"{tag0} [{label},{mode}]"
                     if a[0] != b[0]:
                         bad += 1
@@ -104,8 +123,9 @@ def main() -> int:
                             diff = sorted(k for k in set(a[2]) | set(b[2])
                                           if a[2].get(k) != b[2].get(k))
                             print(f"OUTPUT DIFF {tag}: {diff[:8]}")
+        extra = f", {comments} comment lines stripped" if args.strip_comments else ""
         print(f"{n} compiles ({ok} successful) vs {args.base}: "
-              f"{bad} mismatches")
+              f"{bad} mismatches{extra}")
         return 1 if bad else 0
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

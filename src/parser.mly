@@ -16,7 +16,7 @@ let pattern_of_id name =
 let strip_tyvar tv = String.sub tv 1 (String.length tv - 1)
 
 (* Wrap a compound expression with its source location (diagnostics
-   only; see Ast.Loc). Atoms are never wrapped. *)
+   only; see Ast.Loc). Value atoms are never wrapped. *)
 let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 %}
 
@@ -269,7 +269,7 @@ expr:
     { Coord(x, y, z) }
 
   /* UPDATED: Takes a string literal "say hi" instead of { say hi } */
-  | CMD s = STRING { Command s }
+  | CMD s = STRING { at $startpos (Command s) }
 
   | e1 = expr op = binop e2 = expr { at $startpos(op) (BinOp(op, e1, e2)) }
   | e1 = expr CONS e2 = expr { at $startpos($2) (Cons(e1, e2)) }

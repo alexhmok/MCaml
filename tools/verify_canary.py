@@ -118,6 +118,31 @@ def main() -> int:
             print(f"FAIL {outdir}: MCAML_NO_LOCS=1 build differs "
                   f"(rc={nl.returncode}) — a pass mishandles Ast.Loc")
             ok = False
+        # MCAML_DEBUG_INFO=1 may only ADD `#` source-marker comments:
+        # with them removed the build must match the default build.
+        dbg_dir = outdir + "_debuginfo"
+        if os.path.isdir(dbg_dir):
+            for name in os.listdir(dbg_dir):
+                if name.endswith(".mcfunction"):
+                    os.unlink(os.path.join(dbg_dir, name))
+        dbg = subprocess.run(["./mcaml", "-o", dbg_dir], input=src,
+                             capture_output=True,
+                             env=dict(os.environ, MCAML_DEBUG_INFO="1"))
+        hd = hashlib.sha256()
+        n_comments = 0
+        if dbg.returncode == 0:
+            for name in sorted(os.listdir(dbg_dir)):
+                if name.endswith(".mcfunction"):
+                    with open(os.path.join(dbg_dir, name), "rb") as f:
+                        lines = f.read().split(b"\n")
+                    keep = [l for l in lines if not l.startswith(b"#")]
+                    n_comments += len(lines) - len(keep)
+                    hd.update(b"\n".join(keep))
+        if dbg.returncode != 0 or hd.hexdigest() != h or n_comments == 0:
+            print(f"FAIL {outdir}: MCAML_DEBUG_INFO=1 build differs from "
+                  f"default beyond comments (rc={dbg.returncode}, "
+                  f"{n_comments} comment lines)")
+            ok = False
         tail = c.stdout.decode().strip().splitlines()[-1:] or ["<no output>"]
         status = "PASS" if c.returncode == 0 else "FAIL"
         print(f"{status} {outdir}  ({tail[0]})")

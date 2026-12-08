@@ -52,6 +52,7 @@ let estimate (i : instr) : int =
   | ICopy (d, s) when d = s     -> 0
   | ICopy _                     -> 1
   | ICommand _                  -> 1
+  | IMark _                     -> 0
   | IBinOp (_, op, _, _) when is_comparison op -> 1
   | IBinOp (d, _, v1, _) when d = v1 -> 1
   | IBinOp _                    -> 2

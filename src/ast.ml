@@ -97,9 +97,10 @@ type expr =
      in F3/F4/F5) — same posture Phase D's D1 used for Match before D5. *)
   | Closure of string * expr list
   (* Source location of the wrapped expression (diagnostics only). The
-     parser wraps compound expressions — never atoms (literals, Var,
-     Selector, Coord, Command, Unit, Nil), so shape matches on those
-     are unaffected. Every pass passes Loc through transparently;
+     parser wraps compound expressions and cmd! commands (statement-
+     like; nothing shape-matches a Command child) — never value atoms
+     (literals, Var, Selector, Coord, Unit, Nil), so shape matches on
+     those are unaffected. Every pass passes Loc through transparently;
      shape matches that look at a COMPOUND child must see through it
      (Ast.strip_loc). It carries no semantics: removing every Loc
      yields the same program, and the canary gate checks the output

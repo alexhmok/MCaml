@@ -90,9 +90,16 @@ let is_helper_file (name : string) : bool =
       | "region_walker_list_stash" | "region_walker_list_rebuild" -> true
       | _ -> false)
 
-(* Take the first [n] elements of [xs], returning ([head], [tail]). *)
-let split_at (n : int) (xs : 'a list) : 'a list * 'a list =
+(* `#` lines (MCAML_DEBUG_INFO source markers) are dropped by vanilla at
+   load: they don't count against the budget, so a debug build splits at
+   exactly the same commands as a default build. *)
+let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
+
+(* Take the first [n] non-comment commands of [xs] (comments go with the
+   head), returning ([head], [tail]). *)
+let split_at (n : int) (xs : string list) : string list * string list =
   let rec go i acc = function
+    | x :: rest when is_comment x && i > 0 -> go i (x :: acc) rest
     | xs when i <= 0 -> (List.rev acc, xs)
     | [] -> (List.rev acc, [])
     | x :: rest -> go (i - 1) (x :: acc) rest
@@ -117,6 +124,7 @@ let split_one ~(budget : int) (orig : string) (cmds : string list)
     (* Count without scanning twice: we already need to know whether
        [List.length cmds > budget], so do it once with a bounded scan. *)
     let rec exceeds n = function
+      | c :: rest when is_comment c -> exceeds n rest
       | _ :: rest when n > 0 -> exceeds (n - 1) rest
       | [] -> false
       | _ -> true

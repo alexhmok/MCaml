@@ -29,6 +29,7 @@ open Cfg
 let is_side_effecting (i : instr) : bool =
   match i with
   | ICommand _ | ICall _
+  | IMark _   (* debug marker: kept so the source map survives *)
   | IArrLitConst _ | IArrLitDyn _
   | IArrGetStatic _ | IArrGet _
   | IArrSetStatic _ | IArrSet _

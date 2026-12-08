@@ -12,6 +12,10 @@ type kexpr =
   | KVar of string
   | KStr of string
   | KCommand of string
+  (* MCAML_DEBUG_INFO only: source position of the code that follows.
+     No runtime effect; lowers to Cfg.IMark. Always sits in the first
+     slot of a KSeq. *)
+  | KMark of Srcloc.t
   | KBinOp of binop * string * string
   | KLet of string * kexpr * kexpr
   | KIf of string * kexpr * kexpr
@@ -328,6 +332,10 @@ let record_decl_of_field (f0 : string) =
   Hashtbl.find Typing.record_decls owner
 
 (* Normalize an expression, writing the result to 'dest' if provided *)
+(* Last source line a KMark was emitted for (MCAML_DEBUG_INFO only);
+   reset per function. *)
+let last_mark : Srcloc.t option ref = ref None
+
 let rec normalize_to (dest : string option) (e : expr) : kexpr =
   match e with
   (* The let-rhs shapes the arms below dispatch on must be seen through
@@ -335,7 +343,20 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      attributes errors. *)
   | Let (x, Loc (_, (App ("array_make", _) | Ref _ | Array _ as e1)), e2) ->
       normalize_to dest (Let (x, e1, e2))
-  | Loc (l, e) -> Srcloc.with_loc l (fun () -> normalize_to dest e)
+  | Loc (l, e) ->
+      Srcloc.with_loc l (fun () ->
+        (* Debug builds: one marker per new source line, in lowering
+           order (consecutive locations on the same line share one). *)
+        let mark =
+          Srcloc.debug_info
+          && (match !last_mark with
+              | Some m -> m.Srcloc.line <> l.Srcloc.line
+                          || m.Srcloc.file <> l.Srcloc.file
+              | None -> true)
+        in
+        if mark then last_mark := Some l;
+        let k = normalize_to dest e in
+        if mark then KSeq (KMark l, k) else k)
   | Float f ->
       (* Phase N / N4: Q16.16 encoding. The literal x compiles to
          round(x * 65536) as an int. §12.2: Q16.16 range is
@@ -1356,6 +1377,7 @@ and compile_unfold_column (dest : string option) (occ : string)
   add_reads (ar - 1) sub
 
 let normalize e =
+  last_mark := None;
   Hashtbl.clear arr_env;
   Hashtbl.clear arr_dims;
   Hashtbl.clear dyn_env;
@@ -1373,6 +1395,7 @@ let normalize e =
    IDs for array params (replaced at monomorphization time) and stable
    ref slot names for ref params. *)
 let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
+  last_mark := None;
   Hashtbl.clear arr_env;
   Hashtbl.clear arr_dims;
   Hashtbl.clear dyn_env;

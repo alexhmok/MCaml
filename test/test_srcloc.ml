@@ -36,7 +36,7 @@ let check_string_start () =
      quote's line, and the next expression's line accounts for the
      newline inside the literal. *)
   match body_of (parse "fun f () : int =\n  let c = cmd! \"a\nb\" in\n  g(1)\n") with
-  | Loc (_, Let ("c", Command _, (Loc (l, App ("g", _))))) ->
+  | Loc (_, Let ("c", Loc (_, Command _), (Loc (l, App ("g", _))))) ->
       Alcotest.(check string) "line after a multi-line string" "4:3"
         (loc_str (Some l))
   | _ -> Alcotest.fail "unexpected shape"
@@ -73,6 +73,21 @@ let check_recovered_error_does_not_leak () =
       Alcotest.(check string) "outer location" "1:1"
         (loc_str (Srcloc.loc_of_exn e))
 
+let check_tick_split_ignores_comments () =
+  (* MCAML_DEBUG_INFO comments must not move tick_split's cut points:
+     the debug file, comments removed, splits exactly like the plain one. *)
+  Unix.putenv "MCAML_TICK_BUDGET" "4";
+  let plain = List.init 10 (fun i -> Printf.sprintf "say %d" i) in
+  let debug =
+    List.concat_map (fun c -> [ "# f.mcaml:1"; c; "# f.mcaml:2" ]) plain in
+  let strip = List.map (fun (n, cs) ->
+    (n, List.filter (fun c -> not (String.starts_with ~prefix:"#" c)) cs)) in
+  let a = Tick_split.run [ ("main", plain) ] in
+  let b = strip (Tick_split.run [ ("main", debug) ]) in
+  Unix.putenv "MCAML_TICK_BUDGET" "";
+  Alcotest.(check (list (pair string (list string)))) "same chunks" a b;
+  Alcotest.(check bool) "actually split" true (List.length a > 1)
+
 let suite =
   [ ("srcloc", [
       Alcotest.test_case "binop at operator" `Quick check_binop_points_at_operator;
@@ -82,4 +97,6 @@ let suite =
       Alcotest.test_case "innermost location wins" `Quick check_innermost_wins;
       Alcotest.test_case "recovered error does not leak" `Quick
         check_recovered_error_does_not_leak;
+      Alcotest.test_case "tick_split ignores comments" `Quick
+        check_tick_split_ignores_comments;
     ]) ]
