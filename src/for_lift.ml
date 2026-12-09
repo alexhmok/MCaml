@@ -177,6 +177,22 @@ let capture_list (env : typ M.t) (fvs : S.t) : (string * typ) list =
        | None -> None)
   |> List.filter (fun (_, t) -> match t with TRef _ -> false | _ -> true)
 
+(* [t] with every unresolved type variable read as int — the same
+   default the knormal boundary applies — WITHOUT binding the variables
+   (they may belong to a type the real typing pass has yet to see). *)
+let rec default_tvars (t : typ) : typ =
+  match Typing_unify.resolve t with
+  | TVar _ -> TInt
+  | TList t -> TList (default_tvars t)
+  | TArrDyn t -> TArrDyn (default_tvars t)
+  | TRef t -> TRef (default_tvars t)
+  | TArrStatic (t, n) -> TArrStatic (default_tvars t, n)
+  | TMat (t, m, n) -> TMat (default_tvars t, m, n)
+  | TTuple ts -> TTuple (List.map default_tvars ts)
+  | TAdt (n, ts) -> TAdt (n, List.map default_tvars ts)
+  | TFun (ps, r) -> TFun (List.map default_tvars ps, default_tvars r)
+  | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
+
 (* Walk an expression carrying a type env. Returns (new_expr, extra_defs).
 
    The purely-structural arms (no binder, no name minting) all route
@@ -323,9 +339,32 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
          representation every ADT field is a scoreboard int (scalar or
          handle), and the env here only feeds For-helper fv capture and
          Let type threading. Precise field types are typing.ml's job. *)
+      (* ...except when a for-helper captures a binder: its capture
+         param then needs the binder's real type (a bool/list/ADT/tuple
+         binder captured as TInt is an "arg type mismatch" at the
+         helper call). Type the scrutinee with the same oracle the Let
+         arm uses and read the binder types off the pattern (a still-unresolved
+         part reads as int); a binder whose typing fails keeps the TInt
+         default. *)
+      let scrut_ty =
+        try Some (Typing.infer (M.bindings env) e)
+        with Typing.Error _ -> None
+      in
+      let binder_types p =
+        match scrut_ty with
+        | None -> []
+        | Some t ->
+            (try
+               List.map (fun (v, t) -> (v, default_tvars t))
+                 (Typing_patterns.check_pattern t p)
+             with _ -> [])
+      in
       let pairs = List.map (fun (p, body) ->
+        let known = binder_types p in
         let env' =
-          S.fold (fun v m -> M.add v TInt m) (pattern_vars p) env in
+          S.fold (fun v m ->
+            M.add v (Option.value (List.assoc_opt v known) ~default:TInt) m)
+            (pattern_vars p) env in
         let (body', d) = walk parent env' body in
         ((p, body'), d)) arms
       in
