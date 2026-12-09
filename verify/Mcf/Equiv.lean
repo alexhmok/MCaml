@@ -101,9 +101,9 @@ theorem oracleN_eq (n nl : Nat) (bodies : List (String × Cmds × Cmds))
 
 /-- The end-to-end claim about the actual file texts. -/
 def Verified (refFiles candFiles : List (String × String)) (f : String) : Prop :=
-  ∃ (ref cand : Cmds) (t : Parse.Tab) (obs : List Nat) (consts : List (Nat × Val))
+  ∃ (modular : Bool) (ref cand : Cmds) (t : Parse.Tab) (obs : List Nat) (consts : List (Nat × Val))
     (roots flds : List Nat) (bodies : List (String × Cmds × Cmds)),
-    Parse.resolvePair refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
+    Parse.resolvePair modular refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
     obs = obsSlots t.slots ∧ consts = constSlots t.slots ∧
     roots = List.range t.roots.size ∧ flds = fieldIds t ∧
     EquivSpec t.slots.size t.roots.size ref cand obs consts roots flds ∧
@@ -116,15 +116,15 @@ def Verified (refFiles candFiles : List (String × String)) (f : String) : Prop 
     large enough `d`. -/
 theorem Verified.sound {refFiles candFiles : List (String × String)} {f : String}
     (h : Verified refFiles candFiles f) :
-    ∃ (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds)),
-      Parse.resolvePair refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
+    ∃ (modular : Bool) (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds)),
+      Parse.resolvePair modular refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
       ∀ d, ObsEq t.slots.size t.roots.size
         (oracleN t.slots.size t.roots.size (bodyOf true bodies) d)
         (oracleN t.slots.size t.roots.size (bodyOf false bodies) d)
         ref cand (obsSlots t.slots) (constSlots t.slots) (List.range t.roots.size)
         (fieldIds t) := by
-  obtain ⟨ref, cand, t, obs, consts, roots, flds, bodies, hr, ho, hc, hro, hf, he, hb⟩ := h
-  refine ⟨ref, cand, t, bodies, hr, fun d => ?_⟩
+  obtain ⟨modular, ref, cand, t, obs, consts, roots, flds, bodies, hr, ho, hc, hro, hf, he, hb⟩ := h
+  refine ⟨modular, ref, cand, t, bodies, hr, fun d => ?_⟩
   rw [← oracleN_eq _ _ bodies hb d]
   subst ho hc hro hf
   exact he _

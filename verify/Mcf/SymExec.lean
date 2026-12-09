@@ -1,4 +1,5 @@
 import Lean
+import Std.Tactic.BVDecide
 import Mcf.Sem
 
 /-!
@@ -42,6 +43,11 @@ def isAtomic (e : Lean.Expr) : Bool :=
   e.isAppOf ``OfNat.ofNat || e.isAppOf ``BitVec.ofNat ||
   (e.isApp && e.getAppFn.isFVar)      -- `sc i`, a list read `c x k`
 
+/-- An oracle application `O g (St.mk …)` (the only function variable
+    applied to an explicit state). -/
+def isOracleApp (x : Lean.Expr) : Bool :=
+  x.getAppNumArgs == 2 && x.getAppFn.isFVar && (x.getArg! 1).isAppOfArity ``St.mk 4
+
 partial def listElems (e : Lean.Expr) : List Lean.Expr :=
   if e.isAppOfArity ``List.cons 3 then e.getArg! 1 :: listElems (e.getArg! 2)
   -- Effect lists are left-nested `xs ++ [e]` chains while stepping.
@@ -84,7 +90,13 @@ def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
         let rest := o.getArg! 3
         if rest.isAppOfArity ``Prod.mk 4 then
           for v in listElems (rest.getArg! 3) do acc := acc.push v
-  return acc.filter (fun x => !isAtomic x && !x.hasLooseBVars)
+  -- Oracle results `O g (St.mk …)` are named as a whole (first: every
+  -- component of the caller's state after the call contains one), so the
+  -- components read a variable instead of carrying the callee's whole
+  -- entry state; that made each later `generalize` cost seconds.
+  let orc ← collectSubterms e isOracleApp
+  return (acc.filter (fun x => !isAtomic x && !x.hasLooseBVars)) ++
+    orc.filter (!·.hasLooseBVars)
 
 /-- Pointwise form of `h : (fun xs => body) = c` (or `c = fun …`):
     `∀ xs, c xs = body`. -/
@@ -120,9 +132,68 @@ def lamEqOf (hc : FVarId) : MetaM (Lean.Expr × Lean.Expr) := do
       p ← mkFunExt (← mkLambdaFVars #[xs[i]!] p)
     return (← mkLambdaFVars xs body, p)
 
+/-- Debug trace: one line per executed command, appended to the file
+    `$MCF_DEBUG_LOG` if set (Lean holds a command's own output until the
+    command ends, so a hung proof would show nothing). -/
+def dbgLog (msg : String) : IO Unit := do
+  if let some p ← IO.getEnv "MCF_DEBUG_LOG" then
+    let h ← IO.FS.Handle.mk p .append
+    h.putStrLn s!"[{← IO.monoMsNow}] {msg}"
+    h.flush
+
 /-- Hash-consing cache for `generalizeState`: a component already named by
     an earlier step maps to a proof of `component = variable`. -/
 abbrev GenCache := Std.HashMap Lean.Expr Lean.Expr
+
+/-- `generalize` by SYNTACTIC matching: `es` (none containing another)
+    become fresh variables `xs` with equations `es[i] = xs[i]`, in that
+    order (variables first). `MVarId.generalize` abstracts with `isDefEq`
+    against every subterm of the goal with a matching head, which costs
+    seconds once a state has a hundred same-headed components; every
+    component here occurs literally. Returns the new fvars and goal. -/
+def synGeneralize (g : MVarId) (es : Array Lean.Expr) : MetaM (Array FVarId × MVarId) :=
+  g.withContext do
+    let ty ← instantiateMVars (← g.getType)
+    let mut m : Std.HashMap Lean.Expr Nat := {}
+    for i in [0:es.size] do m := m.insert es[i]! i
+    let mut xdecls : Array (Name × (Array Lean.Expr → MetaM Lean.Expr)) := #[]
+    for e in es do
+      let t ← inferType e
+      xdecls := xdecls.push (← mkFreshUserName `v, fun _ => pure t)
+    let m' := m
+    let newTy ← withLocalDeclsD xdecls fun xs => do
+      let body := ty.replace fun x => (m'.get? x).map (xs[·]!)
+      let mut hdecls : Array (Name × (Array Lean.Expr → MetaM Lean.Expr)) := #[]
+      for i in [0:es.size] do
+        hdecls := hdecls.push (← mkFreshUserName `hv, fun _ => mkEq es[i]! xs[i]!)
+      withLocalDeclsD hdecls fun hs => mkForallFVars (xs ++ hs) body
+    let mv ← mkFreshExprSyntheticOpaqueMVar newTy (← g.getTag)
+    let refls ← es.mapM mkEqRefl
+    -- `id` keeps `instantiateMVars` from beta-reducing `(fun xs hs => P) es
+    -- refls`, which would substitute the components into the WHOLE rest of
+    -- the proof once per step (quadratic; minutes on long programs).
+    g.assign (mkAppN (mkApp2 (mkConst ``id [levelZero]) newTy mv) (es ++ refls))
+    mv.mvarId!.introNP (2 * es.size)
+
+/-- Rewrite every occurrence of `hits[i]` in the target `ty` of `g` with
+    `prfs[i] : hits[i] = vᵢ` at once (see `generalizeState`, step 1). -/
+def rewriteHits (g : MVarId) (ty : Lean.Expr) (hits : Array Lean.Expr)
+    (idx : Std.HashMap Lean.Expr Nat) (prfs : Array Lean.Expr) : MetaM MVarId :=
+  g.withContext do
+    let mut decls : Array (Name × (Array Lean.Expr → MetaM Lean.Expr)) := #[]
+    let mut names : Array Lean.Expr := #[]
+    for i in [0:hits.size] do
+      let t ← inferType hits[i]!
+      decls := decls.push (`y, fun _ => pure t)
+      let some (_, _, v) := (← instantiateMVars (← inferType prfs[i]!)).eq?
+        | throwError "rewriteHits: not an equation"
+      names := names.push v
+    let (f, newTy) ← withLocalDeclsD decls fun ys => do
+      let body := ty.replace fun x => (idx.get? x).map (ys[·]!)
+      pure (← mkLambdaFVars ys body, body.replaceFVars ys names)
+    let mut p ← mkCongrArg f prfs[0]!
+    for q in prfs[1:] do p ← mkCongr p q
+    g.replaceTargetEq newTy (← mkExpectedTypeHint p (← mkEq ty newTy))
 
 /-- Generalize all non-atomic state components in the main goal. A
     component that an earlier step already named (structurally equal, see
@@ -141,24 +212,29 @@ def generalizeState (cache : GenCache) : TacticM GenCache := do
     unless etas.isEmpty do
       let ty' := ty.replace fun x => if x.isLambda && etas.contains x then some x.eta else none
       replaceMainGoal [← g.replaceTargetDefEq ty']
-  -- 1. Rewrite known components to their names until none is left.
+  -- 1. Rewrite known components to their names until none is left (a
+  --    rewrite can expose an enclosing component that is known too). All
+  --    hits of a round are rewritten at once, syntactically: with
+  --    `F := fun ys => goal[hits := ys]`, `congr (… (congrArg F h₁) …) hₙ`
+  --    proves `F hits = F names`; `MVarId.rewrite` would match each hit
+  --    against every same-headed subterm with `isDefEq`.
   let mut changed := true
   while changed do
     changed := false
     let g ← getMainGoal
     let ty ← instantiateMVars (← g.getType)
     let comps ← stateComponents ty
-    let mut seen : Std.HashSet Lean.Expr := {}
+    let mut hits : Array Lean.Expr := #[]
+    let mut idx : Std.HashMap Lean.Expr Nat := {}
     for c in comps do
-      if seen.contains c then continue
-      seen := seen.insert c
-      if let some prf := cache.get? c then
-        let g ← getMainGoal
-        let r ← g.withContext do
-          let r ← g.rewrite (← instantiateMVars (← g.getType)) prf
-          g.replaceTargetEq r.eNew r.eqProof
-        replaceMainGoal [r]
-        changed := true
+      if idx.contains c then continue
+      if cache.contains c then
+        idx := idx.insert c hits.size
+        hits := hits.push c
+    if hits.isEmpty then break
+    let g' ← rewriteHits g ty hits idx (hits.map (cache[·]!))
+    replaceMainGoal [g']
+    changed := true
   -- 2. Name the remaining components, INNERMOST FIRST: a component that
   --    contains another (the halted flag `c` inside a slot's `bif c …`) is
   --    named after the inner one, so its defining equation states it in
@@ -175,19 +251,18 @@ def generalizeState (cache : GenCache) : TacticM GenCache := do
     for c in comps do
       unless uniq.contains c do uniq := uniq.push c
     if uniq.isEmpty then break
+    let tm0 ← IO.monoMsNow
     -- Minimal components: no other component occurs inside.
+    let uset : Std.HashSet Lean.Expr := Std.HashSet.ofArray uniq
     let minimal := uniq.filter fun c =>
-      !(uniq.any fun d => d != c && (c.find? (· == d)).isSome)
+      !(c.find? (fun d => d != c && uset.contains d)).isSome
     let pick := if minimal.isEmpty then uniq else minimal
-    -- `hName?` keeps the defining equation as a hypothesis; without it
-    -- `generalize` forgets what `x` stands for (sound but useless).
-    let mut args : Array GeneralizeArg := #[]
-    for e in pick do
-      args := args.push { expr := e, xName? := some (← mkFreshUserName `v),
-                          hName? := some (← mkFreshUserName `hv) }
-    -- `generalize` introduces the variables, then the equations `e = x`.
-    let (fvars, g') ← g.generalize args (transparency := .reducible)
+    -- The defining equations `e = x` are kept as hypotheses (without them
+    -- the variable forgets what it stands for: sound but useless).
+    let tm1 ← IO.monoMsNow
+    let (fvars, g') ← synGeneralize g pick
     replaceMainGoal [g']
+    let tm2 ← IO.monoMsNow
     for i in [0:pick.size] do
       if pick[i]!.isLambda then
         -- Function components: replace `h : (fun j k => …) = c` by its
@@ -197,6 +272,8 @@ def generalizeState (cache : GenCache) : TacticM GenCache := do
         cache := cache.insert lam prf
       else
         cache := cache.insert pick[i]! (mkFVar fvars[pick.size + i]!)
+    if (← IO.getEnv "MCF_DEBUG_LOG").isSome && tm2 - tm0 > 500 then
+      dbgLog s!"  gen round {rounds}: {uniq.size} comps, {pick.size} picked; minimal {tm1 - tm0}ms generalize {tm2 - tm1}ms rest {(← IO.monoMsNow) - tm2}ms"
     if rounds > 64 then break
   return cache
 
@@ -220,6 +297,8 @@ theorem or_true_p (b : Bool) : (b || true) = true := by rw [Bool.or_true]
 theorem false_or_p (b : Bool) : (false || b) = b := by rw [Bool.false_or]
 theorem or_false_p (b : Bool) : (b || false) = b := by rw [Bool.or_false]
 theorem cond_true_p {α : Type} (a b : α) : (bif true then a else b) = a := by rw [Bool.cond_true]
+theorem cond_self_p {α : Type} (c : Bool) (a : α) : (bif c then a else a) = a := by
+  cases c <;> rfl
 theorem cond_false_p {α : Type} (a b : α) : (bif false then a else b) = b := by rw [Bool.cond_false]
 
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
@@ -241,14 +320,6 @@ macro_rules
         beq_self_eq_true,
         List.nil_append, List.append_nil, List.map_append])
 
-/-- Debug trace: one line per executed command, appended to the file
-    `$MCF_DEBUG_LOG` if set (Lean holds a command's own output until the
-    command ends, so a hung proof would show nothing). -/
-def dbgLog (msg : String) : IO Unit := do
-  if let some p ← IO.getEnv "MCF_DEBUG_LOG" then
-    let h ← IO.FS.Handle.mk p .append
-    h.putStrLn msg
-    h.flush
 
 /-- An innermost `runList pc cs s` with an explicit `cs` (`.cons`/`.nil`)
     whose state `s` contains no `runList`: callee bodies run before the
@@ -437,50 +508,270 @@ def substTrivial : TacticM Unit := do
         changed := true
       catch _ => pure ()
 
+/-- Per hypothesis: the variable it defines (a defining equation `e = v`)
+    and the variables it mentions (of `e` for a definition). Types never
+    change, so one cache serves every goal of a `mc_finish`. -/
+abbrev HypCache := IO.Ref (Std.HashMap FVarId (Option (Option FVarId × Array FVarId)))
+
+def hypInfo (cache : HypCache) (d : LocalDecl) : MetaM (Option (Option FVarId × Array FVarId)) := do
+  if let some r := (← cache.get).get? d.fvarId then return r
+  let r ← do
+    if d.isImplementationDetail || !(← isProp d.type) then pure none
+    else
+      let t ← instantiateMVars d.type
+      let mut defd : Option FVarId := none
+      if let some (_, _, rhs) := t.eq? then
+        if rhs.isFVar then
+          -- (nested: a `←` inside `&&` would run before the test)
+          if (← rhs.fvarId!.getUserName).toString.startsWith "v" then
+            defd := some rhs.fvarId!
+      let src := match defd, t.eq? with
+        | some _, some (_, lhs, _) => lhs
+        | _, _ => t
+      pure (some (defd, (Lean.collectFVars {} src).fvarIds))
+  cache.modify (·.insert d.fvarId r)
+  return r
+
 /-- Keep only the hypotheses in the goal's cone of influence. A defining
     equation `e = v` (from `generalize`; `v` a variable) is kept iff `v` is
     relevant, and then makes `e`'s variables relevant; any other hypothesis
     is kept iff it mentions a relevant variable (and then makes all of its
-    variables relevant). Iterates to a fixed point; clears the rest. -/
-def pruneHyps : TacticM Unit := withMainContext do
+    variables relevant). The goal is REBUILT over the relevant variables and
+    kept hypotheses only (clearing thousands of hypotheses one by one is
+    quadratic). -/
+def pruneHypsWith (cache : HypCache) : TacticM Unit := withMainContext do
   let g ← getMainGoal
   let ctx ← getLCtx
-  let fvarsOf (e : Lean.Expr) : Std.HashSet FVarId :=
-    (Lean.collectFVars {} e).fvarIds.foldl (init := {}) fun acc x => acc.insert x
-  let mut hyps : Array (FVarId × Option FVarId × Std.HashSet FVarId) := #[]
+  let mut hyps : Array (FVarId × Option FVarId × Array FVarId) := #[]
+  for d in ctx do
+    if let some (defd, vars) ← hypInfo cache d then
+      hyps := hyps.push (d.fvarId, defd, vars)
+  -- Worklist over variables: a variable becoming relevant takes its
+  -- defining equations and every other hypothesis that mentions it.
+  let mut trig : Std.HashMap FVarId (Array Nat) := {}
+  for i in [0:hyps.size] do
+    let (_, defd, vars) := hyps[i]!
+    match defd with
+    | some v => trig := trig.insert v ((trig.getD v #[]).push i)
+    | none => for x in vars do trig := trig.insert x ((trig.getD x #[]).push i)
+  let tgt ← instantiateMVars (← g.getType)
+  let mut rel : Std.HashSet FVarId := {}
+  let mut work : Array FVarId := #[]
+  for x in (Lean.collectFVars {} tgt).fvarIds do
+    unless rel.contains x do rel := rel.insert x; work := work.push x
+  let mut keep : Std.HashSet FVarId := {}
+  while !work.isEmpty do
+    let x := work.back!
+    work := work.pop
+    for i in trig.getD x #[] do
+      let (h, defd, vars) := hyps[i]!
+      if keep.contains h then continue
+      keep := keep.insert h
+      for y in vars do
+        unless rel.contains y do rel := rel.insert y; work := work.push y
+      if let some v := defd then
+        unless rel.contains v do rel := rel.insert v; work := work.push v
+  -- Close the kept part over itself: a variable's type, a let value, or a
+  -- kept hypothesis may mention further free variables.
+  -- Few to drop: clear them. Many: rebuild the goal over what is kept.
+  if (hyps.size - keep.size) * 4 < hyps.size then
+    let mut drop : Array FVarId := #[]
+    for (h, _, _) in hyps do
+      unless keep.contains h do drop := drop.push h
+    replaceMainGoal [← g.tryClearMany drop]
+    return
+  let mut sel : Array Lean.Expr := #[]
+  let mut need : Std.HashSet FVarId := {}
   for d in ctx do
     if d.isImplementationDetail then continue
-    unless (← isProp d.type) do continue
-    let t ← instantiateMVars d.type
-    -- defining equation?
-    let mut defd : Option FVarId := none
-    if let some (_, _, rhs) := t.eq? then
-      if rhs.isFVar then
-        -- (nested: a `←` inside `&&` would run before the test)
-        if (← rhs.fvarId!.getUserName).toString.startsWith "v" then
-          defd := some rhs.fvarId!
-    let vars := match defd, t.eq? with
-      | some _, some (_, lhs, _) => fvarsOf lhs
-      | _, _ => fvarsOf t
-    hyps := hyps.push (d.fvarId, defd, vars)
-  let mut rel : Std.HashSet FVarId := fvarsOf (← instantiateMVars (← g.getType))
-  let mut kept : Std.HashSet FVarId := {}
-  let mut changed := true
-  while changed do
-    changed := false
-    for (h, defd, vars) in hyps do
-      if kept.contains h then continue
-      let take := match defd with
-        | some v => rel.contains v
-        | none => vars.toList.any rel.contains
-      if take then
-        kept := kept.insert h
-        changed := true
-        for x in vars do rel := rel.insert x
-        if let some v := defd then rel := rel.insert v
-  let drop := hyps.filterMap fun (h, _, _) => if kept.contains h then none else some h
-  let g' ← g.tryClearMany drop
+    if rel.contains d.fvarId || keep.contains d.fvarId then need := need.insert d.fvarId
+  let mut grow := true
+  while grow do
+    grow := false
+    for d in ctx do
+      if d.isImplementationDetail || !need.contains d.fvarId then continue
+      let mut fs := (Lean.collectFVars {} (← instantiateMVars d.type)).fvarIds
+      if let some v := d.value? then fs := fs ++ (Lean.collectFVars {} (← instantiateMVars v)).fvarIds
+      for y in fs do
+        unless need.contains y do need := need.insert y; grow := true
+  for d in ctx do
+    if !d.isImplementationDetail && need.contains d.fvarId then sel := sel.push d.toExpr
+  let ty ← mkForallFVars sel tgt
+  let mv ← withLCtx {} {} (mkFreshExprMVar ty .syntheticOpaque (← g.getTag))
+  g.assign (mkAppN (mkApp2 (mkConst ``id [levelZero]) ty mv) sel)
+  let (_, g') ← mv.mvarId!.introNP sel.size
   replaceMainGoal [g']
+
+def pruneHyps : TacticM Unit := do
+  pruneHypsWith (← IO.mkRef {})
+
+/-- Side proof of `sa = sb` (two explicit callee entry states) in the
+    main goal's context: per component, `bv_decide` with `secs`. Leaves the
+    goal list as it found it; `none` (state restored) on failure. -/
+def proveStEq (sa sb : Lean.Expr) (secs : Nat) : TacticM (Option Lean.Expr) := do
+  let g ← getMainGoal
+  let saved ← saveState
+  let r ← g.withContext do
+    let mv ← mkFreshExprMVar (← mkEq sa sb)
+    try
+      setGoals [mv.mvarId!]
+      evalTactic (← `(tactic| simp only [St.mk.injEq, List.cons.injEq, and_true, true_and, and_self]))
+      splitGoal
+      let gs ← getGoals
+      for sg in gs do
+        setGoals [sg]
+        pruneHyps
+        let t := Syntax.mkNumLit (toString secs)
+        evalTactic (← `(tactic| bv_decide (config := { timeout := $t })))
+      pure (some (← instantiateMVars mv))
+    catch _ => pure none
+  match r with
+  | some prf => setGoals [g]; return some prf
+  | none => restoreState saved; return none
+
+/-- Ackermann congruence on NAMED oracle results: for defining equations
+    `ha : O g sa = va`, `hb : O g sb = vb` (`generalizeState` names every
+    oracle result) with `sa = sb` provable as in `oracleCongr`, substitute
+    `vb := va` and drop `hb`. -/
+def oracleCongrDefs (secs : Nat) : TacticM Unit := do
+  let mut failed : Std.HashSet (FVarId × FVarId) := {}
+  for _ in [0:4096] do
+    let g ← getMainGoal
+    let defs ← g.withContext do
+      let mut out : Array (FVarId × Lean.Expr × Lean.Expr) := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let t ← instantiateMVars d.type
+        if let some (_, lhs, rhs) := t.eq? then
+          if rhs.isFVar && isOracleApp lhs && !lhs.containsFVar rhs.fvarId! then
+            out := out.push (d.fvarId, lhs, rhs)
+      return out
+    let mut found : Option (FVarId × FVarId × Lean.Expr) := none
+    for i in [0:defs.size] do
+      if found.isSome then break
+      for k in [i+1:defs.size] do
+        let (ha, a, _) := defs[i]!
+        let (hb, b, _) := defs[k]!
+        if failed.contains (ha, hb) then continue
+        unless a.getAppFn == b.getAppFn && a.getArg! 0 == b.getArg! 0 do continue
+        let sa := a.getArg! 1
+        let sb := b.getArg! 1
+        unless sa.getArg! 1 == sb.getArg! 1 && sa.getArg! 3 == sb.getArg! 3 do
+          failed := failed.insert (ha, hb); continue
+        match ← proveStEq sa sb secs with
+        | some prf => found := some (ha, hb, prf); break
+        | none => failed := failed.insert (ha, hb)
+    match found with
+    | none => return
+    | some (ha, hb, prf) =>
+      let g ← getMainGoal
+      let g' ← g.withContext do
+        let some (_, _, vb) := (← instantiateMVars (← hb.getType)).eq? | throwError "oracleCongrDefs"
+        let some (_, a, va) := (← instantiateMVars (← ha.getType)).eq? | throwError "oracleCongrDefs"
+        -- vb = O g sb = O g sa = va
+        let p1 ← mkEqSymm (mkFVar hb)
+        let p2 ← mkCongrArg a.appFn! (← mkEqSymm prf)
+        let p ← mkEqTrans (← mkEqTrans p1 p2) (mkFVar ha)
+        let g1 ← g.assert `hoc (← mkEq vb va) p
+        let (h, g2) ← g1.intro1P
+        let g3 ← g2.clear hb
+        let r ← substCore g3 h (symm := false) (tryToSkip := true)
+        pure r.2
+      replaceMainGoal [g']
+
+/-- Ackermann for oracle calls (modular checking, `Parse.resolvePair`):
+    two calls `O g S₁`, `O g S₂` of the same function on states that differ
+    only in their scores and `halted` flag (same lists, same effect log) are
+    merged when `S₁ = S₂` is provable: `bv_decide` (timeout `secs`) on the
+    component equalities, in each one's cone of influence. The second call is
+    then rewritten into the first everywhere (goal and hypotheses), so its
+    results become the same atoms. A failed side proof changes nothing. -/
+def oracleCongr (secs : Nat) : TacticM Unit := do
+  let mut failed : Std.HashSet (Lean.Expr × Lean.Expr) := {}
+  for _ in [0:256] do
+    let g ← getMainGoal
+    let (oracles, apps) ← g.withContext do
+      let ctx ← getLCtx
+      let mut os : Array FVarId := #[]
+      for d in ctx do
+        if d.isImplementationDetail then continue
+        if ← isDefEq (← instantiateMVars d.type) (mkConst ``Oracle) then os := os.push d.fvarId
+      let mut exprs : Array Lean.Expr := #[← instantiateMVars (← g.getType)]
+      for d in ctx do
+        if !d.isImplementationDetail && (← isProp d.type) then
+          exprs := exprs.push (← instantiateMVars d.type)
+      let isApp := fun (x : Lean.Expr) =>
+        x.getAppNumArgs == 2 && x.getAppFn.isFVar && os.contains x.getAppFn.fvarId! &&
+          (x.getArg! 1).isAppOfArity ``St.mk 4 && !x.hasLooseBVars
+      let mut apps : Array Lean.Expr := #[]
+      for e in exprs do
+        for x in ← collectSubterms e isApp do
+          unless apps.contains x do apps := apps.push x
+      return (os, apps.qsort fun a b => a.approxDepth < b.approxDepth)
+    if oracles.isEmpty || apps.size < 2 then return
+    let mut found : Option (Lean.Expr × Lean.Expr × Lean.Expr) := none
+    for i in [0:apps.size] do
+      if found.isSome then break
+      for k in [i+1:apps.size] do
+        let a := apps[i]!
+        let b := apps[k]!
+        if failed.contains (a, b) then continue
+        unless a.getAppFn == b.getAppFn && a.getArg! 0 == b.getArg! 0 do continue
+        let sa := a.getArg! 1
+        let sb := b.getArg! 1
+        unless sa.getArg! 1 == sb.getArg! 1 && sa.getArg! 3 == sb.getArg! 3 do
+          failed := failed.insert (a, b); continue
+        -- Side proof of `sa = sb` in the main goal's context.
+        let saved ← saveState
+        let ok ← g.withContext do
+          let mv ← mkFreshExprMVar (← mkEq sa sb)
+          try
+            setGoals [mv.mvarId!]
+            evalTactic (← `(tactic| simp only [St.mk.injEq, List.cons.injEq, and_true, true_and, and_self]))
+            splitGoal
+            let gs ← getGoals
+            for sg in gs do
+              setGoals [sg]
+              pruneHyps
+              let t := Syntax.mkNumLit (toString secs)
+              evalTactic (← `(tactic| bv_decide (config := { timeout := $t })))
+            pure (some (← instantiateMVars mv))
+          catch _ => pure none
+        match ok with
+        | some prf =>
+            -- keep the solved side proof's assignments, restore the goal list
+            setGoals [g]
+            found := some (a, b, prf)
+            break
+        | none =>
+            restoreState saved
+            failed := failed.insert (a, b)
+    match found with
+    | none => return
+    | some (a, b, prf) =>
+      -- `O g sb = O g sa`; revert the hypotheses that mention `b`, rewrite, re-intro.
+      let g ← getMainGoal
+      let g' ← g.withContext do
+        let eq ← mkCongrArg a.appFn! (← mkEqSymm prf)
+        let mut hs : Array FVarId := #[]
+        for d in ← getLCtx do
+          if d.isImplementationDetail then continue
+          if (← instantiateMVars d.type).find? (· == b) |>.isSome then hs := hs.push d.fvarId
+        let (_, g1) ← g.revert hs (preserveOrder := true)
+        g1.withContext do
+          let r ← g1.rewrite (← instantiateMVars (← g1.getType)) eq
+          let g2 ← g1.replaceTargetEq r.eNew r.eqProof
+          let (_, g3) ← g2.introNP hs.size
+          pure g3
+      replaceMainGoal [g']
+
+/-- Close `True` or `a = a` (syntactically equal sides; no unfolding). -/
+def closeSyntactic (g : MVarId) : MetaM Bool := g.withContext do
+  let t ← instantiateMVars (← g.getType)
+  if t.isConstOf ``True then g.assign (mkConst ``True.intro); return true
+  if let some (_, a, b) := t.eq? then
+    if a == b then g.assign (← mkEqRefl a); return true
+  return false
 
 /-- Finish: unfold list reads, simplify the residual goal, add Ackermann
     facts for the initial-storage reads. Leaves a goal for `bv_decide`. -/
@@ -500,6 +791,11 @@ elab "mc_finish" : tactic => do
         targets := targets.push d.fvarId
     simpWith finishConsts finishProcs pw targets
   if (← getGoals).isEmpty then return
+  dbgLog "finish: reads unfolded"
+  -- 1b. Merge oracle calls on provably equal states (named results first).
+  oracleCongrDefs 10
+  oracleCongr 10
+  dbgLog "finish: oracleCongr done"
   -- 2. Ackermann: equal indices ⇒ equal initial-storage reads.
   withMainContext do
     let ctx ← getLCtx
@@ -543,18 +839,31 @@ elab "mc_finish" : tactic => do
     replaceMainGoal [g']
   -- 3. Substitute away trivial definitions (`x = v`, `5#32 = v`, `sc 3 = v`):
   --    they only cost hypotheses.
+  dbgLog "finish: ackermann done"
   substTrivial
+  dbgLog "finish: substTrivial done"
   -- 4. Split the goal into its conjuncts (premises of an implication are
   --    introduced first) and give each its own cone of influence: one big
   --    `bv_decide` problem is reflected as ONE closed term, which Lean fails
   --    to compile past a few thousand hypotheses.
   splitGoal
+  dbgLog "finish: split"
   let gs ← getGoals
   let mut out := #[]
+  let hc : HypCache ← IO.mkRef {}
+  dbgLog s!"finish: {gs.length} goals"
   for g in gs do
     setGoals [g]
-    pruneHyps
+    -- Trivial conjuncts (`True`, `x = x`, `(bif c then a else a) = a`)
+    -- close before the cone of influence is computed.
+    if ← closeSyntactic g then continue
+    try
+      evalTactic (← `(tactic| (simp only [cond_self_p, true_and_p, and_true_p]; done)))
+      continue
+    catch _ => pure ()
+    pruneHypsWith hc
     out := out ++ (← getGoals)
   setGoals out.toList
+  dbgLog s!"finish: split into {out.size} goals"
 
 end Mcf

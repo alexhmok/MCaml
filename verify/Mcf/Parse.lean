@@ -552,13 +552,25 @@ partial def resolveBodies (refFiles candFiles : List (String × String))
       resolveBodies refFiles candFiles isRec (rest ++ rcallNames r ++ rcallNames c)
         ((g, r, c) :: done)
 
+/-- `g` has the same file text on both sides. -/
+def sameFile (refFiles candFiles : List (String × String)) (g : String) : Bool :=
+  match refFiles.find? (·.1 == g), candFiles.find? (·.1 == g) with
+  | some (_, a), some (_, b) => a == b
+  | _, _ => false
+
 /-- Resolve the reference and the candidate entry points against one shared
     table (reference first, so its ids are stable), plus the bodies of every
-    recursive function they reach: (name, reference body, candidate body).
-    A function is recursive if it is on a cycle on either side. -/
-def resolvePair (refFiles candFiles : List (String × String)) (f : String) :
+    function called as an oracle: (name, reference body, candidate body).
+    A function is an oracle call if it is on a cycle on either side or, when
+    `modular`, if it is not the entry point and its file is the same on both
+    sides (a modular check: its body is then proved equal to itself, by
+    `rfl` when its callees are opaque too, instead of being inlined into
+    every caller). Either way the soundness theorem is the same
+    (`Verified.sound`): an oracle call means "run the callee's body". -/
+def resolvePair (modular : Bool) (refFiles candFiles : List (String × String)) (f : String) :
     Except String (Cmds × Cmds × Tab × List (String × Cmds × Cmds)) :=
-  let isRec := fun g => onCycle refFiles g || onCycle candFiles g
+  let isRec := fun g => onCycle refFiles g || onCycle candFiles g ||
+    (modular && g != f && sameFile refFiles candFiles g)
   match (do
       let r ← resolveFn refFiles isRec f
       let c ← resolveFn candFiles isRec f
@@ -571,7 +583,7 @@ def resolvePair (refFiles candFiles : List (String × String)) (f : String) :
     the recursive functions' bodies. -/
 def resolveOne (files : List (String × String)) (f : String) :
     Except String (Cmds × Tab × List (String × Cmds)) :=
-  match resolvePair files files f with
+  match resolvePair false files files f with
   | .ok (r, _, t, bs) => .ok (r, t, bs.map fun (g, b, _) => (g, b))
   | .error e => .error e
 

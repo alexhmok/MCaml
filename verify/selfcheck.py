@@ -49,6 +49,9 @@ def main():
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--out", default=os.path.join(HERE, "work", "selfcheck.json"))
     a = ap.parse_args()
+    # Prove identical recursive bodies with the tactic, not `rfl`: every
+    # body is identical in a self-check (see Main.cmdGen).
+    os.environ["MCF_NO_RFL"] = "1"
     empty = tempfile.mkdtemp(prefix="selfcheck_empty_")
     todo, unsup = [], 0
     for b in sorted(os.listdir(a.root)):

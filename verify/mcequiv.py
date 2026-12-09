@@ -191,10 +191,34 @@ def storage_witness(refdir: str, canddir: str, fn: str, assign: dict,
 
 def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
           wall: int = 600) -> dict:
+    """Check modularly first (calls to functions whose file is the same on
+    both sides stay opaque, see Parse.resolvePair). That needs the two
+    states to be equal at each such call, so if it fails for any reason but
+    a timeout or a concretely confirmed refutation, retry with every
+    non-recursive call inlined."""
+    r = check_mode(refdir, canddir, fn, budget, keep, wall, inline=False)
+    if r["verdict"] in ("proved", "refuted", "timeout", "unsupported") or not r.get("opaque_calls"):
+        return r
+    r2 = check_mode(refdir, canddir, fn, budget, keep, wall, inline=True)
+    r2["modular"] = r["verdict"]
+    return r2
+
+
+def check_mode(refdir: str, canddir: str, fn: str, budget: int, keep: bool,
+               wall: int, inline: bool) -> dict:
     os.makedirs(WORK, exist_ok=True)
     out = os.path.join(WORK, f"{fn}_{os.getpid()}_{int(time.time()*1000)}.lean")
+    env = dict(os.environ, MCF_INLINE="1" if inline else "0")
     g = subprocess.run([MCVERIFY, "gen", refdir, canddir, fn, out, str(budget)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
+    m = re.search(r"^opaque-calls: (\d+)$", g.stderr, re.M)
+    opaque = int(m.group(1)) if m else 0
+    res = _check_gen(refdir, canddir, fn, budget, keep, wall, out, g)
+    res["opaque_calls"] = opaque
+    return res
+
+
+def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g) -> dict:
     if g.returncode == 3:
         return {"verdict": "unsupported", "reason": g.stdout.strip()[len("UNSUPPORTED: "):]}
     if g.returncode not in (0, 4):

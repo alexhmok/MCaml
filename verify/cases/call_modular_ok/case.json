@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "modular: the shared callee g stays an opaque call (states equal at the call)"
+}

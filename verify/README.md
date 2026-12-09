@@ -140,6 +140,25 @@ recursion detected`, and slow kernel checks generally); effect lists stay
 in the effects so far: the graph-demo functions inline thousands of
 `setblock`s), `mc_finish` puts them back and compares entry by entry.
 
+Lessons from modular mode (`suite/run_all`: 105 opaque calls, 63 min →
+6 min):
+* an oracle result `O g (St.mk …)` is named as ONE variable before its
+  components (`isOracleApp` in `stateComponents`), else each of the
+  caller's ~126 components carries the callee's whole entry state;
+  `oracleCongrDefs` then merges two named results whose entry states are
+  provably equal (`vb := va`);
+* naming and hash-consing are SYNTACTIC (`synGeneralize`, `rewriteHits`):
+  `MVarId.generalize`/`rewrite` match each term against every same-headed
+  subterm with `isDefEq` (seconds per step with 100+ `getAt … ` components);
+* the goal rebuilt by `synGeneralize` is assigned as `id ?new es refls`,
+  not `?new es refls`: once `?new` is a lambda, `instantiateMVars`
+  beta-reduces the latter, substituting into the whole remaining proof at
+  every step (quadratic; this alone was 7 minutes on `run_all`);
+* `pruneHyps` is a worklist over variables with one hypothesis cache per
+  `mc_finish`, and when most hypotheses go it rebuilds the goal over what
+  is kept rather than clearing (each `clear` copies the context);
+  syntactically trivial conjuncts close before pruning.
+
 Debugging: `MCF_DEBUG_LOG=FILE` appends one line per executed command with
 its timings (Lean holds a command's own output until it ends, so a hung
 proof shows nothing otherwise).
@@ -160,8 +179,9 @@ proof shows nothing otherwise).
 
 Not trusted: `Mcf/Print.lean`, `mcverify`'s generator, `mcequiv.py`,
 `mc_symexec`/`mc_finish` (all of their output is re-checked). Which calls
-become oracle calls (`Parse.onCycle`, a textual call-graph scan) is not
-trusted either: any choice is sound.
+become oracle calls (`Parse.onCycle`, a textual call-graph scan, and
+modular mode's `sameFile`) is not trusted either: any choice is sound,
+since `Verified` quantifies over the choice.
 
 ## Supported subset
 
@@ -175,6 +195,22 @@ Calls: `function mcaml:<f>` and `function mcaml:<f> with storage <rec>`
 (macro functions: `$` lines whose `$(m)` is a list index). Calls to
 non-recursive functions are inlined; calls to functions on a call-graph
 cycle (either side) are oracle calls, their bodies checked separately.
+
+**Modular mode (default).** A call to a function `g` whose file text is
+identical on both sides (and every file `g` reaches is identical too) is
+also made an oracle call, instead of being inlined: `g`'s body joins the
+checked bodies and, being the same text on both sides, its `BodyEq` is
+proved by `rfl`. This keeps the inlined size proportional to the code
+that changed, which is what an LLM rewrite of one function produces.
+Two oracle applications `O g S1`, `O g S2` are merged when `S1 = S2` is
+provable (`oracleCongr` in Mcf/SymExec.lean, Ackermann congruence; each
+side proof is `bv_decide`). The catch: the oracle needs the two states
+to be equal at the call, scratch registers included, so a candidate that
+permutes registers before an unchanged callee fails modularly;
+`mcequiv.py` then retries with every non-recursive call inlined
+(`MCF_INLINE=1`). `MCF_NO_RFL=1` (set by `selfcheck.py`) proves even
+identical bodies with the symbolic engine, so the self-check still
+exercises it.
 
 Storage: lists (`mcaml:heap`, `mcaml:objpool cells`, `mcaml:stk frames`,
 …) with `data get`, `data modify … set value [...]`/`append value <lit>`,
@@ -353,7 +389,8 @@ tests another packer script. Results (2026-12-08):
 
 ## Results so far
 
-* `mcequiv.py cases`: 23/23 as expected. Proved: relu as `max(0,x)` (2
+* `mcequiv.py cases`: 25/25 as expected (incl. `call_modular_ok`/`_bad`:
+  a rewrite before an unchanged, opaque callee). Proved: relu as `max(0,x)` (2
   commands vs 5), `classify3` as `matches` ranges (4 vs 11), `x%2 =
   x-(x/2)*2` under floor semantics, `$c256` precondition, hand-inlined call,
   early `return run`, a gated store as one chain vs nested `run execute`, a
@@ -363,18 +400,13 @@ tests another packer script. Results (2026-12-08):
   candidate assuming `a/0 = 0`, a store whose gate was dropped, a wrong
   store/load index, a wrong macro index, `fib` with base case 1.
 * Self-check sweep (`selfcheck.py`, every function of the 11 canary builds
-  against itself, 3 jobs, 600 s wall each, 2026-12-08): all 834 functions are
-  in the supported subset; **806 proved** (median 2.5 s, max 593 s), 28
-  timeouts, 0 errors. The timeouts are all large after inlining callees:
-  700-7000 commands per side (`graph/*` steps and their loop bodies, which
-  inline the `viz_*` drawing helpers; the `run_all*`/`run_stress` drivers).
-  The cost is in `mc_symexec` and grows with commands x guard-chain length:
-  `viz_edge` is 701 commands, ~360 of them `setblock`/`fill` effects under
-  guard chains up to ~30 conditions long, re-evaluated per command. Some
-  prove given more time and memory (`prim_step__for25__body`: equiv 36 s +
-  body 473 s run alone; it timed out with 3 jobs on an 8 GB machine).
-  Sharing guard-prefix evaluation across consecutive commands is the next
-  step for these.
+  against itself, modular mode, 2 jobs, 1200 s wall each, 2026-12-09): all
+  834 functions in the supported subset, **834 proved** (median 1.8 s; max
+  494 s, `suite/run_all`; total 2.3 h of proof time). The previous sweep
+  (inlining every non-recursive callee, 3 jobs) left 28 timeouts, all
+  700-7000 commands per side after inlining; modular mode keeps unchanged
+  callees opaque (`prim_step__for25__body`: timeout → 14 s). Use at most 2
+  jobs on an 8 GB machine: with 3, Lean processes swap and time out.
 * `diff_sim.py` over all 11 builds (834 functions x 40 trials, sim chain
   limit 10^6): **0 mismatches**. 3 functions (deep-recursion stress tests)
   timed out on every trial on the Lean side. Many trials are skipped because

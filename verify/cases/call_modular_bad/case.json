@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "modular check fails (different state at the call); the inlined retry refutes"
+}
