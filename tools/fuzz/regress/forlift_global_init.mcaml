@@ -1,0 +1,20 @@
+(* Fuzzer finding (tools/fuzz): global vals were registered for typing
+   only after For_lift, whose Let-threading oracle falls back to TInt on
+   any type error — so a ref or array whose initializer reads a global
+   array was captured by a for-loop helper as an `int` param, and the
+   program failed to compile ("App f__for1: arg type mismatch (cannot
+   unify ref int with int)"). *)
+
+val g = [| 5; 7 |]
+
+fun ref_init(p0: int, p1: int, p2: int): int =
+  let r = ref g[0] in
+  for i = 0 to 3 do r := !r + g[1] done;
+  !r
+(* expect: ref_init(0, 0, 0) ret=26 say= *)
+
+fun arr_init(p0: int, p1: int, p2: int): int =
+  let a = [| p0; g[1] |] in
+  for i = 0 to 2 do a[0] := a[0] + a[1] done;
+  a[0]
+(* expect: arr_init(1, 0, 0) ret=15 say= *)

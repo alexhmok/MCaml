@@ -155,17 +155,20 @@ def main() -> int:
         # Debugger stops before the overrunning command with the stack
         # intact (here: first line of fib_call2, before its saves — the
         # slots are still live in the scoreboard), then reports the drop.
+        # The limit pins one exact command of driver(10): it moves whenever
+        # the commands before it change (e.g. tick_guard's per-iteration
+        # cost in sum_to, 11 iterations: 4 -> 2 commands moved it 741 -> 719).
         o = subprocess.run([sys.executable, "sim/debug.py", work, "driver",
-                            "10", "--chain-limit", "741"], cwd=REPO,
+                            "10", "--chain-limit", "719"], cwd=REPO,
                            input="run\nbt\ninfo locals\nup\nprint n\nc\n",
                            capture_output=True, text=True)
         out = o.stdout
-        want = ["[chain limit reached] maxCommandChainLength 741 used up",
+        want = ["[chain limit reached] maxCommandChainLength 719 used up",
                 "  fib_call2: data modify storage mcaml:stk frames append",
                 "Stopped in fib at test_all.mcaml:35",
                 "#5  fib", "#6  driver at test_all.mcaml:47",
                 "n = 5  ($r0)", "#1  fib", "n = 6",
-                "[chain limit] maxCommandChainLength 741 exceeded in "
+                "[chain limit] maxCommandChainLength 719 exceeded in "
                 "mcaml:fib_call2",
                 "call stack: driver > driver_call2 > fib",
                 "[program exited] driver returned"]

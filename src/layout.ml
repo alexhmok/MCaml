@@ -13,6 +13,7 @@
      <fn>__body             LICM wrapper body             → <fn>/body
      <fn>__arm<N>           outlined guarded arm          → <fn>/arm<N>
      <file>__cont<N>        tick_split continuation       → <path of file>/cont<N>
+     <file>__yield          tick_guard yield path         → <path of file>/yield
      <src>__<rest>          lifted / specialized function → <src>/<rest>
                             (for_lift [__for<N>], [__lam<N>], monomorphize
                             [__<aids>]; <src> = the longest user function
@@ -30,8 +31,8 @@
    parsing names: [register_function_files] sees exactly the files one
    function's codegen produced, so anything that is not [fname] or
    [fname] + a private suffix is a shared helper; main.ml registers the
-   synthesized runtime files explicitly; conts are the only files
-   [finalize] meets unregistered. Every [function mcaml:NAME] reference
+   synthesized runtime files explicitly; conts and tick_guard's yield
+   files are the only files [finalize] meets unregistered. Every [function mcaml:NAME] reference
    (plain, [with storage …], [return run …], [schedule …]) is rewritten
    through the same table. Function names are never macro-substituted
    ([apply_dispatch_<k>] targets are literal), so the token rewrite sees
@@ -149,6 +150,16 @@ let cont_path n =
   in
   scan (String.length n - ln)
 
+(* [<parent>__yield] (tick_guard) with a registered parent. *)
+let yield_path n =
+  let suf = "__yield" in
+  let ls = String.length suf and ln = String.length n in
+  if ln > ls && String.sub n (ln - ls) ls = suf then
+    match Hashtbl.find_opt table (String.sub n 0 (ln - ls)) with
+    | Some p -> Some (p ^ "/yield")
+    | None -> None
+  else None
+
 let is_name_char c =
   (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
   || (c >= '0' && c <= '9') || c = '_'
@@ -185,9 +196,9 @@ let finalize (files : (string * string list) list)
   else begin
     List.iter (fun (n, _) ->
       if not (Hashtbl.mem table n) then
-        match cont_path n with
-        | Some p -> register n p
-        | None ->
+        match cont_path n, yield_path n with
+        | Some p, _ | None, Some p -> register n p
+        | None, None ->
             failwith
               (Printf.sprintf
                  "mcaml: internal: no nested-layout path for file '%s'" n))

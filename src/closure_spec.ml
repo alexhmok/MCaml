@@ -432,6 +432,34 @@ let ensure_clone
             b.term <- TTail (key, new_targs)
         | _ -> ()
       ) cfg.blocks;
+      (* An array param is referenced by position too: the template's
+         array ops name the sentinel aid "#param<i>" (and a nested
+         template call passes it on as "#arr:#param<i>"), which
+         Monomorphize later fills from the clone's OWN param list. Shift
+         those indices with the drop as well, or a later array param
+         reads the wrong caller array (or hits "unfilled sentinel"). *)
+      let shift_sentinel (a : aid) : aid =
+        if Monomorphize.is_sentinel_aid a then
+          Printf.sprintf "#param%d" (shift (Monomorphize.sentinel_index a))
+        else a
+      in
+      let shift_pseudo (v : vreg) : vreg =
+        if Monomorphize.is_pseudo_arr v then
+          "#arr:" ^ shift_sentinel (Monomorphize.aid_of_pseudo v)
+        else v
+      in
+      Array.iter (fun (b : block) ->
+        b.instrs <- List.map (fun i ->
+          match map_instr_vregs shift_pseudo i with
+          | IArrLitConst (id, ints) -> IArrLitConst (shift_sentinel id, ints)
+          | IArrLitDyn (id, ts) -> IArrLitDyn (shift_sentinel id, ts)
+          | IArrGetStatic (d, id, k) -> IArrGetStatic (d, shift_sentinel id, k)
+          | IArrGet (d, id, ix) -> IArrGet (d, shift_sentinel id, ix)
+          | IArrSetStatic (id, k, v) -> IArrSetStatic (shift_sentinel id, k, v)
+          | IArrSet (id, ix, v) -> IArrSet (shift_sentinel id, ix, v)
+          | i -> i
+        ) b.instrs
+      ) cfg.blocks;
       let new_params =
         List.filteri (fun idx _ -> not (List.mem idx resolved_idxs)) template.params @
         List.concat_map (fun (_, slots) -> List.map (fun s -> (s, Ast.TInt)) slots) slotted

@@ -781,6 +781,13 @@ let () =
        from the post-for_lift program. *)
     Typing.register_ground_sigs program;
 
+    (* Register global val types before for_lift too: its Let-threading
+       oracle (Typing.infer) falls back to TInt on any error, so a
+       `let r = ref g[0]` / `let a = [| g[0] |]` whose RHS reads a global
+       was threaded as TInt and the loop helper got an int capture param
+       for a ref/array (a spurious "arg type mismatch" type error). *)
+    let globals = collect_globals program in
+
     (* Desugar explicit partial application (`let g = add(1)`) into
        let-temps + a lambda BEFORE for_lift, which closure-converts
        the synthesized Lambda like any user-written one. *)
@@ -792,7 +799,6 @@ let () =
     (* Build the global function-signature table for typing's App rule. *)
     Typing.build_sigs program;
 
-    let globals = collect_globals program in
     type_user_funs program;
     let program = zonk_program program in
 

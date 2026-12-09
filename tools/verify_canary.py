@@ -36,14 +36,15 @@ SUITES = [
     (["scripts/tests/test_closure_flow.mcaml"], "build_closure_flow", "tools/sim_check_closure_flow.py"),
     (["scripts/tests/test_partial_app.mcaml"], "build_partial_app", "tools/sim_check_partial_app.py"),
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
+    (["scripts/tests/regression_licm_arrays.mcaml"], "build_licm", "tools/sim_check_licm_arrays.py"),
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
 ]
 
 
 FUZZ_SMOKE_SEEDS = [100000, 100001, 100002, 100003, 100004, 100006, 100007,
-                    100009, 100010, 100011, 100012, 100014, 100015, 100016,
-                    100017, 100018, 100019, 100020, 100021, 100022, 100023,
-                    100026, 100027, 100028]
+                    100008, 100009, 100010, 100011, 100012, 100014, 100015,
+                    100016, 100017, 100018, 100019, 100020, 100021, 100022,
+                    100023, 100026, 100027]
 
 
 def mcfunctions(outdir: str) -> list:
@@ -218,6 +219,13 @@ def run_all() -> bool:
     ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # sim.py semantics measured on a vanilla server (entity fan-out,
+    # NBT paths / out-of-range arrays, function results, macro calls).
+    d = subprocess.run(["python3", "tools/test_sim_semantics.py"],
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])

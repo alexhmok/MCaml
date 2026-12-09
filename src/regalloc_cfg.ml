@@ -98,8 +98,14 @@ let alloc (cfg : Cfg.cfg_func) : unit =
       let odd = 2 * g + 1 in
       let instr = instrs_arr.(i) in
       List.iter (fun v -> seen_use v odd) (Cfg.instr_uses instr);
+      (* A def also extends the interval to its own position: a vreg
+         written in several blocks whose value is dead after some of
+         those writes (e.g. a discarded `match` result whose arms
+         allocate) would otherwise get [first def, last use] only, and a
+         later write would land in a slot already handed to another
+         vreg — in the fuzzer's repro, the guard cond of its own arm. *)
       (match Cfg.instr_def instr with
-       | Some d -> bump_def d odd
+       | Some d -> bump_def d odd; bump_use d odd
        | None -> ())
     done;
     (* Terminator at index num_instrs. *)
