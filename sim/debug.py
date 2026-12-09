@@ -72,7 +72,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim  # noqa: E402
 import layout  # noqa: E402
 
-_HELPER_SUFFIX = re.compile(r'(_call\d+|__body|__cont\d+|__arm\d+)$')
+_HELPER_SUFFIX = re.compile(r'(_call\d+|__body|__cont\d+|__arm\d+|__yield)$')
 _GUARD = re.compile(
     r'(if|unless) (score \S+ \S+ matches \S+|score \S+ \S+ [<>=!]+ \S+ \S+'
     r'|data storage \S+ \S+) ')

@@ -424,7 +424,7 @@ def main():
                   f" -> {r.get('stem', '')}", flush=True)
             if r["status"] == "fuzzer-error":
                 print(r["detail"], flush=True)
-        elif not args.quiet and n % 100 == 0:
+        elif n % (1000 if args.quiet else 100) == 0:
             print(f"  {n} programs, {time.time() - t0:.0f}s, {stats}", flush=True)
 
     if args.jobs > 1:
