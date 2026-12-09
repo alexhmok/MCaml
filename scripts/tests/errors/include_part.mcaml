@@ -1,0 +1,3 @@
+(* Deliberately ill-typed: included by a multi-error check in
+   tools/verify_canary.py (BROKEN, "errors across an include"). *)
+fun b () : int = 3 + true

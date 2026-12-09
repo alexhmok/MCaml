@@ -85,6 +85,82 @@ let ensure_dir (d : string) : unit =
    Phase 3: for each function in source order, run
             Optimize -> Regalloc -> Codegen_cfg, then write files. *)
 
+(* ---- diagnostics: one error per def, every def (PRODUCTION_PLAN 1d) ---- *)
+
+(* The message an error is reported with, without its location prefix;
+   [None] for exceptions that are not diagnostics (compiler crashes). *)
+let describe_error = function
+  | Typing.Error m -> Some ("Type Error: " ^ m)
+  | Failure m -> Some m
+  | _ -> None
+
+(* "<file>:<line>:<col>: " when the error has a recorded location. *)
+let at = function
+  | Some l -> Srcloc.to_string l ^ ": "
+  | None -> ""
+
+(* [per_def_errors phase defs]: run [phase] on every def instead of
+   stopping at the first error, and keep ONE error per user function: the
+   earliest by source position among the def and the helpers lifted out
+   of it (a __for/__lam helper's error, found by provenance —
+   Srcloc.user_fun — competes with its parent's, since one usually causes
+   the other). Each error's location is captured as soon as it is caught
+   — Srcloc remembers only the latest exception's. Once an error has
+   been recorded, any other exception from a later def is taken as a
+   follow-on of it and dropped, so the real errors still get printed. If
+   anything failed, print every kept error in source order (located ones
+   first, then the rest in def order) and exit 2 before any file is
+   written; otherwise return the results. *)
+let per_def_errors (phase : def -> 'a) (defs : def list) : 'a list =
+  (* owner -> (loc, message); [order] keeps first-failure order. *)
+  let kept : (string, Srcloc.t option * string) Hashtbl.t = Hashtbl.create 8 in
+  let order = ref [] in
+  let anon = ref 0 in
+  let earlier a b = match a, b with
+    | Some a, Some b -> Srcloc.compare a b < 0
+    | Some _, None -> true
+    | _ -> false
+  in
+  let results =
+    List.filter_map (fun d ->
+      let owner = match d with
+        | Fun (n, _, _, _) | Val (n, _) -> Srcloc.user_fun n
+        | _ -> incr anon; Printf.sprintf " def%d" !anon
+      in
+      match phase d with
+      | r -> Some r
+      | exception e ->
+          let loc = Srcloc.loc_of_exn e in
+          (match describe_error e with
+           | None when !order = [] -> raise e
+           | None -> ()
+           | Some m ->
+               (match Hashtbl.find_opt kept owner with
+                | None ->
+                    Hashtbl.add kept owner (loc, m);
+                    order := owner :: !order
+                | Some (l0, _) when earlier loc l0 ->
+                    Hashtbl.replace kept owner (loc, m)
+                | Some _ -> ()));
+          None
+    ) defs
+  in
+  if !order = [] then results
+  else begin
+    let errs = List.rev_map (Hashtbl.find kept) !order in
+    let located =
+      List.stable_sort (fun (a, _) (b, _) ->
+        match a, b with
+        | Some a, Some b -> Srcloc.compare a b
+        | _ -> 0)
+        (List.filter (fun (l, _) -> l <> None) errs)
+    in
+    let unlocated = List.filter (fun (l, _) -> l = None) errs in
+    List.iter (fun (l, m) -> Printf.eprintf "%s%s\n" (at l) m)
+      (located @ unlocated);
+    exit 2
+  end
+
 (* ---- frontend: per-def preparation before Phase 1 ---- *)
 
 (* Reserve names the datapack packager synthesizes (tools/pack_datapack.py).
@@ -185,14 +261,14 @@ let collect_globals program : (string * typ * int list) list =
    params share with the enclosing def get constrained through
    their call sites during this pass. *)
 let type_user_funs program =
-  List.iter (function
+  ignore (per_def_errors (function
     | Fun (name, params, ret, body)
       when not (For_lift.is_synthetic_name name) ->
         Typing.type_fun_def
           ~extra_env:(For_lift.ref_captures_of name)
           name params ret body
     | _ -> ()
-  ) program
+  ) program)
 
 (* Phase 1b (E6): zonk every def — residual tvars are bound to TInt
    (§13.10 decision 5) — so knormal and everything below see fully
@@ -218,7 +294,7 @@ let build_fn_table program
   Knormal.seed_ref_env program;
   let fn_table : (string, Cfg.cfg_func) Hashtbl.t = Hashtbl.create 16 in
   let fn_order : string list ref = ref [] in
-  List.iter (fun def ->
+  ignore (per_def_errors (fun def ->
     match def with
     | Val _ | TypeDecl _ | RecordDecl _ -> ()
     | Fun (name, _, _, _) ->
@@ -227,7 +303,7 @@ let build_fn_table program
          | Some cfg ->
              Hashtbl.replace fn_table name cfg;
              fn_order := name :: !fn_order)
-  ) program;
+  ) program);
   (fn_table, List.rev !fn_order)
 
 (* ---- Phase 2: whole-program passes over the function table ---- *)
@@ -743,11 +819,6 @@ let () =
   let input_file = parse_input_file () in
   ensure_dir out_dir;
   let lexbuf_ref = ref (Lexing.from_string "") in
-  (* "<file>:<line>:<col>: " when the error has a recorded location. *)
-  let at = function
-    | Some l -> Srcloc.to_string l ^ ": "
-    | None -> ""
-  in
   let lex_loc () = Some (Srcloc.of_lexpos (!lexbuf_ref).Lexing.lex_start_p) in
   try
     (* Pre-lex include splicing (`include "path"` lines). Inside the
@@ -788,7 +859,7 @@ let () =
          program);
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
-    let program = List.map (Alpha.h Alpha.M.empty) program in
+    let program = per_def_errors (Alpha.h Alpha.M.empty) program in
     register_type_decls program;
 
     (* Register fully-annotated fun signatures so for_lift's
