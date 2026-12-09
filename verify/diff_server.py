@@ -38,6 +38,14 @@ server and compare with sim.py and the Lean model.
       one top-level run of it uses. Checks the server hits the limit at N
       and not at N+1, and that sim.py counts exactly N.
 
+  diff_server.py semantics [CASES_DIR] [--record] [--only CASE ...]
+      Hand-written semantic cases (default verify/tests/sim_semantics, see
+      tools/test_sim_semantics.py): run each case on the server with its
+      `# entities:` counts of summoned markers and measure scores, say
+      lines, entities left and the command quota used (bisected with the
+      chain-length rule). Compares with the `# @N:` lines recorded in the
+      file and with sim.py; --record rewrites those lines from the server.
+
   diff_server.py chain BUILD_DIR --entry FN [--init FN ...] [--set SLOT=VAL ...]
       The same check on a compiled program (tools/MANUAL_TEST.md step 8):
       sim.py's count N for FN (after the init functions) must be vanilla's:
@@ -49,6 +57,7 @@ The server is started on demand and left running (verify/server/mcserver.py
 stop` shuts it down). Exit 1 on any mismatch.
 """
 import argparse
+import json
 import os
 import random
 import re
@@ -66,7 +75,9 @@ import sim  # noqa: E402
 MCVERIFY = os.path.join(HERE, ".lake", "build", "bin", "mcverify")
 EDGE = [0, 1, -1, 2, -2, 3, 7, 10, 100, 255, 256, 65536,
         2**31 - 1, -2**31, 2**31 - 2, -2**31 + 1]
-SAY_RE = re.compile(r"\[Rcon\] (.*)$")
+# `say` lines in the server log: "[Not Secure] [Rcon] text" from the
+# console, "[Not Secure] [Marker] text" from an `execute as` entity.
+SAY_RE = re.compile(r"\[Not Secure\] \[[^\]]+\] (.*)$|\[Rcon\] (.*)$")
 
 
 # ---------------------------------------------------------------- helpers
@@ -90,6 +101,10 @@ class Ground:
 
     def __init__(self, version: str = mcserver.VERSION):
         self.s = mcserver.Server(version).start()
+        # Keep the chunks around the origin loaded: tests summon entities
+        # there, and once the world has ticked (packed/ticks modes) the
+        # unforced chunks unload and summoned entities vanish from @e.
+        self.s.cmd("forceload add -16 -16 15 15")
         self.log = os.path.join(self.s.dir, "stdout.log")
         self.installed = None
 
@@ -129,7 +144,8 @@ class Ground:
             if f"{tag}_end" in text:
                 break
             time.sleep(0.01)
-        lines = [m.group(1) for l in text.splitlines() if (m := SAY_RE.search(l))]
+        lines = [m.group(1) if m.group(1) is not None else m.group(2)
+                 for l in text.splitlines() if (m := SAY_RE.search(l))]
         # maxCommandChainLength: vanilla logs this when a run used up its
         # quota (also when the quota ran out exactly on the last command).
         body = text[text.index(f"{tag}_begin"):text.index(f"{tag}_end")]
@@ -555,6 +571,69 @@ def mode_chain(a, g):
     return rc
 
 
+def mode_semantics(a, g):
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import test_sim_semantics as tss
+    d = os.path.abspath(a.cases_dir)
+    files = g.install(d)
+    bad = runs = 0
+
+    def prep(n):
+        g.reset(files)
+        g.s.cmd("kill @e[type=!player]")
+        for i in range(n):
+            g.s.cmd(tss.summon_line(i))
+
+    def measure(fn, n):
+        prep(n)
+        says = g.run(fn)
+        scores = {k: v for k, v in g.all_scores().items() if k != "$c256"}
+        ents = int(re.search(r"(\d+)", g.s.cmd(
+            "execute store result score $__n vars if entity @e[type=!player]")
+            .replace("Test failed", "0")).group(1))
+        lo, hi = 1, 1 << 12
+        while lo < hi:      # the smallest limit the run does not hit
+            mid = (lo + hi) // 2
+            prep(n)
+            if g.run_limited(fn, mid)[1]:
+                lo = mid + 1
+            else:
+                hi = mid
+        return {"cost": lo - 1, "ents": ents, "scores": scores, "say": says}
+
+    for c in tss.load_cases(d):
+        if a.only and c["name"] not in a.only:
+            continue
+        recs = {}
+        for n in c["ns"]:
+            runs += 1
+            got = measure(c["name"], n)
+            recs[n] = got
+            want = c["rec"].get(n)
+            simr = tss.sim_case(sim, d, c["name"], n)
+            if not a.record and want != got:
+                bad += 1
+                print(f"SERVER != RECORDED {c['name']}@{n}: server={got} "
+                      f"recorded={want}")
+            if simr != got:
+                bad += 1
+                print(f"SIM != SERVER {c['name']}@{n}: server={got} sim={simr}")
+        if a.record:
+            text = open(c["path"]).read()
+            keep = [l for l in text.splitlines() if not tss.REC_RE.match(l)]
+            at = next((i + 1 for i, l in enumerate(keep)
+                       if l.startswith("# entities:")), 0)
+            new = [f"# @{n}: cost={r['cost']} ents={r['ents']} "
+                   f"scores={json.dumps(r['scores'], sort_keys=True)} "
+                   f"say={json.dumps(r['say'])}" for n, r in recs.items()]
+            with open(c["path"], "w") as f:
+                f.write("\n".join(keep[:at] + new + keep[at:]) + "\n")
+    g.s.cmd("kill @e[type=!player]")
+    print(f"semantics: {runs} case runs on the server, {bad} mismatches"
+          + (" (recorded)" if a.record else ""))
+    return 1 if bad else 0
+
+
 def gametime(g) -> int:
     return int(re.search(r"(-?\d+)", g.s.cmd("time query gametime")).group(1))
 
@@ -627,6 +706,11 @@ def main():
     cc = sub.add_parser("chain-cases")
     cc.add_argument("cases_dir", nargs="?",
                     default=os.path.join(HERE, "tests", "chain_cost"))
+    se = sub.add_parser("semantics")
+    se.add_argument("cases_dir", nargs="?",
+                    default=os.path.join(HERE, "tests", "sim_semantics"))
+    se.add_argument("--record", action="store_true")
+    se.add_argument("--only", nargs="*")
     ch = sub.add_parser("chain")
     ch.add_argument("build_dir")
     ch.add_argument("--entry", required=True)
@@ -636,7 +720,8 @@ def main():
     g = Ground(a.mc)
     return {"functions": mode_functions, "suite": mode_suite, "canary": mode_canary,
             "packed": mode_packed, "ticks": mode_ticks,
-            "chain-cases": mode_chain_cases, "chain": mode_chain}[a.mode](a, g)
+            "chain-cases": mode_chain_cases, "chain": mode_chain,
+            "semantics": mode_semantics}[a.mode](a, g)
 
 
 if __name__ == "__main__":

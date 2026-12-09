@@ -76,9 +76,12 @@ this file tracks the larger program of work.
   bfs freeze at 65536 explained; old model: 6001). `#` lines cost
   nothing (debug-info builds count the same). int32 wrap of `+= -= *=`,
   `MIN_INT / -1 = MIN_INT`, `MIN_INT % -1 = 0` confirmed; sim.py and
-  const_fold agree (`verify/tests/int32_wrap.mcaml`). Open: entity
-  selector forks are not modelled; a game-client spot check of the
-  model is optional.
+  const_fold agree (`verify/tests/int32_wrap.mcaml`). Entity
+  selector forks are now modelled (fix/sim-divergences: per-source
+  fan-out, stores and chain costs measured on the server, together with
+  out-of-range NBT paths, function results and failed calls;
+  `tools/test_sim_semantics.py`). A game-client spot check of the model
+  is optional.
 
 ## 3. Runtime model
 

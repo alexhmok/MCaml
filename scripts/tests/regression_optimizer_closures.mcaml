@@ -21,7 +21,20 @@
       factory-returned (or partially-applied) closure died with an
       internal capture-type mismatch: for_lift's Let oracle ran before
       build_sigs, so the App fell back to TInt. Fixed by
-      register_ground_sigs before partial_app/for_lift. *)
+      register_ground_sigs before partial_app/for_lift.
+   5. sr_param_stride / sr_reenter (2026-12-08) — strength_reduce.ml's
+      latch increment read its stride straight from [param_N], which a
+      non-tail call earlier in the body had overwritten with the
+      callee's argument (422 became 404). Fixed by copying a param
+      stride into a preheader [$ref_sr_t] temp. Separately, a loop
+      that non-tail-calls ITSELF re-ran its wrapper and re-initialised
+      the global [$ref_sr_*] carrier under the outer invocation (30
+      became 60); SR now declines functions that may be re-entered.
+      sr_factory / sr_mutual / sr_tailback pin the other re-entry
+      routes: through a closure application (IApply is treated as
+      reaching anything; 244 without that guard) and through another
+      function's non-tail / tail-position call (20 and 120 without the
+      transitive reach). *)
 
 (* --- 1: unroll trip-count from stale post-call constants --- *)
 fun unroll_stale(): int =
@@ -89,3 +102,50 @@ fun pa_capture(): int =
   let f = add2(5) in
   let g = fun (y: int) -> f(y) * 2 in
   g(3)                              (* 16 *)
+
+(* --- 5: SR latch stride must survive non-tail calls / re-entry --- *)
+fun sr_clob(a: int, b: int, c: int): int =
+  if a <= 0 then b + c else sr_clob(a - 1, b, c) + 1
+
+fun sr_param_loop(i: int, n: int, w: int, acc: int): int =
+  if i >= n then acc
+  else (let j = i * w in
+        let t = sr_clob(1, 100, 0) in
+        sr_param_loop(i + 1, n, w, acc + j + t))
+
+fun sr_param_stride(): int = sr_param_loop(0, 4, 3, 0)
+                                    (* 3*(0+1+2+3) + 4*101 = 422 *)
+
+fun sr_reenter_loop(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else (let j = i * 5 in
+        let t = (if n > 1 then sr_reenter_loop(0, n - 1, 0) else 0) in
+        sr_reenter_loop(i + 1, n, acc + j + t))
+
+fun sr_reenter(): int = sr_reenter_loop(0, 3, 0)   (* 15 + 3*5 + 0 = 30 *)
+
+fun sr_mk(p: int): int -> int =
+  fun (z: int) -> (if z > 0 then sr_fl(0, z, p, 0) else 0)
+fun sr_fl(i: int, n: int, w: int, acc: int): int =
+  if i >= n then acc
+  else (let j = i * w + 1 in
+        let g = sr_mk(w) in
+        let t = g(n - 1) in
+        sr_fl(i + 1, n, w, acc + j + t))
+fun sr_factory(): int = sr_fl(0, 4, 3, 0)          (* 154 *)
+
+fun sr_mr_b(k: int): int = if k <= 0 then 0 else sr_mr_loop(0, k - 1, 2, 0)
+fun sr_mr_loop(i: int, n: int, w: int, acc: int): int =
+  if i >= n then acc
+  else (let j = i * w in
+        let t = sr_mr_b(n - 1) in
+        sr_mr_loop(i + 1, n, w, acc + j + t))
+fun sr_mutual(): int = sr_mr_loop(0, 4, 3, 0)      (* 26 *)
+
+fun sr_tb_cb(k: int): int = sr_tb_loop(0, k, 2, 0)  (* loop call in tail position *)
+fun sr_tb_loop(i: int, n: int, w: int, acc: int): int =
+  if i >= n then acc
+  else (let j = i * w in
+        let t = (if n > 1 then sr_tb_cb(n - 1) else 0) in
+        sr_tb_loop(i + 1, n, w, acc + j + t))
+fun sr_tailback(): int = sr_tb_loop(0, 4, 3, 0)    (* 66 *)
