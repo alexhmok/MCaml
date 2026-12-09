@@ -292,6 +292,27 @@ let rec infer env e =
               types: their element types are always literal-concrete
               (ints, floats, nested rows), never tvars. *)
            let ts = List.map (fun e -> resolve (infer env e)) elems in
+           (* ...except an element whose type is still a variable: a
+              local closure's call result (lambda helpers carry an
+              unresolved return type until their own typing) or a
+              binder of an unconstrained `[]` scrutinee. Pin such
+              elements to the literal's scalar element type — the first
+              resolved one, int by default — instead of rejecting a
+              well-typed literal. *)
+           let ts =
+             if not (List.exists (function TVar _ -> true | _ -> false) ts)
+             then ts
+             else
+               let target =
+                 match List.find_opt (function TVar _ -> false | _ -> true) ts with
+                 | Some (TFloat as t) -> t
+                 | _ -> TInt
+               in
+               List.map (fun t ->
+                 match t with
+                 | TVar _ -> unify t target; target
+                 | t -> t) ts
+           in
            if List.for_all (fun t -> t = TInt) ts then
              TArrStatic (TInt, List.length elems)
            (* Phase Math: accept uniform float element arrays. Runtime
