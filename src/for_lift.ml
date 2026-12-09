@@ -45,6 +45,7 @@ let fresh_hi_name () =
 let fresh_lambda_name parent =
   incr counter;
   let n = Printf.sprintf "%s__lam%d" parent !counter in
+  Hashtbl.replace Typing_core.lambda_parent n parent;
   Srcloc.register_derived ~derived:n ~from:parent Srcloc.Lifted;
   n
 
