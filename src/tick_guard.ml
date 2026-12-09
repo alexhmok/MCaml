@@ -49,17 +49,25 @@
 
    This pass operates at the FILE level (post-codegen, post-tick_split)
    so the guard's commands are not double-counted by the splitter. The
-   four prepended commands:
+   two prepended commands:
 
        scoreboard players add $tick_iters_<fname> vars 1
-       execute if score $tick_iters_<fname> vars matches <N>.. run scoreboard players set $tick_iters_<fname> vars 0
-       execute if score $tick_iters_<fname> vars matches 0 run schedule function mcaml:<self> 1t
-       execute if score $tick_iters_<fname> vars matches 0 run return 0
+       execute if score $tick_iters_<fname> vars matches <N>.. run return run function mcaml:<fname>__yield
 
-   Note the `matches 0` guard on lines 3 and 4 — line 2 resets the counter
-   to 0 only when the budget was reached, so subsequent commands keying
-   off `matches 0` fire iff a reset just happened. This avoids needing a
-   separate "did we reset?" flag slot.
+   and the yield path lives in its own file [<fname>__yield]:
+
+       scoreboard players set $tick_iters_<fname> vars 0
+       schedule function mcaml:<fname> 1t
+
+   Every iteration that does not yield pays 2 commands (vanilla charges
+   the failed `execute if` line against the chain limit too); the
+   yield, once per tick, pays 2 more. The earlier 4-line inline form
+   (add; reset-if-over; schedule-if-reset; return-if-reset) charged all
+   four lines on every iteration. `return run function` leaves the
+   guarded file whether or not the yield file returns a value (measured
+   on vanilla 26.3), so control after a yield is exactly what the old
+   `return 0` gave; the function's return value is "none" instead of 0,
+   which nothing reads (no emitted code uses `execute if function`).
 
    On the next tick the scheduler dispatches the same function. Its first
    action is the increment, taking the counter from 0 → 1, well below the
@@ -97,7 +105,7 @@ let legacy_iter_limit_override () : int option =
    first iteration runs at all) and to a reasonable ceiling so runaway
    cost estimates (body_cost=0 edge cases) don't yield an absurdly
    high limit that wraps or burns the budget. *)
-let guard_overhead = 4  (* the 4 guard commands themselves *)
+let guard_overhead = 2  (* the 2 guard commands run per iteration *)
 let max_limit = 1_000_000_000  (* ~1B, well under int32 *)
 
 let compute_limit ~(body_cost : int) : int =
@@ -114,18 +122,24 @@ let disabled () : bool =
 
 let counter_for (fname : string) : string = "$tick_iters_" ^ fname
 
-(* The four guard commands prepended at the entry of [target_fname]. *)
+(* [<target>__yield]: the guard's out-of-line yield path. *)
+let yield_file_name (target : string) : string = target ^ "__yield"
+
+(* The two guard commands prepended at the entry of [target_fname]. *)
 let guard_cmds ~(target_fname : string) ~(limit : int) : string list =
   let ctr = counter_for target_fname in
   [
     Printf.sprintf "scoreboard players add %s vars 1" ctr;
     Printf.sprintf
-      "execute if score %s vars matches %d.. run scoreboard players set %s vars 0"
-      ctr limit ctr;
-    Printf.sprintf
-      "execute if score %s vars matches 0 run schedule function mcaml:%s 1t"
-      ctr target_fname;
-    Printf.sprintf "execute if score %s vars matches 0 run return 0" ctr;
+      "execute if score %s vars matches %d.. run return run function mcaml:%s"
+      ctr limit (yield_file_name target_fname);
+  ]
+
+(* The out-of-line yield path: reset the counter, resume next tick. *)
+let yield_cmds ~(target_fname : string) : string list =
+  [
+    Printf.sprintf "scoreboard players set %s vars 0" (counter_for target_fname);
+    Printf.sprintf "schedule function mcaml:%s 1t" target_fname;
   ]
 
 (* Counter reset for the natural-exit path. The guard's own reset
@@ -175,10 +189,14 @@ let run ~(guarded : (string * int) list) (files : (string * string list) list)
     : (string * string list) list =
   if disabled () || guarded = [] then files
   else
-    List.fold_left
-      (fun acc (fname, body_cost) ->
-        let target = entry_file_name acc fname in
-        let limit = compute_limit ~body_cost in
-        let cmds = guard_cmds ~target_fname:target ~limit in
-        prepend_to acc target cmds)
-      files guarded
+    let files, yields =
+      List.fold_left
+        (fun (acc, ys) (fname, body_cost) ->
+          let target = entry_file_name acc fname in
+          let limit = compute_limit ~body_cost in
+          let cmds = guard_cmds ~target_fname:target ~limit in
+          (prepend_to acc target cmds,
+           (yield_file_name target, yield_cmds ~target_fname:target) :: ys))
+        (files, []) guarded
+    in
+    files @ List.rev yields
