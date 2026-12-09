@@ -236,6 +236,13 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
+    # manifest.json + the in-game launcher (pack_datapack.py --launcher);
+    # verify/launcher_server.py is the real-server counterpart.
+    d = subprocess.run(["python3", "tools/test_launcher.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
     # 6f: mcamlfmt over the corpus (idempotent, same compiled output,
     # no comment lost) plus a comment fuzz.
     d = subprocess.run(["python3", "tools/verify_fmt.py"],

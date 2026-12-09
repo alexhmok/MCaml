@@ -272,6 +272,46 @@ This is the gate that catches what `sim.py` cannot:
    the two must match. (`$ret` itself is not meaningful across ticks;
    see CLAUDE.md's `$ret` caveat.)
 
+10. **In-game launcher (`--launcher`), the parts that need a player.**
+    `verify/launcher_server.py` already checks on real servers that the
+    pack loads, every trigger code, the book parser, lecterns, Stop,
+    Restart and that dialogs register, but it drives the launcher from a
+    marker entity. These need you in the world:
+
+    ```sh
+    MCAML_TICK_COMMANDS=300 ./mcaml scripts/tests/test_launcher.mcaml -o build/
+    python3 tools/pack_datapack.py --input build/ --name mcaml_launcher \
+        --output <save>/datapacks/mcaml_launcher.zip --launcher
+    ```
+
+    - On `/reload` (or on joining) chat shows `[MCaml] 8 program(s)
+      ready. [open menu]`. Click it, **as a non-op player** if you can
+      (a server, or a single-player world without cheats): the menu lists
+      fib, add3, is_even, pick, scale, answer, shout and count_up with
+      their current argument values, and the line under it says `length`
+      can't be started from here.
+    - **[set n]** next to fib fills the chat box with `/trigger mcaml.a0
+      set `. Finish it with `20`, re-open the menu (the value shows `20`),
+      click fib's **[Run]**: `fib(20) = 6765`. `is_even` with `7`:
+      `= false`. `scale` with x=2, k=3: `= 6.2500`. `shout` with 1:
+      `<you> positive` and then `done`.
+    - **Book in hand:** write `add3 1, 2, 3` on page 1 of a book and
+      quill, hold it, click **[Run book]**: `add3(1, 2, 3) = 6`. Put it in
+      another inventory slot and hold something else: same result. Write
+      `fib x`: the chat explains, nothing runs. Then try a signed book.
+    - **Lectern:** put a book on a lectern, look at it, click
+      **[Use lectern]** (`lectern chosen at x y z`), then **[Run lectern]**.
+    - **Multi-tick run:** set count_up's n to 200000, **[Run]**: "still
+      running on later ticks [Stop]". Click **[Stop]**, then **[Restart]**
+      (it runs again), then **[Stop]**.
+    - **Dialog (1.21.6+):** pause menu → *MCaml* (and the quick-actions
+      key): a button per program. As op, open fib, enter `15` and Run:
+      `fib(15) = 610`. Enter `abc`: chat says `n: expected an int, got
+      abc`. As non-op, the Run button fails with a permission error, but
+      `answer` (no parameters) works.
+    - On a 1.21.4 world, the menu's buttons must still be clickable
+      (legacy-text overlay).
+
 ## Troubleshooting
 
 - **`/reload` reports a pack error.** Inspect

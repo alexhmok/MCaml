@@ -765,6 +765,12 @@ let () =
       else program
     in
     check_reserved_names program;
+    (* manifest.json: source parameter names, before alpha renames them. *)
+    let source_params =
+      List.filter_map (function
+        | Fun (n, ps, _, _) -> Some (n, List.map fst ps)
+        | _ -> None) program
+    in
     Layout.set_user_functions
       (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
          program);
@@ -854,6 +860,18 @@ let () =
     (* MCAML_NESTED_FILES=1: per-function folders (identity otherwise). *)
     let final_files = Layout.finalize final_files in
     write_files out_dir final_files;
+    (* What the program offers to wrapping tools (pack_datapack.py
+       --launcher). No stdout line: build output is unchanged. *)
+    let zonked = Hashtbl.create 16 in
+    List.iter (function
+      | Fun (n, ps, ret, _) -> Hashtbl.replace zonked n (List.map snd ps, ret)
+      | _ -> ()) program;
+    Manifest.write ~out_dir ~files:final_files
+      ~entries:(List.filter_map (fun (n, names) ->
+        match Hashtbl.find_opt zonked n with
+        | Some (tys, ret) when List.length tys = List.length names ->
+            Some (n, List.combine names tys, ret, is_public_entry n)
+        | _ -> None) source_params);
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)
     if Srcloc.debug_info then Debuginfo.write out_dir

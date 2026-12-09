@@ -11,6 +11,11 @@ Usage:
 
 Output mode is picked from the path: trailing `/` or no extension → directory
 pack; `.zip` → zipped pack.
+
+--launcher adds an in-game launcher built from the build's manifest.json
+(see tools/mcaml_launcher.py): `/trigger mcaml` opens a clickable menu to
+run, stop and restart the program's functions, and a book (`fib 20`) or a
+1.21.6+ dialog form supplies arguments.
 """
 
 import argparse
@@ -21,6 +26,8 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Supported data pack formats. MIN: 1.21 (48), the first release with the
 # singular `data/<ns>/function/` folder this packer writes (1.20.5/1.20.6,
@@ -42,7 +49,7 @@ LEGACY_GAMERULE_MAX_FORMAT = 93
 LEGACY_OVERLAY_DIR = "mcaml_legacy_gamerules"
 
 
-def pack_mcmeta(with_legacy_overlay: bool) -> dict:
+def pack_mcmeta(with_legacy_overlay: bool, extra_overlays=()) -> dict:
     meta = {
         "pack": {
             "description": "MCaml compiled output",
@@ -52,13 +59,15 @@ def pack_mcmeta(with_legacy_overlay: bool) -> dict:
             "max_format": MAX_FORMAT,
         }
     }
-    if with_legacy_overlay:
+    overlays = ([(LEGACY_OVERLAY_DIR, (MIN_FORMAT, LEGACY_GAMERULE_MAX_FORMAT))]
+                if with_legacy_overlay else []) + list(extra_overlays)
+    if overlays:
         meta["overlays"] = {"entries": [{
-            "directory": LEGACY_OVERLAY_DIR,
-            "formats": [MIN_FORMAT, LEGACY_GAMERULE_MAX_FORMAT],
-            "min_format": MIN_FORMAT,
-            "max_format": LEGACY_GAMERULE_MAX_FORMAT,
-        }]}
+            "directory": d,
+            "formats": [lo, hi],
+            "min_format": lo,
+            "max_format": hi,
+        } for d, (lo, hi) in overlays]}
     return meta
 
 # Vanilla counts EVERY command in a function chain against
@@ -106,6 +115,17 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
+def load_manifest(input_dir: Path) -> dict:
+    path = input_dir / "manifest.json"
+    if not path.is_file():
+        die(f"--launcher: no manifest.json in {input_dir} (compile with a "
+            "current ./mcaml, which writes it next to the .mcfunction files)")
+    manifest = json.loads(path.read_text())
+    if manifest.get("version") != 1:
+        die(f"--launcher: unsupported manifest version {manifest.get('version')}")
+    return manifest
+
+
 def collect_mcfunctions(input_dir: Path) -> list[Path]:
     """Every .mcfunction under input_dir, as paths RELATIVE to it, sorted.
     Subfolders are kept: an MCAML_NESTED_FILES=1 build puts helpers in
@@ -123,15 +143,37 @@ def collect_mcfunctions(input_dir: Path) -> list[Path]:
 
 
 def build_tree(staging: Path, name: str, input_dir: Path, sources: list[Path],
-               chain_length: int = CHAIN_LENGTH_DEFAULT) -> None:
+               chain_length: int = CHAIN_LENGTH_DEFAULT,
+               launcher: dict | None = None) -> None:
+    """launcher: None, or {"manifest": …, "entries": [names] | None,
+    "dialogs": bool} to add the in-game launcher."""
     pack_root = staging / name
     fn_dir = pack_root / "data" / "mcaml" / "function"
     tag_dir = pack_root / "data" / "minecraft" / "tags" / "function"
     fn_dir.mkdir(parents=True)
     tag_dir.mkdir(parents=True)
 
+    ui_files = {}
+    ui_overlays = []
+    if launcher is not None:
+        import mcaml_launcher
+        if any(p.parts[0] in (mcaml_launcher.UI, mcaml_launcher.UI + ".mcfunction")
+               for p in sources):
+            die(f"--launcher: the build already has mcaml:{mcaml_launcher.UI}"
+                " files (a user function of that name?)")
+        try:
+            ui_files = mcaml_launcher.generate(launcher["manifest"],
+                                               launcher.get("entries"))
+        except ValueError as e:
+            die(str(e))
+        if not launcher.get("dialogs", True):
+            ui_files = {p: t for p, t in ui_files.items()
+                        if not p.startswith(mcaml_launcher.OVERLAY_DIALOGS + "/")}
+        ui_overlays = [(d, r) for d, r in mcaml_launcher.OVERLAYS
+                       if any(p.startswith(d + "/") for p in ui_files)]
     (pack_root / "pack.mcmeta").write_text(
-        json.dumps(pack_mcmeta(with_legacy_overlay=chain_length > 0), indent=2) + "\n"
+        json.dumps(pack_mcmeta(with_legacy_overlay=chain_length > 0,
+                               extra_overlays=ui_overlays), indent=2) + "\n"
     )
     init_text = INIT_MCFUNCTION
     if chain_length > 0:
@@ -143,9 +185,17 @@ def build_tree(staging: Path, name: str, input_dir: Path, sources: list[Path],
     (fn_dir / "init.mcfunction").write_text(init_text)
     has_globals = Path("__globals_init.mcfunction") in sources
     load_json = LOAD_JSON_WITH_GLOBALS if has_globals else LOAD_JSON
+    if launcher is not None:
+        load_json = {"values": load_json["values"] + [mcaml_launcher.LOAD_FUNCTION]}
+        (tag_dir / "tick.json").write_text(
+            json.dumps({"values": [mcaml_launcher.TICK_FUNCTION]}, indent=2) + "\n")
     (tag_dir / "load.json").write_text(
         json.dumps(load_json, indent=2) + "\n"
     )
+    for rel, text in sorted(ui_files.items()):
+        dest = pack_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text)
     for rel in sources:
         (fn_dir / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(input_dir / rel, fn_dir / rel)
@@ -189,6 +239,14 @@ def main() -> None:
                          "maxCommandChainLength before 1.21.11) set by init.mcfunction at "
                          f"load (default {CHAIN_LENGTH_DEFAULT}; 0 = leave "
                          "the game rule untouched)")
+    ap.add_argument("--launcher", action="store_true",
+                    help="add the in-game launcher (/trigger mcaml menu, books, "
+                         "dialogs); needs the build's manifest.json")
+    ap.add_argument("--launcher-entries", default=None,
+                    help="comma-separated functions to offer, in menu order "
+                         "(default: every function with int/bool/float parameters)")
+    ap.add_argument("--no-dialogs", action="store_true",
+                    help="with --launcher: leave out the 1.21.6+ dialog form")
     args = ap.parse_args()
 
     if not args.input.is_dir():
@@ -203,7 +261,16 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         staging = Path(td)
-        build_tree(staging, args.name, args.input, sources, args.chain_length)
+        launcher = None
+        if args.launcher:
+            launcher = {"manifest": load_manifest(args.input),
+                        "entries": (args.launcher_entries.split(",")
+                                    if args.launcher_entries else None),
+                        "dialogs": not args.no_dialogs}
+        elif args.launcher_entries or args.no_dialogs:
+            die("--launcher-entries/--no-dialogs need --launcher")
+        build_tree(staging, args.name, args.input, sources, args.chain_length,
+                   launcher)
         staging_pack = staging / args.name
         if zip_mode:
             emit_zip(staging_pack, args.output)

@@ -33,6 +33,7 @@ If you change a rule, change its test in the same commit.
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
 | `U:file/"case"` | alcotest case `"case"` in `test/file.ml` | `dune test` |
 | `CL` | `tools/test_sim_chain_limit.py` | run by `verify_canary.py` |
+| `LA:"check"` | check `"check"` in `tools/test_launcher.py` (program `scripts/tests/test_launcher.mcaml`) | run by `verify_canary.py`; real servers: `verify/launcher_server.py` |
 
 All checkers above run under `python3 tools/verify_canary.py` (and CI,
 in five layouts); the alcotest suites run under `dune test`. Test
@@ -680,7 +681,20 @@ reset. The `$objpool_next = 0` post-run assertion in
 `#minecraft:load`. *Packager output unpinned by the canary;
 `tools/MANUAL_TEST.md` is the in-game check.*
 
-19.7. **Reserved names.**
+19.7. **`manifest.json`.** Every successful compile writes
+`<out>/manifest.json` (format version 1, described in
+`src/manifest.ml`) next to the `.mcfunction` files, and prints no
+`Generated` line for it. It lists each user-written top-level function
+that has a file of its own, in source order, with source parameter
+names, types, return type, whether it is a public entry (§19.5), and
+`schedules`: the functions a run of it may `schedule` (§20). It also
+lists every scheduled function and every `$tick_iters_<f>` holder, under
+the final (layout-dependent) names. A failed compile writes none.
+`LA:"manifest entry …"`, `LA:"manifest scheduled / tick_counters"`,
+`LA:"demo_classifier (nested): manifest names are files"`,
+`LA:"failed compile writes no manifest"`.
+
+19.8. **Reserved names.**
 - The function name `init` is rejected (the packager owns
   `init.mcfunction`): `C:reserved name`. Under
   `MCAML_NESTED_FILES=1`, `rt` is reserved as well. *`rt` unpinned.*
@@ -693,6 +707,12 @@ reset. The `$objpool_next = 0` post-run assertion in
   `<aid>_get`/`_set`, `__globals_init`, `region_*`, `<f>_call<N>`,
   `<f>__body`, `<f>__cont<N>`, `<f>__arm<N>`, `<f>__for<N>`,
   `<f>__lam<N>`) are effectively reserved but **not enforced** (D9).
+- With `pack_datapack.py --launcher`: the function folder
+  `mcaml:__ui/…` (the packer refuses a build with an `__ui` function:
+  `LA:"refuses a build with an __ui function"`), dialogs
+  `mcaml:launcher/…`, the trigger objectives `mcaml` and `mcaml.a<k>`,
+  `$ui_*` holders in `vars`, and `storage mcaml:ui`. *Holders and storage
+  unpinned.*
 
 ## 20. Ticks
 

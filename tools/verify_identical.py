@@ -42,6 +42,7 @@ Run `dune build` first so the current binary is up to date.
 """
 import argparse
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -103,6 +104,28 @@ def run(binary, src, env, cwd, workdir, unnest=False):
     return r.returncode, stdout.replace(out.encode(), b"<OUT>"), files, r.stderr
 
 
+def manifest_compare(a, b, unnest):
+    """manifest.json: dropped when the base build predates it; otherwise
+    compared as JSON, with the working tree's names unnested under
+    --unnest (a nested build's manifest names nested paths)."""
+    fa, fb = a[2], b[2]
+    if "manifest.json" not in fb:
+        return a, b
+    if "manifest.json" not in fa:
+        fb = {k: v for k, v in fb.items() if k != "manifest.json"}
+        return a, (b[0], b[1], fb, b[3])
+    mb = json.loads(fb["manifest.json"])
+    if unnest:
+        for e in mb["entries"]:
+            e["file"] = layout.unnest(e["file"])
+            e["schedules"] = [layout.unnest(x) for x in e["schedules"]]
+        mb["scheduled"] = [layout.unnest(x) for x in mb["scheduled"]]
+    same = json.loads(fa["manifest.json"]) == mb
+    fb = dict(fb, **{"manifest.json": fa["manifest.json"] if same
+                     else fb["manifest.json"]})
+    return a, (b[0], b[1], fb, b[3])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="HEAD")
@@ -151,6 +174,7 @@ def main() -> int:
                             comments += len(lines) - len(keep)
                             stripped[k] = b"\n".join(keep)
                         b = (b[0], b[1], stripped, b[3])
+                    a, b = manifest_compare(a, b, args.unnest)
                     tag = f"{tag0} [{label},{mode}]"
                     if a[0] != b[0]:
                         bad += 1
