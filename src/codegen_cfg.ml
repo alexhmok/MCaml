@@ -226,6 +226,15 @@ let slots_live_across_call
    containing block. [b] and [i] are the containing block and the
    instruction's index within it; needed only for ICall to look up the
    live-across set. *)
+(* A region's result must be copied out of its arena; only primitives
+   and int lists have a copy walker. *)
+let region_ret_msg (st : state) (ty : string) : string =
+  Printf.sprintf
+    "in function '%s': a region (fun () -> ...) cannot return a value \
+     of type %s — only int, bool, unit and int list results can leave a \
+     region; reduce the result to one of those inside the region"
+    (Srcloc.user_fun st.cfg.fname) ty
+
 let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : int) (instr : instr) : unit =
   match instr with
   | IConst (d, k) ->
@@ -286,8 +295,11 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       push_cmds st prefix (cmd_heap_set p base idx v)
   | IHeapAlloc _ ->
       failwith
-        "codegen_cfg: runtime-n Array.make (IHeapAlloc vreg-form) not \
-         yet implemented — use Array.make(<int-literal>, 0)"
+        (Printf.sprintf
+           "in function '%s': array_make(n, 0) needs an integer literal \
+            length for now (a length computed at run time is not \
+            supported yet) — write e.g. array_make(8, 0)"
+           (Srcloc.user_fun st.cfg.fname))
   | IClosureMake (d, fname, caps) ->
       let code = Closure_layout.code_of st.closure_layout fname in
       push_cmds st prefix (cmd_closure_make d code caps)
@@ -339,12 +351,14 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       (match ret_typ with
        | Ast.TInt | Ast.TBool | Ast.TUnit ->
            push_cmds st prefix (cmd_region_exit_primitive k)
+       | _ when ret = None ->
+           (* The region's value is discarded (`region (...); e`):
+              nothing leaves the arena, so any result type exits like
+              a primitive one. *)
+           push_cmds st prefix (cmd_region_exit_primitive k)
        | Ast.TList Ast.TInt ->
            (match ret with
-            | None ->
-                failwith
-                  "codegen_cfg: TList region exit has no return vreg \
-                   (cfg_build invariant violated)"
+            | None -> assert false  (* handled above *)
             | Some r ->
                 st.emit_region_walker_list <- true;
                 (* Walker body calls cons_head / cons_tail to read
@@ -354,30 +368,14 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
                 st.emit_cons_tail <- true;
                 push_cmds st prefix (cmd_region_exit_list_int k r))
        | Ast.TArrDyn _ ->
-           failwith
-             "codegen_cfg: TArrDyn region returns are not supported in \
-              v1 — wrap the array-producing expression with an int-\
-              returning reducer or flag to extend the walker set"
-       | Ast.TAdt (name, _) ->
+           failwith (region_ret_msg st "darr")
+       | Ast.TAdt _ ->
            (* Phase D / D5 settled decision: no generic tag-preserving
               deep-copy walker yet. Same v1 posture as TArrDyn. *)
-           failwith
-             (Printf.sprintf
-                "codegen_cfg: region returns of ADT values (type %s) \
-                 are not supported in v1 — reduce to a primitive \
-                 inside the region or flag to extend the walker set"
-                name)
+           failwith (region_ret_msg st (Typing_unify.string_of_typ ret_typ))
        | _ ->
            failwith
-             (Printf.sprintf
-                "codegen_cfg: region return type %s has no v1 walker"
-                (match ret_typ with
-                 | Ast.TList _ -> "TList <nested>"
-                 | Ast.TArrStatic _ -> "TArrStatic"
-                 | Ast.TMat _ -> "TMat"
-                 | Ast.TRef _ -> "TRef"
-                 | Ast.TTuple _ -> "TTuple"
-                 | _ -> "<unknown>")))
+             (region_ret_msg st (Typing_unify.string_of_typ ret_typ)))
 
 (* Lower a terminator. Only [TTail] produces commands; the others are
    structural and get emitted as nothing.

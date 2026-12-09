@@ -79,11 +79,110 @@ BROKEN = [
     ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
     ("parse error", b"fun f (x: int : int = x\n", "<stdin>:1:15: Parser Error"),
     ("reserved name", b"fun init () : int = 1\n", None),
-    ("bad val RHS", b"val g = 3\n", None),
+    ("bad val RHS", b"val g = 3\n",
+     "global val 'g': a top-level val must be an array literal"),
     ("unbound function", b"fun f (x: int) : int =\n  1 + g(x)\n",
      "<stdin>:2:7: Type Error: unbound function 'g'"),
     ("string literal", b"fun f (x: int) : int =\n  let s = \"hi\" in x\n",
      "<stdin>:2:3: Type Error: string literals are not supported"),
+    # PRODUCTION_PLAN 1c: every user-reachable pipeline error (knormal,
+    # cfg_build, codegen, driver) reads as a plain-language message about
+    # the program, not a compiler-internal one, and keeps its location.
+    ("val float range", b"val g = [| 100000.0 |]\nfun f () : int = 1\n",
+     "global val 'g': float literal 100000 is out of range"),
+    ("val computed elem", b"val g = [| 1 + 2 |]\nfun f () : int = 1\n",
+     "global val 'g': every element must be an int or float literal"),
+    ("float literal range", b"fun f () : float =\n  1.0 +. 100000.0\n",
+     "<stdin>:2:7: float literal 100000 is out of range"),
+    ("array_make init", b"fun f () : int =\n  let a = array_make(3, 1) in "
+     b"array_get(a, 0)\n",
+     "<stdin>:2:3: array_make(n, v): only the initial value 0"),
+    ("array_make unbound",
+     b"fun g (a: darr) : int = 0\nfun f () : int = g(array_make(3, 0))\n",
+     "<stdin>:2:20: array_make(...) must be bound directly with let"),
+    ("array_make runtime len",
+     b"fun f (n: int) : int = let a = array_make(n, 0) in array_get(a, 0)\n",
+     "in function 'f': array_make(n, 0) needs an integer literal length"),
+    ("array alias", b"fun f () : int =\n  let a = [| 1; 2 |] in let b = a in "
+     b"b[0]\n",
+     "<stdin>:2:39: a[i]: 'b' does not name an array literal or array "
+     "parameter"),
+    ("unnamed array index",
+     b"fun f () : int = let a = [| 1 |] in (if true then a else a)[0]\n",
+     "<stdin>:1:60: a[i]: only a named array can be indexed"),
+    ("array literal returned",
+     b"fun g () : arr[int, 2] = [| 1; 2 |]\nfun f () : int = 0\n",
+     "<stdin>:1:26: an array literal must be bound with let"),
+    ("lambda captures array",
+     b"fun f () : int =\n  let a = [| 1; 2 |] in\n"
+     b"  let g = fun (i: int) -> a[i] in g(0)\n",
+     "<stdin>:3:11: a lambda in 'f' uses the array 'a' from its "
+     "surroundings"),
+    ("call through unknown local",
+     b"fun f () : int =\n  let g = fun (x: int) -> fun (y: int) -> x + y in\n"
+     b"  let h = g(1) in h(2)\n",
+     "<stdin>:3:19: cannot call 'h': the compiler cannot tell which "
+     "function it holds"),
+    ("deref non-name",
+     b"fun f () : int = let r = ref 1 in !(if true then r else r)\n",
+     "<stdin>:1:35: `!` can only be applied to a name bound by"),
+    ("assign non-name",
+     b"fun f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
+     "the left side of `:=` must be a name bound by"),
+    ("unbound ref literal", b"fun f () : int = (ref 1; 0)\n",
+     "a ref cell must be bound to a name before it is used"),
+    ("region returns ADT",
+     b"type t = A of int\nfun f () : int =\n"
+     b"  let x = region (fun () -> A(1)) in 0\n",
+     "in function 'f': a region (fun () -> ...) cannot return a value of "
+     "type t"),
+    ("region returns darr",
+     b"fun f () : int =\n  let x = region (fun () -> "
+     b"let a = array_make(3, 0) in a) in 0\n",
+     "cannot return a value of type darr"),
+    ("region returns nested list",
+     b"fun f () : int = let x = region (fun () -> [[1]]) in 0\n",
+     "cannot return a value of type int list list"),
+    ("region in callee",
+     b"fun g () : int = region (fun () -> 1)\nfun f () : int = g()\n",
+     "function 'g' uses region (fun () -> ...) but is called by another "
+     "function"),
+    ("region nesting",
+     b"fun f () : int = region (fun () -> region (fun () -> region (fun () "
+     b"-> region (fun () -> region (fun () -> 1)))))\n",
+     "region (fun () -> ...) blocks can be nested at most 4 deep"),
+    ("region in for body",
+     b"fun f () : int = for i = 0 to 2 do (let x = region (fun () -> 1) "
+     b"in ()) done; 0\n",
+     "in function 'f': region (fun () -> ...) cannot appear inside a "
+     "for-loop body or a lambda"),
+    ("region in lambda",
+     b"fun f () : int = let g = fun (u: unit) -> region (fun () -> 1) in "
+     b"g(())\n",
+     "in function 'f': region (fun () -> ...) cannot appear inside a "
+     "for-loop body or a lambda"),
+    ("named array as matrix row",
+     b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n",
+     "<stdin>:1:37: array literal element 's' is itself an array"),
+    ("named array as second matrix row",
+     b"fun f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
+     "<stdin>:1:37: array literal element 'r' is itself an array"),
+    ("user name containing __",
+     b"fun foo__bar (x: int) : int =\n  let a = [| 1 |] in "
+     b"let g = fun (i: int) -> a[i] in g(0)\n",
+     "<stdin>:2:30: a lambda in 'foo__bar' uses the array 'a'"),
+]
+
+# Programs that once reached an `internal error:` (or a crash) although
+# the problem was in the program or a missing feature. Whatever the
+# outcome, the diagnostic must not claim a compiler bug.
+NO_INTERNAL = [
+    ("discarded list region",
+     b"fun f () : int = (region (fun () -> [1]); 0)\n"),
+    ("discarded ADT region",
+     b"type t = A of int\nfun f () : int = (region (fun () -> A(1)); 0)\n"),
+    ("matrix row via alias",
+     b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n"),
 ]
 
 
@@ -99,10 +198,23 @@ def check_error_exits() -> bool:
             print(f"FAIL error-exit ({label}): rc={r.returncode} "
                   f"files={emitted}")
             ok = False
+        elif "internal error" in r.stderr.decode():
+            print(f"FAIL error-message ({label}): a user error reported as "
+                  f"internal: {r.stderr.decode().strip()!r}")
+            ok = False
         elif needle is not None and needle not in r.stderr.decode():
             print(f"FAIL error-message ({label}): expected {needle!r}, "
                   f"got {r.stderr.decode().strip()!r}")
             ok = False
+    for label, src in NO_INTERNAL:
+        wipe(outdir)
+        r = subprocess.run(["./mcaml", "-o", outdir], input=src,
+                           capture_output=True)
+        err = r.stderr.decode()
+        if "internal error" in err or "Fatal error" in err:
+            print(f"FAIL no-internal ({label}): {err.strip()!r}")
+            ok = False
+    wipe(outdir)
     if ok:
         print(f"PASS error-exit checks ({len(BROKEN)} broken programs: "
               "nonzero exit, no files, located messages)")

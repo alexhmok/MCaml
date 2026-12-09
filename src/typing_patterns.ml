@@ -195,7 +195,7 @@ let rec split_at n l =
   if n = 0 then ([], l)
   else
     match l with
-    | [] -> raise (Error "internal: split_at underflow in match analysis")
+    | [] -> raise (Error "internal error: split_at underflow in match analysis")
     | x :: rest -> let (a, b) = split_at (n - 1) rest in (x :: a, b)
 
 (* Matrix specializations (Maranget 2007, "Warnings for pattern
@@ -331,7 +331,7 @@ let rec useful (tys : typ list) (matrix : pattern list list)
              | TTuple ts -> ts
              | _ ->
                  raise (Error
-                   "internal: tuple pattern on a non-tuple column in \
+                   "internal error: tuple pattern on a non-tuple column in \
                     match analysis")
            in
            let ar = List.length ps in
@@ -345,7 +345,7 @@ let rec useful (tys : typ list) (matrix : pattern list list)
                  Hashtbl.find record_decls n
              | _ ->
                  raise (Error
-                   "internal: record pattern on a non-record column in \
+                   "internal error: record pattern on a non-record column in \
                     match analysis")
            in
            rebuild_record decl
@@ -508,4 +508,4 @@ let rec useful (tys : typ list) (matrix : pattern list list)
                 (match useful trest (default_matrix matrix) qrest with
                  | Some w -> Some (PWild :: w)
                  | None -> None)))
-  | _ -> raise (Error "internal: column/pattern arity mismatch in match analysis")
+  | _ -> raise (Error "internal error: column/pattern arity mismatch in match analysis")
