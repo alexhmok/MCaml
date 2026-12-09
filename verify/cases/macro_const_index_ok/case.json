@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "a macro getter called with a constant index is a static read (`mcaml:tmp args` is scratch, so the candidate need not write it)"
+}

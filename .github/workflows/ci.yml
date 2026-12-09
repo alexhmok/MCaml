@@ -119,3 +119,29 @@ jobs:
         env:
           MCAML_YIELD_UNWIND: "0"
           MCAML_O0: "1"
+
+  # The Lean equivalence checker (verify/, see verify/README.md): build it
+  # and run the hand-written case suite (proved / refuted / unsupported /
+  # timeout verdicts, each pinned).
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install elan (the toolchain comes from verify/lean-toolchain)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        working-directory: verify
+        run: lake build
+
+      - name: Case suite
+        run: python3 verify/mcequiv.py cases

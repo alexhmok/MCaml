@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "a load right after a store to the same cell is the stored value, if the cell exists (an empty list fails both: the load stores 0)"
+}

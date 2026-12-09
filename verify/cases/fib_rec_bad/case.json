@@ -1,0 +1,5 @@
+{
+  "fn": "fib",
+  "expect": "refuted",
+  "note": "recursive fib with base case 1 instead of n (fib 0 = 0)"
+}

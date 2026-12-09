@@ -409,7 +409,10 @@ mutual
       ⟨s'.haltedTo s.halted, 0, true, true⟩
   | .rcall g binds, s =>
       let s1 := bindArgs pc s binds s
-      ⟨St.sel pc (O g { s1 with halted := false, out := [] }) s, 0, true, true⟩
+      -- The callee starts `halted` iff the call is gated off (`pc` false):
+      -- its result is then masked by `St.sel`, and a concrete evaluator
+      -- (`Main.evalOracle`) skips it. `oracleN` resets the flag (`norm`).
+      ⟨St.sel pc (O g { s1 with halted := !pc, out := [] }) s, 0, true, true⟩
   | .sget p, s =>
       let r := sread s p
       ⟨s, bif r.1 then r.2 else 0, r.1, true⟩
@@ -475,11 +478,16 @@ def norm (n nl : Nat) (s : St) : St :=
   mkSt n nl (getAt s.sc) (fun r => (getL s.ls r).len) (fun r => (getL s.ls r).has)
     (fun r => (getL s.ls r).val)
 
+/-- The effect a call past the depth bound of `oracleN` emits. -/
+def depthMarker : String := "<recursion depth exhausted>"
+
 /-- The oracle that runs a recursive function's body `E g` with recursion
-    depth at most `d` (deeper calls leave the state unchanged). Every
-    terminating execution agrees with `oracleN E d` for all large `d`. -/
+    depth at most `d`. A deeper call changes no state but emits
+    `depthMarker`, so a concrete run (`mcverify eval`) shows that it was
+    cut off. Every terminating execution agrees with `oracleN E d` for all
+    large `d`. -/
 def oracleN (n nl : Nat) (E : String → Cmds) : Nat → Oracle
-  | 0 => fun _ s => s
+  | 0 => fun _ s => { s with out := s.out ++ [(true, depthMarker, [])] }
   | d + 1 => fun g s => runList (oracleN n nl E d) true (E g) (norm n nl s)
 
 /-! ### Observational equality of storage lists (used by `Mcf.Equiv`) -/

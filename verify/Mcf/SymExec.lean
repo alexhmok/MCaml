@@ -43,7 +43,10 @@ def isAtomic (e : Lean.Expr) : Bool :=
   (e.isApp && e.getAppFn.isFVar)      -- `sc i`, a list read `c x k`
 
 partial def listElems (e : Lean.Expr) : List Lean.Expr :=
-  if e.isAppOfArity ``List.cons 3 then e.getArg! 1 :: listElems (e.getArg! 2) else []
+  if e.isAppOfArity ``List.cons 3 then e.getArg! 1 :: listElems (e.getArg! 2)
+  -- Effect lists are left-nested `xs ++ [e]` chains while stepping.
+  else if e.isAppOfArity ``HAppend.hAppend 6 then listElems (e.getArg! 4) ++ listElems (e.getArg! 5)
+  else []
 
 /-- Every subterm satisfying `p`, visiting each shared subterm ONCE (goals
     are heavily shared DAGs: a tree walk is exponential). Matched subterms
@@ -69,6 +72,11 @@ def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
       if l.isAppOfArity ``LSt.mk 3 then
         acc := acc.push (l.getArg! 0) |>.push (l.getArg! 1) |>.push (l.getArg! 2)
     acc := acc.push (s.getArg! 2)
+    -- The effect list itself is named too (after its entries: minimal
+    -- first), so the goal does not grow with the number of effects; simp
+    -- and `generalize` walk the whole goal at every step. `mc_finish`
+    -- substitutes these names back (`substOutLists`).
+    unless (s.getArg! 3).isAppOf ``List.nil do acc := acc.push (s.getArg! 3)
     for o in listElems (s.getArg! 3) do
       -- (guard, text, values)
       if o.isAppOfArity ``Prod.mk 4 then
@@ -192,24 +200,46 @@ def generalizeState (cache : GenCache) : TacticM GenCache := do
     if rounds > 64 then break
   return cache
 
+/-! Proof-carrying copies of core's `Bool` simp lemmas. Most of those are
+    `rfl` theorems, which `simp` applies as definitional rewrites with NO
+    proof term, leaving the kernel to re-check the equality. The kernel
+    compares `bif true then R else x` with `R = bif c then a else b` by
+    their arguments first, i.e. `true` with `c = BitVec.sle a b`, unfolds
+    that to `Nat.ble … 4294967296` and recurses on the literal one `succ`
+    at a time ("(kernel) deep recursion detected", `within_f`; slow kernel
+    checks elsewhere). Proved with `rw`, these are not `rfl` theorems, so
+    `simp` records an explicit rewrite. -/
+theorem true_and_p (b : Bool) : (true && b) = b := by rw [Bool.true_and]
+theorem and_true_p (b : Bool) : (b && true) = b := by rw [Bool.and_true]
+theorem false_and_p (b : Bool) : (false && b) = false := by rw [Bool.false_and]
+theorem and_false_p (b : Bool) : (b && false) = false := by rw [Bool.and_false]
+theorem not_false_p : (!false) = true := by rw [Bool.not_false]
+theorem not_true_p : (!true) = false := by rw [Bool.not_true]
+theorem true_or_p (b : Bool) : (true || b) = true := by rw [Bool.true_or]
+theorem or_true_p (b : Bool) : (b || true) = true := by rw [Bool.or_true]
+theorem false_or_p (b : Bool) : (false || b) = b := by rw [Bool.false_or]
+theorem or_false_p (b : Bool) : (b || false) = b := by rw [Bool.or_false]
+theorem cond_true_p {α : Type} (a b : α) : (bif true then a else b) = a := by rw [Bool.cond_true]
+theorem cond_false_p {α : Type} (a b : α) : (bif false then a else b) = b := by rw [Bool.cond_false]
+
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
 syntax "mc_step_simp" : tactic
 macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
       simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
         applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, bindArgs, fdiv, fmod, St.sel, selSc, selLs, List.append_assoc, St.haltedTo_mk, St.orHalted_mk,
+        applyStores, bindArgs, fdiv, fmod, St.sel, selSc, selLs, St.haltedTo_mk, St.orHalted_mk,
         sread, swrite, pathExists, locIdx, locOk, normIdx, nidx, inRange,
         LSt.write, LSt.wfield, LSt.append, LSt.del, LSt.reset, Elt.has, Elt.val,
         lookupF, Lit.toElt, litHas, litVal, List.map_cons, List.map_nil, List.length_cons,
         List.length_nil,
-        Bool.true_and, Bool.and_true, Bool.false_and, Bool.and_false,
-        Bool.not_false, Bool.not_true, Bool.true_or, Bool.or_true,
-        Bool.false_or, Bool.or_false, Bool.cond_true, Bool.cond_false,
+        true_and_p, and_true_p, false_and_p, and_false_p,
+        not_false_p, not_true_p, true_or_p, or_true_p,
+        false_or_p, or_false_p, cond_true_p, cond_false_p,
         Nat.reduceAdd, Nat.reduceBEq, BitVec.reduceOfInt, BitVec.reduceOfNat,
         BitVec.reduceAdd, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
         beq_self_eq_true,
-        List.cons_append, List.nil_append])
+        List.nil_append, List.append_nil, List.map_append])
 
 /-- Debug trace: one line per executed command, appended to the file
     `$MCF_DEBUG_LOG` if set (Lean holds a command's own output until the
@@ -310,7 +340,8 @@ def simpWith (consts : Array Name) (simprocNames : Array Name) (hyps : Array FVa
       thms ← thms.add (.fvar h) #[] (mkFVar h)
     let mut procs : Simprocs := {}
     for n in simprocNames do procs ← procs.add n (post := true)
-    let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    let ctx ← Simp.mkContext (config := { failIfUnchanged := false }) (simpTheorems := #[thms])
+      (congrTheorems := ← getSimpCongrTheorems)
     let (res, _) ← simpGoal g ctx #[procs] (fvarIdsToSimp := targets)
     match res with
     | none => replaceMainGoal []
@@ -318,10 +349,15 @@ def simpWith (consts : Array Name) (simprocNames : Array Name) (hyps : Array FVa
 
 def finishConsts : Array Name := #[``getAt, ``getL, ``St.get, ``St.list, ``cellEq, ``fieldEq,
   ``fieldsEq, ``inRange, ``List.cons.injEq, ``Prod.mk.injEq, ``and_true, ``true_and,
-  ``Bool.true_and, ``Bool.and_true, ``Bool.false_and, ``Bool.and_false,
-  ``Bool.not_false, ``Bool.not_true, ``Bool.true_or, ``Bool.or_true,
-  ``Bool.false_or, ``Bool.or_false, ``Bool.cond_true, ``Bool.cond_false, ``beq_self_eq_true,
-  ``eq_self_iff_true, ``and_self, ``true_and, ``and_true, ``List.nil_eq, ``List.cons.injEq]
+  ``true_and_p, ``and_true_p, ``false_and_p, ``and_false_p,
+  ``not_false_p, ``not_true_p, ``true_or_p, ``or_true_p,
+  ``false_or_p, ``or_false_p, ``cond_true_p, ``cond_false_p, ``beq_self_eq_true,
+  ``eq_self_iff_true, ``and_self, ``true_and, ``and_true, ``List.nil_eq, ``List.cons.injEq,
+  -- Effect lists: `mc_step_simp` leaves them as left-nested `xs ++ [e]`
+  -- chains (re-normalizing to a literal list at every effect made each step
+  -- linear in the number of effects so far); normalized once here.
+  ``List.append_assoc, ``List.cons_append, ``List.nil_append, ``List.append_nil,
+  ``List.map_append, ``List.map_cons, ``List.map_nil]
 
 def finishProcs : Array Name := #[``Nat.reduceBEq, ``Nat.reduceEqDiff]
 
@@ -340,6 +376,38 @@ partial def splitGoal : TacticM Unit := do
     else return [g]
   let gs ← getGoals
   setGoals (← gs.mapM fun g => go g).flatten
+
+/-- Substitute every defining equation `e = v` (from `generalize`) with
+    `pick e v`, until none is left. -/
+def substDefs (pick : Lean.Expr → Lean.Expr → MetaM Bool) : TacticM Unit := do
+  let mut changed := true
+  while changed do
+    changed := false
+    let g ← getMainGoal
+    let cands ← g.withContext do
+      let mut out := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let t ← instantiateMVars d.type
+        if let some (_, lhs, rhs) := t.eq? then
+          if rhs.isFVar && !lhs.containsFVar rhs.fvarId! then
+            if (← rhs.fvarId!.getUserName).toString.startsWith "v" then
+              if (← pick lhs rhs) then out := out.push d.fvarId
+      return out
+    for h in cands do
+      let g ← getMainGoal
+      let ok ← g.withContext do
+        return (← getLCtx).contains h
+      unless ok do continue
+      try
+        let g' ← substCore g h (symm := true) (tryToSkip := true)
+        replaceMainGoal [g'.2]
+        changed := true
+      catch _ => pure ()
+
+/-- Put the named effect lists (see `stateComponents`) back. -/
+def substOutLists : TacticM Unit :=
+  substDefs fun _ v => return (← inferType v).isAppOf ``List
 
 /-- Eliminate every defining equation `e = v` whose `e` is atomic (a
     variable, a literal, an uninterpreted read like `sc 3`). -/
@@ -417,6 +485,8 @@ def pruneHyps : TacticM Unit := withMainContext do
 /-- Finish: unfold list reads, simplify the residual goal, add Ackermann
     facts for the initial-storage reads. Leaves a goal for `bv_decide`. -/
 elab "mc_finish" : tactic => do
+  -- 0. Effect lists were named while stepping: compare them entry by entry.
+  substOutLists
   -- 1. Unfold reads everywhere except inside the pointwise equations.
   withMainContext do
     let ctx ← getLCtx

@@ -83,10 +83,13 @@ def signed(v: int) -> int:
 
 
 def is_scratch(n: str) -> bool:
-    # Mirrors Mcf.isScratch (Equiv.lean).
+    # Mirrors Mcf.isScratch (Equiv.lean), plus the model's hidden macro
+    # argument slots (`$macro:<f>.<m>`, no score exists in the game) and the
+    # `mcaml:tmp args` record, which is scratch by assumption.
     return (bool(re.fullmatch(r"\$r\d+", n)) or n in
             ("$arr_result", "$arr_set_val", "$fmul_t", "$code")
-            or n.startswith("$apply_arg_"))
+            or n.startswith("$apply_arg_") or n.startswith("$macro:")
+            or n.startswith("@mcaml:tmp/args."))
 
 
 def run_eval(d: str, fn: str, assign: dict) -> tuple[dict, list]:
@@ -136,6 +139,54 @@ def confirm(refdir: str, canddir: str, fn: str, assign: dict) -> tuple[bool, dic
     if re_ != ce:
         diffs["<effects>"] = {"ref": re_, "cand": ce}
     return bool(diffs), diffs
+
+
+def list_roots(d: str, fn: str) -> list[str]:
+    """Storage-list root tokens (`@sid/name`) of FN's slot table."""
+    r = subprocess.run([MCVERIFY, "slots", d, fn], capture_output=True, text=True)
+    if r.returncode != 0:
+        return []
+    return [t for t in r.stdout.split()
+            if t.startswith("@") and "." not in t.split("/", 1)[1]]
+
+
+def list_fields(dirs: list[str]) -> dict:
+    """root token -> fields the code accesses on its elements."""
+    out: dict = {}
+    pat = re.compile(r"storage (\S+) (\w+)\[[^\]]*\]\.(\w+)")
+    for d in dirs:
+        for f in os.listdir(d):
+            if f.endswith(".mcfunction"):
+                for sid, name, fld in pat.findall(open(os.path.join(d, f)).read()):
+                    out.setdefault(f"@{sid}/{name}", set()).add(fld)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def storage_witness(refdir: str, canddir: str, fn: str, assign: dict,
+                    trials: int = 64) -> tuple[dict, dict] | None:
+    """A `bv_decide` counterexample fixes scores but not storage contents
+    (initial lists are uninterpreted functions). Search random list
+    contents, with the counterexample's scores, for a concrete witness."""
+    roots = list_roots(refdir, fn)
+    if not roots:
+        return None
+    fields = list_fields([refdir, canddir])
+    rng = random.Random(0)
+    edge = [0, 1, -1, 2, 100, 2**31 - 1, -2**31]
+    def val():
+        return rng.choice(edge) if rng.random() < 0.5 else rng.randint(-1000, 1000)
+    for _ in range(trials):
+        a = dict(assign)
+        for r in roots:
+            fs = fields.get(r)
+            xs = [({f: val() for f in fs} if fs else val()) for _ in range(rng.randint(0, 5))]
+            a[r] = "[" + ",".join(
+                ("{" + ",".join(f"{k}:{v}" for k, v in x.items()) + "}") if isinstance(x, dict)
+                else str(x) for x in xs) + "]"
+        differ, diffs = confirm(refdir, canddir, fn, a)
+        if differ:
+            return a, diffs
+    return None
 
 
 def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
@@ -193,6 +244,11 @@ def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = Fal
             if n == "$c256":
                 assign[n] = 256
         differ, diffs = confirm(refdir, canddir, fn, assign)
+        if not differ:
+            w = storage_witness(refdir, canddir, fn, assign)
+            if w:
+                assign, diffs = w
+                differ = True
         res.update(verdict="refuted" if differ else "unconfirmed",
                    inputs=assign, diffs=diffs)
         return res

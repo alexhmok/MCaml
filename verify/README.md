@@ -17,7 +17,8 @@ Toolchain: Lean 4.36.0 (pinned in `lean-toolchain`), no Mathlib.
 
 ## Use
 
-Compile the reference WITHOUT the tick passes (the model has no `schedule`):
+Compile the reference WITHOUT the tick passes (a tick-split continuation runs
+on a later tick, which the model does not follow):
 
 ```
 MCAML_NO_TICK_SPLIT=1 MCAML_NO_TICK_GUARD=1 ./mcaml -o /tmp/ref < prog.mcaml
@@ -29,8 +30,14 @@ directory, so a candidate may replace just one function), then:
 ```
 python3 verify/mcequiv.py check /tmp/ref /tmp/cand FN        # JSON verdict
 python3 verify/mcequiv.py cases                              # hand-written suite
-python3 verify/diff_sim.py /tmp/ref                          # Lean model vs sim.py
+python3 verify/diff_sim.py /tmp/ref [--depth N]            # Lean model vs sim.py
+python3 verify/selfcheck.py BUILDS --jobs 3                  # prove every function ≡ itself
 ```
+
+`selfcheck.py` takes a directory of build directories (one per program, e.g.
+from `verify/work/build_all.sh`) and proves each function equivalent to
+itself: it exercises the parser, the model and the prover on real compiler
+output. Lean takes a lot of memory per process; 3 jobs is a safe default.
 
 Verdicts: `proved`, `refuted` (counterexample confirmed by running both
 sides), `unconfirmed` (solver counterexample that concrete execution does not
@@ -47,26 +54,95 @@ theorem verified : Verified refFiles candFiles "FN"
 
 where `refFiles`/`candFiles` are the literal texts of every file each side
 reaches. `Verified` (Mcf/Equiv.lean) says: parsing+resolving those texts
-yields ASTs `ref`, `cand` and a shared slot table such that for every
-initial scoreboard state satisfying the precondition,
+yields ASTs `ref`, `cand`, a shared slot/storage table and the bodies of
+every recursive function either side reaches, such that
 
-* every **observable** slot ends with the same value, and
-* the **effect log** (`say …`, literal storage writes) is identical: same
-  texts, same order, equivalent path conditions.
+1. `EquivSpec`: for EVERY oracle `O` answering the recursive calls (the
+   same one on both sides) and every initial state satisfying the
+   precondition,
+   * every **observable** slot ends with the same value,
+   * every touched **storage list** ends with the same length and every
+     in-range element agrees (same kind; an int's value; a compound's
+     mentioned fields and the identity of its unmentioned ones), and
+   * the **effect log** (`say`, `tellraw` with the scores it reads,
+     `setblock`, `fill`, `summon`, `kill`, `schedule`, and the effects of
+     recursive calls) is identical: same texts, same order, equivalent
+     path conditions;
+2. `BodyEq` for each recursive function `g`: run with the same oracle from
+   the same arbitrary state, the reference and candidate bodies of `g` end
+   in the SAME state (every slot, list and effect: callers' frames and
+   registers live there).
+
+`Verified.sound` turns this into a statement about the real programs:
+`oracleN E d` runs a recursive function's body with recursion depth at most
+`d` (a deeper call changes no state and logs the marker effect
+`<recursion depth exhausted>`), and for every `d` the reference (its recursive functions running their
+reference bodies) and the candidate (running theirs) agree observably. The
+induction on `d` (`oracleN_eq`, regression verification) is proved once in
+Mcf/Equiv.lean. Every terminating execution is the depth-`d` one for all
+large `d`; the command-chain limit makes every real execution terminate.
 
 Observable = every slot either side mentions except the scratch set
-`$r<N>`, `$arr_result`, `$arr_set_val`, `$fmul_t`, `$code`, `$apply_arg_*`
-(dead at function exit by MCaml's runtime conventions). `param_N` is
-observable (conservative). Precondition: `$c256 = 256`.
+`$r<N>`, `$arr_result`, `$arr_set_val`, `$fmul_t`, `$code`, `$apply_arg_*`,
+the hidden macro-argument slots `$macro:*`, and the macro-argument record
+`mcaml:tmp args` (dead at function exit by MCaml's runtime conventions).
+`param_N` is observable (conservative). Preconditions: `$c256 = 256`; every
+slot is SET on entry; every storage list the program touches exists and
+has non-negative length.
+
+Limits of the recursive rule: the oracle is uninterpreted, so two calls
+agree only when called in syntactically equal states, and `BodyEq` asks
+for equal FINAL STATES including scratch registers. Self-checks and
+candidates that keep the register discipline around recursive calls pass;
+a candidate that renames registers live across a recursive call does not
+(it is reported unproved, never accepted). `BodyEq` assumes no
+precondition (not even `$c256`).
 
 ### How the proof is found (Mcf/SymExec.lean)
 
-`mc_symexec` executes both programs one command at a time and `generalize`s
-every new slot value into a fresh variable with its defining equation
-(SSA form). `bv_decide` then decides the resulting bit-vector problem and
-either produces a certificate-checked proof or a counterexample. Unfolding
-everything with one `simp` call instead was exponential (guarded writes
-duplicate terms): 25 commands exhausted memory; step-wise it takes ~1 s.
+`mc_symexec` executes both programs one command at a time (always the
+innermost pending `runList`, so inlined callee bodies run first) and
+`generalize`s every new state component into a fresh variable with its
+defining equation (SSA form). Storage lists are functions
+`has/val : Val → Nat → …`; a written list becomes a function variable with
+a pointwise equation, unfolded on demand by `mc_finish`.
+
+Components are HASH-CONSED: a component structurally equal to one already
+named is rewritten to that name. Components are named innermost first and
+the initial state is named before the first step, so the defining equations
+are in exactly the form later steps produce. The two programs then share
+every common subcomputation, and wherever they agree their final states are
+syntactically equal (self-checks close by `rfl`; a 32-bit multiplication
+compared bit by bit would be a hard SAT problem instead).
+
+`mc_finish` unfolds list reads, adds Ackermann facts for reads of the
+uninterpreted initial storage, splits the goal into conjuncts and gives
+each its own cone of influence; `bv_decide` decides each one or produces a
+counterexample.
+
+Performance lessons (each one cost a timeout): goals are DAGs, so every
+traversal must be cached (`Expr.forEach'`, never `Expr.find?`); programs are
+printed as chains of constants so `simp` never walks the rest of the
+program; record updates around a call (`St.haltedTo`, `St.orHalted`) are
+only unfolded once the callee has finished, or the unfinished callee gets
+copied into every field; `Sem` matches are exhaustive and non-overlapping
+(overlapping arms gave conditional equation lemmas that made KERNEL checking
+explode); a negative literal list index is a separate `Idx.fromEnd` (a
+negative literal under a `bif` did the same); the `Bool` simp lemmas
+(`Bool.cond_true`, `Bool.and_true`, …) are replaced by proof-carrying copies
+(`cond_true_p`, …): core's are `rfl` theorems, which `simp` applies with no
+proof term, and the kernel re-checked `bif true then R else x ≡ R` (R itself
+a `bif` on `BitVec.sle a b`) by unfolding `sle` down to
+`Nat.ble … 4294967296` and recursing on the literal (`(kernel) deep
+recursion detected`, and slow kernel checks generally); effect lists stay
+`xs ++ [e]` chains while stepping and are named like every other component
+(normalizing them to a literal list at each effect made every step linear
+in the effects so far: the graph-demo functions inline thousands of
+`setblock`s), `mc_finish` puts them back and compares entry by entry.
+
+Debugging: `MCF_DEBUG_LOG=FILE` appends one line per executed command with
+its timings (Lean holds a command's own output until it ends, so a hung
+proof shows nothing otherwise).
 
 ### Trusted base
 
@@ -74,31 +150,39 @@ duplicate terms): 25 commands exhausted memory; step-wise it takes ~1 s.
 * `Mcf/Sem.lean` — the semantics, checked against the decompiled server
   (see "Validation against the decompiled server");
 * `Mcf/Parse.lean` + `native_decide`: the generated file checks
-  `resolvePair refFiles candFiles FN = .ok (ref, cand, names)` with
+  `resolvePair refFiles candFiles FN = .ok (ref, cand, tab, bodies)` with
   `native_decide`, which trusts Lean's compiler (`#print axioms verified`
   lists the `native_decide` axioms). Replacing it with kernel `decide` is a
-  possible hardening step.
+  possible hardening step;
+* `norm` in `oracleN` rebuilds each callee's entry state with the slot and
+  list counts of the table; that this is the identity on reachable states
+  (`step` preserves lengths) is argued, not yet proved.
 
 Not trusted: `Mcf/Print.lean`, `mcverify`'s generator, `mcequiv.py`,
-`mc_symexec` (all of their output is re-checked).
+`mc_symexec`/`mc_finish` (all of their output is re-checked). Which calls
+become oracle calls (`Parse.onCycle`, a textual call-graph scan) is not
+trusted either: any choice is sound.
 
-## Stage-1 subset
+## Supported subset
 
-`scoreboard players set/add/remove/get/operation` (all operators incl.
-`><`), `execute` with `if|unless score … matches <range>`,
-`if|unless score A <cmp> B`, `store result|success score`, `run`;
-`return <n>`, `return run <cmd>`; `function mcaml:<f>` (inlined; recursion
-rejected); `say`; literal storage writes as opaque effects. Only the `vars`
-objective.
+Scoreboard: `scoreboard players set/add/remove/get/operation` (all
+operators incl. `><`), `execute` with `if|unless score … matches <range>`,
+`if|unless score A <cmp> B`, `if|unless data storage <path>`,
+`store result|success score|storage … int 1`, `run`; `return <n>`,
+`return run <cmd>`.
 
-Precondition beyond `$c256`: every slot is SET on entry (vanilla treats an
-unset score differently in conditions; see the validation table).
+Calls: `function mcaml:<f>` and `function mcaml:<f> with storage <rec>`
+(macro functions: `$` lines whose `$(m)` is a list index). Calls to
+non-recursive functions are inlined; calls to functions on a call-graph
+cycle (either side) are oracle calls, their bodies checked separately.
 
-Not yet: storage reads (`data get`, frame save/restore helpers), macros
-(`$…` lines, `with storage`), recursion/loops, `schedule`. On the four main
-test suites ~84 of ~460 functions fall inside the subset; calls through
-`_callN` save/restore helpers and the array macro getters are the next
-coverage targets.
+Storage: lists (`mcaml:heap`, `mcaml:objpool cells`, `mcaml:stk frames`,
+…) with `data get`, `data modify … set value [...]`/`append value <lit>`,
+`data remove …[i]`, element and field paths with literal, negative, slot or
+macro indices; scalar record fields (`mcaml:tmp args.idx`) as slots.
+
+World: `setblock`, `fill`, `summon`, `kill`, `say`, `tellraw` (score
+components are read), `schedule function` — opaque effects in the log.
 
 ## Validation against the decompiled server
 
@@ -119,6 +203,11 @@ Minecraft's EULA forbids redistributing them; see "Reproducing" below).
 | A final command that throws reports `(false, 0)` to the callback; a terminal `if score` passes with result 1, else throws | Brigadier `ContextChain.runExecutable`; `ExecuteCommand.addConditional` | `.exec subs none` |
 | `return run X`, once reached, discards the frame BEFORE `X` runs (the function returns even if `X` fails); a skipped `return run` (earlier condition false) does nothing | `server.commands.ReturnCommand$ReturnFromCommandCustomModifier` | `.retRun` |
 | `execute if/unless score` on an UNSET score is false (so `unless` passes); `operation`/`add` create unset scores as 0; `scoreboard players get` on unset throws | `ExecuteCommand.checkScore`, `ScoreboardCommand.getScore`, `Scoreboard.getOrCreatePlayerScore` | NOT modelled: precondition "every slot set on entry" |
+| `execute store … storage <path> int 1` swallows a failing store (missing parent, index out of range, field on a non-compound): the command still succeeds | `ExecuteCommand.storeData` (catches `CommandSyntaxException`) | `swrite` gate |
+| `data get storage <path> 1` on a missing path or a non-numeric tag throws: `store result` sees 0, `store success` 0 | `DataCommands.getData`, `NbtPathArgument.NbtPath.get` | `sread` |
+| List index `[i]`: negative counts from the end (`size + i`); out of range = no match | `NbtPathArgument.IndexedElementNode` | `nidx`, `Idx.fromEnd`, `inRange` |
+| `storage <id>` resolves to the live compound (writes are visible to later reads in the same tick); lists may hold mixed element kinds | `CommandStorage.get`, `ListTag` | one `LSt` per list, field 0 = "is an int" |
+| A macro function substitutes its arguments when CALLED (later writes to the record do not reach the running body); a plain function ignores `with` | `MacroFunction.instantiate`, `PlainTextFunction` | `bindArgs` into hidden `$macro:<f>.<m>` slots |
 
 Still to confirm by running a server (not just reading): nothing in the table
 is contradicted by the in-game measurements so far (floor `/=` `%=`,
@@ -151,6 +240,10 @@ were latent for current codegen but matter for hand-written / LLM candidates.
 5. A store gated by a failing INTERMEDIATE condition stored 0; vanilla
    fires no store at all.
 6. `><` (swap) was unsupported.
+7. (2026-12-08) A storage index below `-len` (e.g. `cells[-2]` on a
+   one-element list) wrapped around to a Python negative index and read or
+   wrote a real element; vanilla fails the command. sim.py now raises, as it
+   already did past the end (`data get`/`set`/`remove` and nested paths).
 
 sim.py now also models UNSET scores (conditions on them are false, `get`
 throws, `operation` creates both operands as 0) and lets a failing command
@@ -260,15 +353,34 @@ tests another packer script. Results (2026-12-08):
 
 ## Results so far
 
-* `mcequiv.py cases`: 17/17 as expected. Proved: relu as `max(0,x)` (2
+* `mcequiv.py cases`: 23/23 as expected. Proved: relu as `max(0,x)` (2
   commands vs 5), `classify3` as `matches` ranges (4 vs 11), `x%2 =
   x-(x/2)*2` under floor semantics, `$c256` precondition, hand-inlined call,
-  early `return run`, a gated store as one chain vs nested `run execute`.
-  Refuted with concrete witnesses: `classify3` off-by-one at 10, `x % -2` at
-  -1, wrong relu at -1, swapped `say` order, a candidate assuming `a/0 = 0`,
-  a store whose gate was dropped.
-* `diff_sim.py`: 84 compiled functions × 40 trials and the operator edge-case
-  files in `tests/ops/` and `tests/sim_regress/` agree with sim.py.
+  early `return run`, a gated store as one chain vs nested `run execute`, a
+  storage store/load round trip, a macro index, and recursive `fib` with the
+  sum's operands swapped. Refuted with concrete witnesses: `classify3`
+  off-by-one at 10, `x % -2` at -1, wrong relu at -1, swapped `say` order, a
+  candidate assuming `a/0 = 0`, a store whose gate was dropped, a wrong
+  store/load index, a wrong macro index, `fib` with base case 1.
+* Self-check sweep (`selfcheck.py`, every function of the 11 canary builds
+  against itself, 3 jobs, 600 s wall each, 2026-12-08): all 834 functions are
+  in the supported subset; **806 proved** (median 2.5 s, max 593 s), 28
+  timeouts, 0 errors. The timeouts are all large after inlining callees:
+  700-7000 commands per side (`graph/*` steps and their loop bodies, which
+  inline the `viz_*` drawing helpers; the `run_all*`/`run_stress` drivers).
+  The cost is in `mc_symexec` and grows with commands x guard-chain length:
+  `viz_edge` is 701 commands, ~360 of them `setblock`/`fill` effects under
+  guard chains up to ~30 conditions long, re-evaluated per command. Some
+  prove given more time and memory (`prim_step__for25__body`: equiv 36 s +
+  body 473 s run alone; it timed out with 3 jobs on an 8 GB machine).
+  Sharing guard-prefix evaluation across consecutive commands is the next
+  step for these.
+* `diff_sim.py` over all 11 builds (834 functions x 40 trials, sim chain
+  limit 10^6): **0 mismatches**. 3 functions (deep-recursion stress tests)
+  timed out on every trial on the Lean side. Many trials are skipped because
+  sim.py raises on an out-of-range storage index (random pool indices rarely
+  hit an element), so storage coverage per trial is thinner than scalar.
+  The sweep found sim.py bug 7 above.
 * Stage-3 case: `a % b = a - (a/b)*b` holds for ALL `b` under the real
   semantics (at `b = 0` both sides leave `a`; the earlier "counterexample
   b = 0" came from the old, wrong div-by-zero model), but symbolic

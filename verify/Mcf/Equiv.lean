@@ -164,7 +164,8 @@ macro_rules
         simp only [$ls,*, mkSt, mkLs, initSlots, Nat.reduceAdd]
         all_goals mc_symexec
         all_goals try simp only [St.mk.injEq, List.cons.injEq, LSt.mk.injEq, and_true, true_and,
-          and_self, eq_self_iff_true]
+          and_self, eq_self_iff_true, List.append_assoc, List.cons_append, List.nil_append,
+          List.append_nil]
         all_goals mc_finish
         all_goals bv_decide (config := { timeout := $t })))
 

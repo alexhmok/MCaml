@@ -105,11 +105,26 @@ def cmdSlots (dir fn : String) : IO UInt32 := do
   | .error e => unsupported e
   | .ok (_, t, _) => t.slots.forM IO.println; t.roots.forM (IO.println ∘ rootToken); return 0
 
+/-- `oracleN` for concrete runs, except that a gated-off call (input
+    `halted`, see `step`'s `.rcall`) returns at once. `oracleN` runs it to
+    the depth bound and `St.sel` then discards everything it computed but
+    its masked (`false`-flagged) effects, which `eval` does not print; so
+    the output is the same, without the cost: a gated-off recursive call
+    always recurses (its guard is false), 2^depth calls for `fib`. -/
+partial def evalOracle (n nl : Nat) (E : String → Cmds) (d : Nat) (g : String) (s : St) : St :=
+  if s.halted then s
+  else if d == 0 then { s with out := s.out ++ [(true, depthMarker, [])] }
+  else runList (evalOracle n nl E (d - 1)) true (E g) (norm n nl s)
+
 def cmdEval (dir fn : String) : IO UInt32 := do
   match Parse.resolveOne (← loadDir dir) fn with
   | .error e => unsupported e
   | .ok (prog, t0, bodies) =>
     let body := fun g => ((bodies.find? (·.1 == g)).map (·.2)).getD .nil
+    -- Recursive calls run at depth ≤ `MCF_EVAL_DEPTH` (default 10⁶, far past
+    -- any chain limit; `diff_sim.py` lowers it so a random cyclic object
+    -- graph, which the sim aborts at its chain limit anyway, ends quickly).
+    let depth := ((← IO.getEnv "MCF_EVAL_DEPTH").bind (·.toNat?)).getD 1000000
     let stdin ← IO.getStdin
     repeat
       let line ← stdin.getLine
@@ -117,8 +132,7 @@ def cmdEval (dir fn : String) : IO UInt32 := do
       match parseTrial line.trimAscii.toString >>= fun a => initOf t0 a |>.map (·, a) with
       | .error e => IO.eprintln e; return 1
       | .ok ((init, t), _) =>
-        -- Recursive calls run at depth ≤ 10⁶ (far past any chain limit).
-        let O := oracleN t.slots.size t.roots.size body 1000000
+        let O := evalOracle t.slots.size t.roots.size body depth
         let s := run O t.slots.size t.roots.size prog init
         let outs := (List.range t.slots.size).map fun k => s!"{t.slots[k]!}={toSigned (s.get k)}"
         let said := (s.out.filter (·.1)).map fun (_, txt, vs) =>
