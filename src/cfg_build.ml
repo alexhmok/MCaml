@@ -219,7 +219,7 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
       let k = b.region_depth in
       if k > 3 then
         failwith
-          "mcaml: region nesting exceeds v1 ceiling of 4 levels (§4.1)";
+          "region (fun () -> ...) blocks can be nested at most 4 deep";
       (* [region_dest] is the ambient let-binder the knormal pass
          captured on KRegion — preferred over the cfg_build [~dest]
          parameter because an enclosing KSeq (produced by a flattened

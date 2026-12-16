@@ -1,0 +1,56 @@
+(* LICM must not hoist an array literal whose storage the loop writes.
+
+   Hoisting moves the init from every iteration to once per invocation
+   (the wrapper file), so a write made in one iteration would survive
+   into the next. Checked by tools/sim_check_licm_arrays.py; every
+   *_loop below was hoisted (and miscompiled) before the fix. *)
+
+(* 1. Direct write in the loop body. Correct: 1+1+1+1 = 4 (was 10). *)
+fun licm_direct_loop(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else
+    let a = [| 0; 0 |] in
+    a[0] := a[0] + 1;
+    licm_direct_loop(i + 1, n, acc + a[0])
+
+fun licm_direct(): int = licm_direct_loop(0, 4, 0)
+
+(* 2. Write through a callee: the monomorphized array-param helper
+   stores into the caller's storage path. Correct: 4 (was 10). *)
+fun licm_bump(a: arr[int, 2], j: int): unit =
+  a[j] := a[j] + 1
+
+fun licm_callee_loop(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else
+    let a = [| 0; 0 |] in
+    licm_bump(a, i % 1);
+    licm_callee_loop(i + 1, n, acc + a[i % 1])
+
+fun licm_callee(): int = licm_callee_loop(0, 4, 0)
+
+(* 3. Re-entrant loop: the loop body itself never writes [a], but the
+   nested (non-tail) invocation's exit arm does, and with the init
+   hoisted the outer loop's next iteration read that 5. Every [x] is
+   read straight after a fresh init, so the correct result is 0
+   (was 15). *)
+fun licm_reent_loop(d: int, i: int, acc: int): int =
+  let a = [| 0; 0 |] in
+  if i >= 2 then (a[d % 1] := 5; acc)
+  else
+    let x = a[i % 1] in
+    let inner = if d > 0 then licm_reent_loop(d - 1, 0, 0) else 0 in
+    licm_reent_loop(d, i + 1, acc + x + inner)
+
+fun licm_reentrant(): int = licm_reent_loop(2, 0, 0)
+
+(* 4. Still hoisted: a read-only array (dynamic index, so SROA leaves
+   it in storage). 3+4+3+4 = 14; the checker also asserts the
+   wrapper/__body split exists, i.e. LICM still fires. *)
+fun licm_ro_loop(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else
+    let a = [| 3; 4 |] in
+    licm_ro_loop(i + 1, n, acc + a[i % 2])
+
+fun licm_readonly(): int = licm_ro_loop(0, 4, 0)

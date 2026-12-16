@@ -13,6 +13,7 @@
      <fn>__body             LICM wrapper body             → <fn>/body
      <fn>__arm<N>           outlined guarded arm          → <fn>/arm<N>
      <file>__cont<N>        tick_split continuation       → <path of file>/cont<N>
+     <file>__yield          tick_guard yield path         → <path of file>/yield
      <src>__<rest>          lifted / specialized function → <src>/<rest>
                             (for_lift [__for<N>], [__lam<N>], monomorphize
                             [__<aids>]; <src> = the longest user function
@@ -30,8 +31,8 @@
    parsing names: [register_function_files] sees exactly the files one
    function's codegen produced, so anything that is not [fname] or
    [fname] + a private suffix is a shared helper; main.ml registers the
-   synthesized runtime files explicitly; conts are the only files
-   [finalize] meets unregistered. Every [function mcaml:NAME] reference
+   synthesized runtime files explicitly; conts and tick_guard's yield
+   files are the only files [finalize] meets unregistered. Every [function mcaml:NAME] reference
    (plain, [with storage …], [return run …], [schedule …]) is rewritten
    through the same table. Function names are never macro-substituted
    ([apply_dispatch_<k>] targets are literal), so the token rewrite sees
@@ -51,9 +52,16 @@ let rt_dir = "rt"
 let table : (string, string) Hashtbl.t = Hashtbl.create 256
 let user_fns : (string, unit) Hashtbl.t = Hashtbl.create 64
 
+(* Provenance, recorded whatever the flag (dead-function elimination
+   reads it): flat file name -> the function whose codegen produced it
+   as its own main file or private helper ([_call<N>], [__body],
+   [__arm<N>]). Shared helpers have no owner. *)
+let owners : (string, string) Hashtbl.t = Hashtbl.create 256
+
 let set_user_functions names =
   Hashtbl.reset table;
   Hashtbl.reset user_fns;
+  Hashtbl.reset owners;
   if enabled () then List.iter (fun n ->
     if n = rt_dir then
       failwith
@@ -116,6 +124,10 @@ let private_component fname n =
     else None
 
 let register_function_files fname (files : (string * string list) list) =
+  List.iter (fun (n, _) ->
+    if (n = fname || private_component fname n <> None)
+       && not (Hashtbl.mem owners n)
+    then Hashtbl.add owners n fname) files;
   if enabled () then begin
     let base = fn_path fname in
     List.iter (fun (n, _) ->
@@ -133,6 +145,23 @@ let register_shared files =
 let register_root files =
   if enabled () then List.iter (fun (n, _) -> register n n) files
 
+(* The function owning flat file [n]: its own registration, or for a
+   tick_split continuation [<parent>__cont<N>] the parent's owner. *)
+let rec owner n =
+  match Hashtbl.find_opt owners n with
+  | Some f -> Some f
+  | None ->
+      let needle = "__cont" in
+      let ln = String.length needle in
+      let rec scan i =
+        if i < 0 then None
+        else if String.sub n i ln = needle
+             && is_digits (String.sub n (i + ln) (String.length n - i - ln))
+        then owner (String.sub n 0 i)
+        else scan (i - 1)
+      in
+      scan (String.length n - ln)
+
 (* [<parent>__cont<N>] with a registered parent. *)
 let cont_path n =
   let needle = "__cont" in
@@ -148,6 +177,16 @@ let cont_path n =
     else scan (i - 1)
   in
   scan (String.length n - ln)
+
+(* [<parent>__yield] (tick_guard) with a registered parent. *)
+let yield_path n =
+  let suf = "__yield" in
+  let ls = String.length suf and ln = String.length n in
+  if ln > ls && String.sub n (ln - ls) ls = suf then
+    match Hashtbl.find_opt table (String.sub n 0 (ln - ls)) with
+    | Some p -> Some (p ^ "/yield")
+    | None -> None
+  else None
 
 let is_name_char c =
   (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -185,12 +224,12 @@ let finalize (files : (string * string list) list)
   else begin
     List.iter (fun (n, _) ->
       if not (Hashtbl.mem table n) then
-        match cont_path n with
-        | Some p -> register n p
-        | None ->
+        match cont_path n, yield_path n with
+        | Some p, _ | None, Some p -> register n p
+        | None, None ->
             failwith
               (Printf.sprintf
-                 "mcaml: internal: no nested-layout path for file '%s'" n))
+                 "internal error: no nested-layout path for file '%s'" n))
       files;
     let seen : (string, string) Hashtbl.t = Hashtbl.create 256 in
     List.map (fun (n, cmds) ->
@@ -199,7 +238,7 @@ let finalize (files : (string * string list) list)
        | Some other ->
            failwith
              (Printf.sprintf
-                "mcaml: internal: files '%s' and '%s' both nest to '%s'"
+                "internal error: files '%s' and '%s' both nest to '%s'"
                 other n p)
        | None -> Hashtbl.add seen p n);
       (p, List.map rewrite_cmd cmds)) files

@@ -540,7 +540,8 @@ and modulo are floor-semantics, exactly matching scoreboard `/=` and
 the same rules, so folded and runtime results always agree.
 
 **Known hazard: calling a long-running loop from a wrapper.** When a
-tick_guard-instrumented loop yields mid-run (`schedule … 1t; return 0`),
+tick_guard-instrumented loop yields mid-run (`return run function <f>__yield`,
+which schedules the loop for the next tick),
 Minecraft returns control to the *immediate caller* — one level, not
 the whole chain. A wrapper entry point that plain-calls such a loop
 therefore resumes right away: it reads a partial `$ret`, and — worse —

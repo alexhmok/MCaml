@@ -6,9 +6,10 @@ inside the language's documented limits:
 
   * refs and local arrays are static storage (one slot per binding site),
     so they only appear in functions that are never re-entered while live:
-    plain/entry functions, which form a DAG (a function only calls
-    functions defined before it). Recursive shapes (fuel recursion, mutual
-    recursion, tail loops, structural walkers) use neither.
+    plain/entry functions and TCO'd tail loops, which form a DAG (a
+    function only calls functions defined before it). The other recursive
+    shapes (fuel recursion, mutual recursion, structural walkers) use
+    neither.
   * refs are never passed to functions; arrays are passed only as
     variables; closures never go into data or get returned.
   * every loop and recursion is bounded: fuel / trip-count arguments are
@@ -326,7 +327,10 @@ class Gen:
         f = Func(name, params, "int", None, "loop")
         self.begin(f, [4, 10, None] + [None] * len(extra))
         self.add_func(f)
-        ctx = Ctx(self, f, state=False)
+        # A TCO'd loop is never re-entered (it only calls earlier
+        # functions), so per-iteration refs / array literals are safe —
+        # and they are exactly what LICM looks at.
+        ctx = Ctx(self, f, state=True)
         for pn, t in params:
             ctx.bind_param(pn, t)
         I = Node("var", "int", (i,))
@@ -687,7 +691,7 @@ class Ctx:
         sub.env.append((v, ("mat", rows, cols), "arr"))
         return Node("letmat", t, (v, rows, cols), els + [sub.body(t, d - 1)])
 
-    def arg_for(self, t, bound, d=1):
+    def arg_for(self, t, bound, d=1, callee=None):
         g = self.g
         if isinstance(t, tuple) and t[0] in ("arr", "mat"):
             opts = [n for n, tt, k in self.env if k == "arr" and tt == t]
@@ -697,7 +701,7 @@ class Ctx:
                 return None
             return Node("var", t, (g.pick(opts),))
         if isinstance(t, tuple) and t[0] == "fn":
-            return self.fn_value(t, d)
+            return self.fn_value(t, d, callee)
         e = self.expr(t, d)
         if bound is not None:
             e = Node("bin", "int", ("%",), [e, Node("int", "int", (bound,))])
@@ -718,22 +722,33 @@ class Ctx:
         bounds = g.bounds.get(f.name, [None] * len(f.params))
         args = []
         for (pn, pt), b in zip(f.params, bounds):
-            a = self.arg_for(pt, b, d - 1)
+            a = self.arg_for(pt, b, d - 1, f.name)
             if a is None:
                 return None
             args.append(a)
         return Node("call", t, (f.name,), args)
 
-    def fn_value(self, t, d):
+    def fn_value(self, t, d, callee=None):
         g = self.g
         n = t[1]
         opts = [nm for nm, tt, k in self.env if k == "fn" and tt == t]
+        if callee is not None:
+            # a closure received as a param may target any function
+            # below ours, including `callee` itself: don't forward it
+            fparams = {pn for pn, _ in self.f.params}
+            opts = [nm for nm in opts if nm not in fparams]
         r = g.rng.random()
         if opts and r < 0.35:
             return Node("var", t, (g.pick(opts),))
         if r < 0.6 and not self.in_lambda:
             # partial application of a plain all-int function
-            cands = [f for f in g.p.funcs[:g.fidx]
+            # The closure runs inside `callee`: target only functions
+            # defined before it, or a call through the closure could
+            # re-enter `callee` (static refs/arrays are not reentrant).
+            limit = g.fidx
+            if callee is not None:
+                limit = min(limit, [f.name for f in g.p.funcs].index(callee))
+            cands = [f for f in g.p.funcs[:limit]
                      if f.kind == "plain" and f.ret == "int" and len(f.params) >= n
                      and all(pt == "int" for _, pt in f.params)]
             if cands:

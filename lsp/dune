@@ -1,0 +1,13 @@
+; MCaml language server (PRODUCTION_PLAN 6d): a separate executable that
+; links the compiler library and runs its front end per edit. It never
+; emits .mcfunction files, so the compiler's output is unaffected.
+; yojson is optional: without it the `select` builds a stub that exits
+; with a message, so `dune build` of the compiler never depends on it.
+(executable
+ (name mcaml_lsp)
+ (modules analysis mcaml_lsp)
+ (libraries mcaml
+  (select mcaml_lsp.ml from
+   (yojson -> mcaml_lsp.yojson.ml)
+   (-> mcaml_lsp.stub.ml)))
+ (flags (-g)))

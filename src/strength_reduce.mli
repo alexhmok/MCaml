@@ -13,5 +13,6 @@ type derived_iv = {
 }
 type iv_table = { basics : basic_iv list; deriveds : derived_iv list; }
 val analyze : Cfg.cfg_func -> iv_table
-val run : Cfg.cfg_func -> bool
+val run :
+  ?fn_table:(string, Cfg.cfg_func) Hashtbl.t -> Cfg.cfg_func -> bool
 val dump : Cfg.cfg_func -> iv_table -> string

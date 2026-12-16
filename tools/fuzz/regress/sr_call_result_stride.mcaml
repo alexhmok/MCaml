@@ -1,0 +1,22 @@
+(* Fuzzer finding (tools/fuzz): strength reduction classified a call
+   result as loop-invariant. Calls write $ret implicitly (an ICall does
+   not list it as a def), so the unit loop helper's lone `$ret := 0` exit
+   write made $ret look like a single constant def; `d := $ret` after a
+   call inside the loop became Inv and the derived IV `w(..) * i` got a
+   constant-0 stride. Every build except MCAML_NO_SR=1 / MCAML_O0=1. *)
+
+val g8 = [| 0; 0; 0 |]
+
+fun w10(l11: list): int =
+  (match l11 with | [] -> 0 | (h12 :: tl13) -> (4 + w10([])))
+
+fun call_stride(p0: int, p1: int, p2: int): int =
+  (for i = 1 to 4 do (g8[1] := (w10((0 :: [])) * i)) done); g8[1]
+(* expect: call_stride(0, 0, 0) ret=12 say= *)
+
+fun w7(l8: list, acc9: int): int =
+  (match l8 with | [] -> acc9 | (h10 :: tl11) -> w7([], 0))
+
+fun call_base(p0: int, p1: int, p2: int): int =
+  (for i = 0 to 2 do (g8[0] := (i + w7([], i))) done); g8[0]
+(* expect: call_base(0, 0, 0) ret=2 say= *)

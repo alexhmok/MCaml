@@ -18,7 +18,7 @@ Unit-covered in `test/test_deadval.ml`; canary diff was exactly three
 dropped static-only `_get` files across the suites, zero
 `__globals_init` changes, all checkers pass.
 
-**Still open — the MineTorch LUT case.** The original pain
+**CLOSED by PRODUCTION_PLAN 4a (entry points + dead-function elimination, `src/dfe.ml`): build with `-e f` / `MCAML_ENTRIES=f` / `pub fun f` and only the reachable functions' vals survive (lib/math + one sigmoid caller: 6 LUTs -> 1). Original note:** **Still open — the MineTorch LUT case.** The original pain
 (`lib/math.mcaml` concatenated for one or two helpers bakes ~1024 LUT
 entries into `__globals_init`) is NOT fixed by this pass, and cannot
 be by any val-only pass: MCaml has no dead-function elimination and no
