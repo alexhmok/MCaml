@@ -55,6 +55,8 @@ CONFIGS = {
     "no_mutual_tail": {"MCAML_NO_MUTUAL_TAIL": "1"},
     "no_call_windows": {"MCAML_NO_CALL_WINDOWS": "1"},
     "no_licm_scalar": {"MCAML_NO_LICM_SCALAR": "1"},
+    "no_inline2": {"MCAML_NO_INLINE2": "1"},
+    "no_ref_fold": {"MCAML_NO_REF_FOLD": "1"},
     "outline": {"MCAML_OUTLINE_ARMS": "1"},
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},

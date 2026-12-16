@@ -589,6 +589,41 @@ let report_cfg name (cfg : Cfg.cfg_func)
    function that is its own self-tail-call target — those need a
    tick guard prepended in Phase 5. Returns (all_files, guarded_funs)
    in emission order. *)
+(* Optimizer plan P2 (MCAML_NO_INLINE2=1 / MCAML_O0=1 to skip): instead
+   of optimizing each function right before its regalloc/codegen, optimize
+   the whole table first, run the post-optimize re-inline round
+   ([Inline.run_post]: unrolled helpers are small leaves by now, so
+   chains like main_test -> dot -> dot__for1 collapse), drop internal
+   helpers it left without callers, then finish each function (SROA +
+   M3a + scalar LICM). User-written functions and closure targets are
+   never dropped. With the flag set the driver is exactly the old
+   interleaved optimize/regalloc/codegen loop. *)
+let no_inline2 = Cfg.pass_disabled "MCAML_NO_INLINE2"
+
+let pre_optimize ~fn_table ~closure_layout ~fn_order ~user_fns
+  : string list =
+  if no_inline2 then fn_order
+  else begin
+    List.iter (fun name ->
+      let cfg = Hashtbl.find fn_table name in
+      if not cfg.Cfg.is_template then Optimize.run_core ~fn_table cfg)
+      fn_order;
+    let keep n =
+      List.mem n user_fns
+      || Hashtbl.mem closure_layout.Closure_layout.shapes n
+    in
+    let removed =
+      Inline.run_post ~m3a:Optimize.m3a_fixedpoint ~keep ~order:fn_order
+        fn_table
+    in
+    let fn_order = List.filter (fun n -> not (List.mem n removed)) fn_order in
+    List.iter (fun name ->
+      let cfg = Hashtbl.find fn_table name in
+      if not cfg.Cfg.is_template then Optimize.finish ~fn_table cfg)
+      fn_order;
+    fn_order
+  end
+
 let emit_functions ~fn_table ~closure_layout ~fn_order
     ~any_dyn_heap_use ~is_public_entry
   : (string * string list) list * (string * int) list =
@@ -609,7 +644,8 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
       List.iter (fun name ->
         let cfg = Hashtbl.find fn_table name in
         if not cfg.Cfg.is_template then
-          Codegen.prepare_cfg ~fn_table ~epilogue:(epilogue name) cfg)
+          Codegen.prepare_cfg ~fn_table ~epilogue:(epilogue name)
+            ~optimized:(not no_inline2) cfg)
         fn_order;
       Some (Call_windows.run fn_table closure_layout fn_order)
     end
@@ -621,7 +657,8 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
       match windows with
       | None ->
           Codegen.compile_cfg_to_files ~fn_table ~closure_layout
-            ~epilogue:(epilogue name) cfg
+            ~epilogue:(epilogue name)
+            ~optimized:(not no_inline2) cfg
       | Some w ->
           Codegen.emit_cfg ~fn_table ~closure_layout
             ~clobbers:w.Call_windows.clobbers cfg
@@ -857,6 +894,7 @@ let () =
         program
     in
     Layout.set_user_functions user_funs;
+    let user_fns = user_funs in
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
     let program = per_def_errors (Alpha.h Alpha.M.empty) program in
@@ -931,6 +969,8 @@ let () =
 
     let any_dyn_heap_use, is_public_entry =
       compute_entry_info fn_table closure_layout in
+    let fn_order =
+      pre_optimize ~fn_table ~closure_layout ~fn_order ~user_fns in
     let all_files, guarded_funs =
       emit_functions ~fn_table ~closure_layout ~fn_order
         ~any_dyn_heap_use ~is_public_entry
@@ -969,6 +1009,16 @@ let () =
             ~user_refs:(Dfe.user_cmd_refs fn_table) l kept;
           kept
     in
+    (* 4a: a live function can still end up with no file of its own:
+       P2's post-optimize inliner may splice it into every caller, and
+       the file sweep then drops it. debuginfo.json lists exactly the
+       functions whose file survived. *)
+    let debuginfo_keep =
+      Option.map (fun _ ->
+        let names = Hashtbl.create 64 in
+        List.iter (fun (f, _) -> Hashtbl.replace names f ()) final_files;
+        fun f -> Hashtbl.mem names f) live
+    in
     let final_files =
       if Srcloc.debug_info then
         List.map (fun (f, cmds) -> (f, Debuginfo.tidy_markers cmds)) final_files
@@ -980,8 +1030,7 @@ let () =
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)
     if Srcloc.debug_info then
-      Debuginfo.write
-        ?keep:(Option.map (fun l f -> Hashtbl.mem l f) live) out_dir
+      Debuginfo.write ?keep:debuginfo_keep out_dir
   with
   | Lexer.SyntaxError m ->
       Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2

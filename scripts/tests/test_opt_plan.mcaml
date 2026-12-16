@@ -13,7 +13,20 @@
                     bounds: the caller is optimized first, so the
                     helper's lo/hi reach the unroller as carriers
                     (Licm_scalar.const_of_carrier); the helper must
-                    still unroll. *)
+                    still unroll.
+
+   P2 — post-optimize re-inline round (Inline.run_post) + Ref_fold:
+     p2_dot         the dot chain (p2_dot -> dot3 clone -> its __for
+                    helper): after unrolling, both helpers are leaves,
+                    get inlined and dropped; SROA then promotes the two
+                    literals and the whole thing folds to $ret = 70 with
+                    no NBT read and no call.
+     p2_hof         a closure_spec'd HOF call: the inliner meets calls
+                    WITH a destination (ICall (Some d, ..)), whose
+                    result must be copied out of $ret.
+     p2_rf_barrier  a ref written before a call that reads it, then
+                    rewritten after: Ref_fold must keep the pre-call
+                    write (calls are barriers). *)
 
 (* --- P1: scalar LICM --- *)
 fun licm_const_inner(i: int, n: int, acc: int): int =
@@ -38,3 +51,29 @@ fun licm_unroll_loop(k: int, n: int, acc: int): int =
      licm_unroll_loop(k + 1, n, acc + !s))
 
 fun licm_unroll(): int = licm_unroll_loop(0, 5, 0)   (* 6 * (0+1+2+3+4) = 60 *)
+
+(* --- P2: post-optimize re-inline round --- *)
+fun dot3(a: arr[int, 4], b: arr[int, 4]): int =
+  let r = ref 0 in
+  for i = 0 to 4 do
+    r := !r + a[i] * b[i]
+  done;
+  !r
+
+fun p2_dot(): int =
+  let v = [| 1; 2; 3; 4 |] in
+  let w = [| 5; 6; 7; 8 |] in
+  dot3(v, w)                                         (* 70 *)
+
+fun twice(f: int -> int, x: int): int = f(f(x))
+
+fun p2_hof(): int = twice(fun (y: int) -> y * 3 + 1, 5)   (* 16 -> 49 *)
+
+fun p2_rf_inner(n: int): int =
+  let r = ref 1 in
+  r := 5;
+  for i = 0 to n do r := !r + i done;
+  r := !r * 2;
+  !r
+
+fun p2_rf_barrier(): int = p2_rf_inner(4)          (* (5 + 6) * 2 = 22 *)

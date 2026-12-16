@@ -1,0 +1,17 @@
+(* Ref_fold x tick_split regression (optimizer plan P2). Compiled by
+   tools/sim_check_opt_plan.py with MCAML_TICK_BUDGET=10, so tick_split
+   cuts big's body into __cont files run on later ticks; the checker
+   runs `other` (which reuses the $rN slots) before every scheduled
+   continuation. r must still read n + 1 = 6 at the end: a ref read
+   must never be forwarded to a $rN copy across a possible cut. *)
+val g = [| 0; 0; 0 |]
+
+fun big(n: int): int =
+  let r = ref 0 in
+  r := n;
+  g[0] := 1; g[1] := 2; g[2] := 3; g[0] := 4; g[1] := 5; g[2] := 6;
+  g[0] := 7; g[1] := 8; g[2] := 9; g[0] := 10; g[1] := 11; g[2] := 12;
+  r := !r + 1;
+  0
+
+fun other(x: int): int = x * 7 + 1

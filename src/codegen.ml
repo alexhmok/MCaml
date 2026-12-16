@@ -49,8 +49,11 @@ let reaches_back (fn_table : (string, Cfg.cfg_func) Hashtbl.t)
 (* Phase 3 front half: optimize -> loop check -> mutual tail -> regalloc.
    Split from [emit_cfg] so the 3b call-window pass can see every
    function's final slot count before any function is emitted. *)
-let prepare_cfg ?fn_table ?epilogue (cfg : Cfg.cfg_func) : unit =
-  Optimize.run ?fn_table cfg;
+let prepare_cfg ?fn_table ?epilogue ?(optimized = false)
+    (cfg : Cfg.cfg_func) : unit =
+  (* [optimized]: the P2 driver path already ran Optimize.run_core /
+     Inline.run_post / Optimize.finish on the whole table. *)
+  if not optimized then Optimize.run ?fn_table cfg;
   (* F6a/F6b: loop_detect is only meaningful post-optimize (LICM/unroll/
      SROA have already run), and this is before regalloc — exactly the
      point §13.12's F6 decision names, reusing the existing
@@ -72,6 +75,7 @@ let emit_cfg ?fn_table ?closure_layout ?clobbers (cfg : Cfg.cfg_func)
     cfg
 
 let compile_cfg_to_files
-    ?fn_table ?closure_layout ?epilogue (cfg : Cfg.cfg_func) : (string * string list) list =
-  prepare_cfg ?fn_table ?epilogue cfg;
+    ?fn_table ?closure_layout ?epilogue ?optimized (cfg : Cfg.cfg_func)
+  : (string * string list) list =
+  prepare_cfg ?fn_table ?epilogue ?optimized cfg;
   emit_cfg ?fn_table ?closure_layout cfg

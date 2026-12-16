@@ -246,3 +246,11 @@ let run (cfg : cfg_func) : bool =
     b.instrs <- new_instrs
   ) cfg.blocks;
   !changed
+
+(* [op] applied to two constants exactly as [run] would fold it (int32
+   wrap, floor division, Q16.16 arms); None where the fold is declined
+   (division by zero). Used by ref_fold for ref-destination binops. *)
+let eval_binop (op : Ast.binop) (ka : int) (kb : int) : int option =
+  match fold_binop_const M.empty (IConst ("_", 0)) "_" op ka kb with
+  | (IConst (_, k), _, true) -> Some k
+  | _ -> None

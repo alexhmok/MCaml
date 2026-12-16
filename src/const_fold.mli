@@ -53,3 +53,4 @@ val wrap32 : int -> int
 val set_const : int M.t -> Cfg.vreg -> int -> int M.t
 val rewrite_instr : int M.t -> Cfg.instr -> Cfg.instr * int M.t * bool
 val run : Cfg.cfg_func -> bool
+val eval_binop : Ast.binop -> int -> int -> int option

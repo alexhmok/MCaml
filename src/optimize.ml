@@ -63,8 +63,28 @@ let loop_pass ?fn_table (cfg : Cfg.cfg_func) : unit =
    carrier hides it from const_fold, strength reduction and the
    unroller, so every pass that wants to see the [IConst] runs first.
    [MCAML_NO_LICM_SCALAR=1] skips it. *)
-let run ?fn_table (cfg : Cfg.cfg_func) : unit =
+let run_core ?fn_table (cfg : Cfg.cfg_func) : unit =
   m3a_fixedpoint cfg;
   loop_pass ?fn_table cfg;
-  m3a_fixedpoint cfg;
+  m3a_fixedpoint cfg
+
+let run ?fn_table (cfg : Cfg.cfg_func) : unit =
+  run_core ?fn_table cfg;
+  ignore (Licm_scalar.run cfg)
+
+(* P2 driver path (main.ml, unless MCAML_NO_INLINE2=1): [run_core] on
+   every function, then [Inline.run_post] over the whole table, then
+   [finish] per function — a final SROA (the inlined callees' arrays now
+   meet their initializers, and dead helpers have left the table) and
+   M3a sweep, then scalar LICM last as in [run]. Templates are skipped
+   by every pass already. *)
+let finish ?fn_table (cfg : Cfg.cfg_func) : unit =
+  if Sroa.run ?fn_table cfg then m3a_fixedpoint cfg;
+  (* Ref_fold exposes constants M3a cannot see through a $ref_ slot;
+     M3a's folds may in turn feed more ref writes. *)
+  let i = ref 0 in
+  while !i < max_iterations && Ref_fold.run cfg do
+    incr i;
+    m3a_fixedpoint cfg
+  done;
   ignore (Licm_scalar.run cfg)
