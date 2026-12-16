@@ -336,18 +336,25 @@ let classify (cfg : cfg_func) (basics : basic_iv list)
                    defining_blk = blk } :: !derived
     end
   in
+  (* Reserved slots are never loop-invariant scalars: $ret is written
+     by every call (an ICall does not list it as a def, so a lone
+     `$ret := 0` exit write looked like a single constant def and a
+     call result `d := $ret` inside the loop was classified Inv and
+     materialized as that 0), $ref_* by any ref assignment, param_N by
+     every call's argument setup. *)
+  let classifiable d = not (Cfg.is_reserved d) in
   let step_instr blk_label instr =
     match instr with
     | IConst (d, _) ->
-        if not (Hashtbl.mem cls d) && not (multi_def d) then
+        if classifiable d && not (Hashtbl.mem cls d) && not (multi_def d) then
           Hashtbl.replace cls d Inv
     | ICopy (d, s) ->
-        if not (Hashtbl.mem cls d) && not (multi_def d) then
+        if classifiable d && not (Hashtbl.mem cls d) && not (multi_def d) then
           (match Hashtbl.find_opt cls s with
            | Some c -> Hashtbl.replace cls d c
            | None -> ())
     | IBinOp (d, op, x, y) ->
-        if not (Hashtbl.mem cls d) && not (multi_def d) then begin
+        if classifiable d && not (Hashtbl.mem cls d) && not (multi_def d) then begin
           let cx = Hashtbl.find_opt cls x in
           let cy = Hashtbl.find_opt cls y in
           let result : cls option =
@@ -793,10 +800,14 @@ let may_reenter ?fn_table (cfg : cfg_func) : bool =
       List.exists (function
         | ICall (_, h, _) -> reaches h
         | IApply _ -> true
-        | _ -> false) b.instrs) g.blocks
-    (* TTail is not followed: it is always a self tail call (cfg_build
-       emits it only for TCO'd self-recursion; monomorphize retargets
-       it to the clone), so it never leaves [g]. *)
+        | _ -> false) b.instrs
+      (* A self TTail never leaves [g], but Mutual_tail (3a) turns a
+         tail-position call to another function into [TTail (h, _)], and
+         Phase 3 often reaches [g] before this function: that jump
+         reaches [h] just like a call would. *)
+      || (match b.term with
+          | TTail (h, _) when h <> g.fname -> reaches h
+          | _ -> false)) g.blocks
   in
   Array.exists (fun (b : block) ->
     List.exists (function

@@ -57,7 +57,7 @@
         },
         {
           "name": "keyword.other.mcaml",
-          "match": "\\b(let|in|fun|val|ref|type|of|region)\\b"
+          "match": "\\b(let|in|fun|pub|val|ref|type|of|region)\\b"
         },
         {
           "name": "keyword.other.command.mcaml",

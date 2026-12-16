@@ -1,0 +1,116 @@
+(* PRODUCTION_PLAN 2a: calls through unannotated function-valued
+   parameters. Typing used to fall back to `int` for such a call (and
+   leave the parameter itself typed `int`), so a bool-returning argument
+   was a type error in `if f(x) then ...` and any call through an
+   unannotated parameter failed in knormal ("cannot call 'f'"). HM now
+   infers the arrow. Checked by tools/sim_check_hof_inference.py. *)
+
+fun is_pos (x: int) : bool = x > 0
+
+(* f : int -> bool, inferred from the call and its use as a condition. *)
+fun count_if (f, x: int) : int = if f(x) then 1 else 0
+
+(* f : int -> int *)
+fun ap_plus1 (f, x: int) : int = f(x) + 1
+
+(* Fully polymorphic: ('a -> 'b, 'a) -> 'b, used at two instances. *)
+fun ap (f, x) = f(x)
+
+(* f applied to its own result. *)
+fun twice (f, x: int) : int = f(f(x))
+
+(* An unannotated parameter forwarded to another HOF. *)
+fun forward (g, x: int) : int = ap_plus1(g, x)
+
+(* Called inside a for loop (the parameter becomes a for_lift capture). *)
+fun sum_map (f, n: int) : int =
+  let r = ref 0 in
+  for i = 0 to n do
+    r := !r + f(i)
+  done;
+  !r
+
+(* Called inside a lambda (captured by the lambda). *)
+fun compose_ap (f, g, x: int) : int =
+  let h = fun (y: int) -> f(g(y)) in
+  h(x)
+
+fun bool_named () : int =
+  count_if(is_pos(), 3) + 10 * count_if(is_pos(), -3)          (* 1 *)
+
+fun bool_lambda () : int =
+  count_if(fun (y: int) -> y = 7, 7)
+  + 10 * count_if(fun (y: int) -> y = 7, 8)                    (* 1 *)
+
+fun int_lambda () : int =
+  let k = 3 in ap_plus1(fun (y: int) -> y + k, 5)              (* 9 *)
+
+fun poly_two () : int =
+  ap(fun (y: int) -> y * 2, 21)
+  + (if ap(fun (b: bool) -> not_b(b), false) then 100 else 0)  (* 142 *)
+
+fun not_b (b: bool) : bool = if b then false else true
+
+fun twice_ok () : int = twice(fun (y: int) -> y * 3, 2)       (* 18 *)
+
+fun forward_ok () : int = forward(fun (y: int) -> y - 1, 10)  (* 10 *)
+
+fun sum_map_ok () : int = sum_map(fun (i: int) -> i * i, 4)   (* 14 *)
+
+fun compose_ok () : int =
+  compose_ap(fun (y: int) -> y + 1, fun (y: int) -> y * 10, 4) (* 41 *)
+
+(* Regression (review of PR #14): the argument of a HOF-param call in a
+   let RHS comes from a match binder or from a call to an unannotated
+   function. for_lift's pre-typing oracle sees those as `int`; it must
+   not pin the parameter to `int -> _` (the real typing finds bool). *)
+type ob = BNone | BSome of bool
+
+fun is_big (x: int) = x > 2
+
+fun pick (b: bool) : int = if b then 5 else 1
+
+fun via_match (f, o: ob) : int =
+  match o with BSome(b) -> let z = f(b) in z | BNone -> 0
+
+fun via_call (f, x: int) : int = let b = is_big(x) in let z = f(b) in z
+
+fun via_match_lambda (f, o: ob) : int =
+  let g = fun (u: int) ->
+    match o with BSome(b) -> let z = f(b) in z + u | BNone -> u
+  in g(1)
+
+fun via_call_lambda (f, n: int) : int =
+  let g = fun (u: int) -> let b = is_big(u) in let z = f(b) in z + u in
+  g(n)
+
+fun via_call_for (f, n: int) : int =
+  let r = ref 0 in
+  for i = 0 to n do
+    let b = is_big(i) in let z = f(b) in r := !r + z
+  done;
+  !r
+
+fun via_match_for (f, o: ob, n: int) : int =
+  let r = ref 0 in
+  for i = 0 to n do
+    (match o with BSome(b) -> let z = f(b) in r := !r + z | BNone -> ())
+  done;
+  !r
+
+fun oracle_ok () : int =
+  via_match(pick(), BSome(true))                  (* 5 *)
+  + 10 * via_call(pick(), 1)                      (* 1 -> 10 *)
+  + 100 * via_match_lambda(pick(), BSome(false))  (* 2 -> 200 *)
+  + 1000 * via_call_lambda(pick(), 3)             (* 8 -> 8000 *)
+  + 10000 * via_call_for(pick(), 4)               (* 1+1+1+5 = 8 -> 80000 *)
+  + 100000 * via_match_for(pick(), BSome(true), 2)  (* 10 -> 1000000 *)
+
+(* Regression (review of PR #14): a HOF param used only inside a lambda
+   stays polymorphic — the lambda helper is typed after this def, so the
+   def is re-generalized once the helper has solved its tvars. *)
+fun ap_lam (f, x) = let g = fun (u) -> f(u) in g(x)
+
+fun poly_lam_ok () : int =
+  ap_lam(fun (y: int) -> y + 1, 4)
+  + (if ap_lam(fun (b: bool) -> b, true) then 100 else 0)     (* 105 *)
