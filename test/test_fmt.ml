@@ -189,8 +189,15 @@ let includes () =
   | exception Mcfmt.Format_error _ -> ()
   | _ -> Alcotest.fail "include inside a definition must be refused"
 
+(* 4a: `pub` is not in the AST; the formatter must keep it. *)
+let pub_kept () =
+  check_fmt "pub fun kept"
+    "(* api *)\npub fun f(x:int):int = x+1\nfun g() = f(1)\npub   fun h() = 2\n"
+    "(* api *)\npub fun f(x: int): int = x + 1\nfun g() = f(1)\npub fun h() = 2\n"
+
 let suite =
   [ ("fmt", [
+      Alcotest.test_case "pub fun kept" `Quick pub_kept;
       Alcotest.test_case "random AST round trip" `Quick random_roundtrip;
       Alcotest.test_case "precedence traps" `Quick traps;
       Alcotest.test_case "layout" `Quick layout;

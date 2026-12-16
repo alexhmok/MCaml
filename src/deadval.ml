@@ -17,14 +17,12 @@
        ([Codegen_cfg.ensure_macro_helper] emits it for static reads
        and literals too) and is dropped from the emitted file list.
 
-   Scope note (why this is NOT reachability from entry points): MCaml
-   has no dead-function elimination and no explicit entry-point list —
-   every emitted function is invocable from chat, so a val referenced
-   only by a never-called library helper must still be initialized or
-   that helper would silently read empty storage when invoked. Culling
-   the MineTorch LUT case (`lib/math.mcaml` concatenated for one or
-   two helpers) therefore additionally needs an entry-rooted
-   dead-function pass; see TODO.md.
+   Scope note: without an entry set every emitted function is
+   invocable from chat, so a val referenced only by a never-called
+   library helper must still be initialized. With one (dfe.ml:
+   `-e f`, MCAML_ENTRIES, `pub fun`) main.ml passes only the
+   reachable functions' table, which is what culls the MineTorch LUT
+   case (`lib/math.mcaml` concatenated for one or two helpers).
 
    Writes (IArrSet/IArrSetStatic) count as references: a val that is
    only ever written is still runtime-touched storage. `<aid>_set`

@@ -116,10 +116,13 @@ let slot_index (s : string) : int =
   try int_of_string (String.sub s 2 (String.length s - 2))
   with _ -> max_int
 
-let write (out_dir : string) : unit =
+let write ?(keep : (string -> bool) option) (out_dir : string) : unit =
   let b = Buffer.create 4096 in
   Buffer.add_string b "{\n  \"version\": 1,\n  \"functions\": {";
   let fnames = List.rev !order in
+  (* 4a: functions dead-function elimination dropped are omitted. *)
+  let fnames =
+    match keep with None -> fnames | Some k -> List.filter k fnames in
   List.iteri (fun fi fname ->
     let slots = Hashtbl.find table fname in
     Buffer.add_string b (if fi = 0 then "\n" else ",\n");
