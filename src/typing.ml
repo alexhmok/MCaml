@@ -13,3 +13,9 @@ include Typing_unify
 include Typing_decls
 include Typing_patterns
 include Typing_infer
+
+(* Reset all typing state so a long-lived process (the language server)
+   can type one program after another. *)
+let reset () : unit =
+  Typing_core.reset_tables ();
+  Typing_unify.reset_state ()

@@ -23,3 +23,6 @@ val infer_speculative : (string * Ast.typ) list -> Ast.expr -> Ast.typ
 val type_fun_def :
   ?extra_env:(string * Ast.typ) list ->
   string -> (string * Ast.typ) list -> Ast.typ -> Ast.expr -> unit
+
+(* Clear every typing table (language server re-analysis). *)
+val reset : unit -> unit

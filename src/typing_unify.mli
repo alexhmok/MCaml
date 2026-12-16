@@ -22,3 +22,4 @@ val trailing : bool ref
 val trail : (Ast.typ option ref * Ast.typ option) list ref
 val undo_to : (Ast.typ option ref * Ast.typ option) list -> unit
 val zonk_keep : Ast.typ -> Ast.typ
+val reset_state : unit -> unit

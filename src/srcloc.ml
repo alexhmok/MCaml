@@ -132,3 +132,12 @@ let compare (a : t) (b : t) : int =
     (find 0, l.col)
   in
   Stdlib.compare (key a) (key b)
+
+(* Forget the line map, file name and error attribution (language
+   server re-analysis in one process). *)
+let reset () : unit =
+  line_map := [||];
+  default_file := "<stdin>";
+  current := None;
+  last_exn := None;
+  Hashtbl.reset derived_from

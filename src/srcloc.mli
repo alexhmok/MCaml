@@ -45,3 +45,5 @@ val is_lifted : string -> bool
 
 (* Source order (position in the include-expanded text, then column). *)
 val compare : t -> t -> int
+(* Forget line map, default file and recorded exception locations. *)
+val reset : unit -> unit
