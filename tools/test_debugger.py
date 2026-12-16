@@ -184,7 +184,7 @@ def main() -> int:
         compile_(TEST_ALL, tk, MCAML_LOOP_ITER_LIMIT="2")
         out = drive(tk, ["sum_to", "4", "0"], [
             "break 42", "run", "c", "print n", "delete", "c"])
-        if os.environ.get("MCAML_YIELD_UNWIND") == "1":
+        if os.environ.get("MCAML_YIELD_UNWIND") != "0":
             # Resumes go through the dispatcher, and the global budget
             # decides which iteration pauses (the first chain refills
             # once), so only pin the stops, a resume and the result.
@@ -221,7 +221,7 @@ def main() -> int:
         # lines after driver's call to a loop live in its segment
         # (driver__s0, or driver/s0 when nested): same frame, other file.
         rsi_line = "driver: " + ret_copy
-        if os.environ.get("MCAML_YIELD_UNWIND") == "1":
+        if os.environ.get("MCAML_YIELD_UNWIND") != "0":
             m = re.search(r"\(mdb\) rsi\n(driver(?:__s|/s)\d+): ", out)
             rsi_line = rsi_line.replace("driver", m.group(1) if m else "driver__s?", 1)
         ok &= expect_in_order("reverse step/next/continue/stepi", out, [

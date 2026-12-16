@@ -49,7 +49,10 @@ def main() -> int:
                                                           "MCAML_O0",
                                                           "MCAML_YIELD_UNWIND",
                                                           "MCAML_NO_"))},
-                                    MCAML_DEBUG_INFO="1"))
+                                    MCAML_DEBUG_INFO="1",
+                                    # the exact boundaries below pin the
+                                    # legacy tick_guard build
+                                    MCAML_YIELD_UNWIND="0"))
         if r.returncode != 0:
             print(r.stderr.decode())
             return 1

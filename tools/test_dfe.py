@@ -56,7 +56,7 @@ SHRINKS = {"__globals_init", "apply", "rt/apply"}
 # pruning can make a function stop pausing (e.g. `apply` once the lambdas
 # that loop are gone), so surviving files legitimately differ; the
 # behaviour comparison still holds.
-UNWIND = os.environ.get("MCAML_YIELD_UNWIND") == "1"
+UNWIND = os.environ.get("MCAML_YIELD_UNWIND") != "0"
 
 failures = []
 

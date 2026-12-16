@@ -120,7 +120,7 @@ def main() -> int:
     # named after that file.
     # MCAML_YIELD_UNWIND=1 has no per-loop counter to reset (one global
     # $budget, released by the outermost entry instead): results only.
-    if os.environ.get("MCAML_YIELD_UNWIND") == "1":
+    if os.environ.get("MCAML_YIELD_UNWIND") != "0":
         for _ in range(2):
             w = run("into_loop", (10,))
             check("into_loop(10)", w.scores.get("$ret", 0), 111)

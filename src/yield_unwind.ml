@@ -77,7 +77,9 @@
    using `@s`/`~` from a `cmd!` loses its executor across a pause; one
    task at a time ([U]/[R] are global). *)
 
-let enabled () = Sys.getenv_opt "MCAML_YIELD_UNWIND" = Some "1"
+(* On by default; MCAML_YIELD_UNWIND=0 keeps the legacy tick_guard (a
+   per-loop counter whose yield returns one level) for A/B. *)
+let enabled () = Sys.getenv_opt "MCAML_YIELD_UNWIND" <> Some "0"
 
 let starts_with ~prefix s =
   let lp = String.length prefix in
