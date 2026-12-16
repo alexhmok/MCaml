@@ -90,6 +90,10 @@ def main() -> int:
         print("SKIP: p2_dot shape check (a pass it relies on is disabled)")
     else:
         t = text_of(build_dir, lambda f: f == "p2_dot")
+        # MCAML_YIELD_UNWIND=1: every public entry point starts with the
+        # busy guard (`… run return run function mcaml:__busy`).
+        t = "\n".join(l for l in t.splitlines()
+                      if not l.startswith("execute if score $busy "))
         report("function mcaml:" not in t and "data get" not in t
                and "scoreboard players set $ret vars 70" in t
                and not any(f.startswith("dot3__")
@@ -105,7 +109,13 @@ def main() -> int:
             [os.path.join(REPO, "mcaml"),
              os.path.join(REPO, "scripts/tests/test_opt_plan_ticks.mcaml"),
              "-o", td], capture_output=True,
-            env=dict(os.environ, MCAML_TICK_BUDGET="10"))
+            # MCAML_YIELD_UNWIND=1: a cut pauses only when the tick's
+            # budget is spent, so spend it; `other` between ticks is then
+            # refused (busy) after writing param_0, as a player's call is.
+            env=dict(os.environ, MCAML_TICK_BUDGET="10",
+                     **({"MCAML_TICK_COMMANDS": "12"}
+                        if os.environ.get("MCAML_YIELD_UNWIND") != "0"
+                        else {})))
         if r.returncode != 0:
             report(False, "", "test_opt_plan_ticks.mcaml failed to compile")
         else:

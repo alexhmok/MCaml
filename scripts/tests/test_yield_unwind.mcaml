@@ -1,0 +1,79 @@
+(* test_yield_unwind.mcaml — MCAML_YIELD_UNWIND=1 regression program
+   (tools/test_yield_unwind.py compiles it with a tiny tick budget so
+   every loop pauses, at every call depth, and replays the schedule).
+   Each entry point mixes loops with work that must happen AFTER a
+   paused call returns: the README's wrapper hazard, live values across
+   nested calls, nested loops, for loops, a closure, both branch arms. *)
+
+(* README hazard: a wrapper plain-calls a long loop, then uses its result. *)
+fun sum_loop(i: int, n: int, acc: int): int =
+  if i > n then acc else sum_loop(i + 1, n, acc + i)
+
+fun wrapper(n: int): int =
+  let s = sum_loop(1, n, 0) in
+  s * 2 + 1
+
+(* three levels of plain calls with live values across each call *)
+fun lvl3(n: int): int = sum_loop(1, n, 0) + 7
+fun lvl2(n: int): int = let a = n * 3 in let b = lvl3(n) in a + b
+fun lvl1(n: int): int = let c = n + 100 in let d = lvl2(n) in let e = lvl2(n / 2) in c * 1000 + d - e
+
+(* nested loops: an inner loop called from an outer loop body *)
+fun inner(j: int, m: int, acc: int): int =
+  if j >= m then acc else inner(j + 1, m, acc + j * j)
+fun outer(i: int, n: int, m: int, acc: int): int =
+  if i >= n then acc else outer(i + 1, n, m, acc + inner(0, m, 0) + i)
+fun nested(n: int, m: int): int = outer(0, n, m, 0) + 1
+
+(* for loops (for_lift helpers) with a ref accumulator *)
+fun forloops(n: int, m: int): int =
+  let r = ref 0 in
+  for i = 0 to n do
+    for j = 0 to m do
+      r := !r + i * j + 1
+    done
+  done;
+  !r
+
+(* closures: a loop reached through a higher-order call *)
+fun apply_twice(f: int -> int, x: int): int = f(f(x) % 1000)
+fun hof(n: int): int = apply_twice(fun (k: int) -> sum_loop(1, n + k, 0), 3) + 5
+
+(* branches: calls in both arms, results combined after the join *)
+fun branchy(n: int): int =
+  let x = if n > 50 then sum_loop(1, n, 0) else inner(0, n, 0) in
+  let y = if n % 2 = 0 then lvl3(n) else 0 - lvl3(n) in
+  x - y
+
+(* straight-line code long enough for tick_split to cut (the test also
+   compiles with a tiny MCAML_TICK_BUDGET): the caller uses the cut
+   callee's result, which a one-level `schedule` cut never delivered *)
+fun poly(x: int): int =
+  let a = x * 3 + 1 in
+  let b = a * a - x in
+  let c = b * 2 + a in
+  let d = c - b + x * x in
+  let e = d * 3 - a in
+  let f = e + b * 2 - c in
+  let g = f * f % 10007 in
+  let h = g + d - e in
+  let i = h * 5 + a - b in
+  let j = i % 9973 + g in
+  let k = j * j % 10009 - h in
+  let l = k + i * 2 - j in
+  let m = l * 7 % 99991 + k in
+  let o = m - l + a * 2 in
+  o + j * 3
+fun poly_user(n: int): int = poly(n) * 2 + poly(n + 1) - poly(n % 7)
+
+(* recursion without a loop: non-tail self calls, a tree walk, mutual
+   tail calls; each needs a checkpoint at its entry *)
+fun fib(n: int): int = if n < 2 then n else fib(n - 1) + fib(n - 2)
+fun fib_user(n: int): int = fib(n) * 3 + 1
+fun ack_lite(m: int, n: int): int =
+  if m = 0 then n + 1
+  else if n = 0 then ack_lite(m - 1, 1)
+  else ack_lite(m - 1, ack_lite(m, n - 1))
+fun is_even(n: int): bool = if n = 0 then true else is_odd(n - 1)
+fun is_odd(n: int): bool = if n = 0 then false else is_even(n - 1)
+fun parity(n: int): int = if is_even(n) then 2 else 1

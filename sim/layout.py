@@ -59,8 +59,15 @@ def files(outdir: str) -> dict:
     return dict(sorted(found.items()))
 
 
+_RECORD = re.compile(r'(\{k:")([a-z0-9_./-]+)(")')
+
+
 def unnest_refs(text: str) -> str:
-    return _REF.sub(lambda m: m.group(1) + unnest(m.group(2)), text)
+    """Unnest `function mcaml:<path>` references and MCAML_YIELD_UNWIND
+    resume records (`{k:"<path>"}`, dispatched through a macro)."""
+    text = _REF.sub(lambda m: m.group(1) + unnest(m.group(2)), text)
+    return _RECORD.sub(lambda m: m.group(1) + unnest(m.group(2)) + m.group(3),
+                       text)
 
 
 def normalize(src: str, dst: str) -> list:

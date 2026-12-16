@@ -121,6 +121,32 @@ this file tracks the larger program of work.
   Long-running programs allocating outside a region grow without bound.
   Upgrade path per the plan: tracing GC over the same objpool IR.
 
+- **3d. Pausing at any call depth (`MCAML_YIELD_UNWIND=1`).**
+  tick_guard's yield returns one level, so a loop called from anything
+  but the top breaks its caller (README hazard, 2b), and per-loop
+  budgets let nested loops overrun a tick. The scheduler unwinds the
+  whole stack through function return values (`execute if function`),
+  resumes from continuation chains via a `__resume` dispatcher, and
+  keeps one global `$budget` per tick. Done on draft PR #37 (not merged):
+  0. rebased onto main (4a DFE, 3a mutual tail, 3b call windows, P1/P2);
+  1. one task at a time: busy guard on every entry point, `$busy` as the
+     done flag, a pause saves the `param_N` it needs (a player writes
+     them before a refused call);
+  2. tick_split cuts are conditional checkpoints (a cut used to return
+     one level: a caller got half a result);
+  3. checkpoints in recursion without a loop (non-tail, tree, mutual
+     tail): O0 stress went from 988,641 commands in one tick to 30 ticks
+     of at most 53,144 at a 60,000 budget;
+  4. pricing in vanilla's measured chain cost, callees included, and the
+     dispatcher charges each resumed record (unwinding a deep stack used
+     to run uncharged); a progress token keeps any budget live;
+  5. constant-trip loops inside self-charging units need no checkpoint;
+  6. tight loops are chained through K = 4 copies (one checkpoint per K
+     iterations): mc_test_suite commands -12%, generated lines +28%.
+  Decided (2026-12-15): no concurrency — one task at a time is the model.
+  Open: a resume runs as the server (`@s`/`~` lost across a pause);
+  recursion through closures has no checkpoint.
+
 ## 4. Scale and modularity
 
 - **4a. Entry points + dead-function elimination.** DONE (`src/dfe.ml`; `-e f`, `MCAML_ENTRIES=f,g`, `pub fun`). Add an explicit entry

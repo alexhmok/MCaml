@@ -73,7 +73,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim  # noqa: E402
 import layout  # noqa: E402
 
-_HELPER_SUFFIX = re.compile(r'(_call\d+|__body|__cont\d+|__arm\d+|__yield)$')
+_HELPER_SUFFIX = re.compile(r'(_call\d+|__body|__cont\d+|__arm\d+|__yield|__[skweu]\d+)$')
 _GUARD = re.compile(
     r'(if|unless) (score \S+ \S+ matches \S+|score \S+ \S+ [<>=!]+ \S+ \S+'
     r'|data storage \S+ \S+) ')
@@ -114,6 +114,9 @@ def base_fn(name: str) -> str:
         if b == name:
             return name
         name = b
+
+
+_HANDOFF = re.compile(r'^return run function mcaml:\S*(?:__|/)s\d+$')
 
 
 def guards_pass(world: sim.World, line: str) -> bool:
@@ -477,7 +480,10 @@ class Debugger:
         if marker is not None:
             p.pending = marker
         # Stop point: first command after a marker whose guards pass.
-        sp = p.pending is not None and guards_pass(world, line)
+        # A MCAML_YIELD_UNWIND chain handoff (`return run function
+        # mcaml:F__sN`) is plumbing, not the marked line's code.
+        sp = (p.pending is not None and not _HANDOFF.match(line)
+              and guards_pass(world, line))
         if sp:
             p.marker, p.pending = p.pending, None
         fs = self.frames()
