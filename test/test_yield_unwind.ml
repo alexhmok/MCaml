@@ -53,10 +53,12 @@ let rewrite_shape () =
          mcaml:__budget_out run return run function mcaml:loop__yield";
         "say body"; "return run function mcaml:loop" ]
       (get "loop");
-    Alcotest.(check (list string)) "caller: both sites record, release at end"
-      ([ "scoreboard players set $r0 vars 1";
-         "execute if function mcaml:f_call1 run " ^ record "f__k0";
-         "say after1"; site3; "say after2" ] @ release)
+    (* Chain, not copy: f stops after its first site and hands off;
+       the rest (and the release) lives only in the segments. *)
+    Alcotest.(check (list string)) "caller: first site, then hand off"
+      [ "scoreboard players set $r0 vars 1";
+        "execute if function mcaml:f_call1 run " ^ record "f__k0";
+        "return run function mcaml:f__s0" ]
       (get "f");
     Alcotest.(check (list string)) "helper only propagates"
       ([ "data modify storage mcaml:stk frames append value {}";

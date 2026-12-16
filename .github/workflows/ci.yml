@@ -105,3 +105,18 @@ jobs:
         run: python3 tools/verify_canary.py
         env:
           MCAML_YIELD_UNWIND: "1"
+
+      # The scheduler with every layout flag, and unoptimized (O0 builds
+      # run long enough that whole suites pause and finish on later ticks).
+      - name: Canary (MCAML_YIELD_UNWIND=1 MCAML_OUTLINE_ARMS=1 MCAML_NESTED_FILES=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_YIELD_UNWIND: "1"
+          MCAML_OUTLINE_ARMS: "1"
+          MCAML_NESTED_FILES: "1"
+
+      - name: Canary (MCAML_YIELD_UNWIND=1 MCAML_O0=1)
+        run: python3 tools/verify_canary.py
+        env:
+          MCAML_YIELD_UNWIND: "1"
+          MCAML_O0: "1"

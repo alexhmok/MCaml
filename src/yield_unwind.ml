@@ -38,8 +38,13 @@
       guarded lines, so "the rest of F after call site j" is just the
       lines after it. They are cut into segments [F__s<j>] — lines up
       to and including the next call site, then
-      `return run function mcaml:F__s<j+1>` — so every line is copied
-      once, not once per call site. A call through a save/restore
+      `return run function mcaml:F__s<j+1>`. F itself is the head of
+      the same chain: its lines up to and including the first site,
+      then `return run function mcaml:F__s<first>`. So no line exists
+      twice; the normal path pays one handoff command per site it
+      passes (a site calls a function that loops, so this is noise:
+      +0.12% commands on the heaviest canary suite, versus +10-18%
+      generated lines when F kept a full copy). A call through a save/restore
       helper ([F_call<N>]) is resumed by [F__k<j>]: the helper's restore
       lines, then the segment. On the yield path the helper does not
       restore or pop: its frame stays on [mcaml:stk frames] for [F__k<j>].
@@ -412,7 +417,19 @@ let rewrite ~(public_targets : string list)
               in
               extra := (seg_name j, body @ handoff) :: !extra
             end) sites;
-        (n, Array.to_list rewritten)
+        (* Chain, not copy: F itself stops after its first site and
+           hands off to that site's segment, so every line after it
+           exists once (in its segment) instead of twice. The normal
+           path pays one handoff per site passed; measured +0.12%
+           commands at most on the heavy canary suites. *)
+        let main =
+          if is_helper n || nsites = 0 || not (rest_nonempty 0) then
+            Array.to_list rewritten
+          else
+            Array.to_list (Array.sub rewritten 0 (sites.(0) + 1))
+            @ [ "return run function mcaml:" ^ seg_name 0 ]
+        in
+        (n, main)
       end) files
     in
     out @ List.rev !extra @ runtime_files ()
