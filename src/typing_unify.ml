@@ -12,13 +12,32 @@ open Typing_core
    returns a typ whose HEAD constructor is never a bound TVar (an
    unbound TVar can still appear, and bound TVars may survive deeper
    inside — use [zonk_default] when a fully-concrete typ is required). *)
+(* Undo trail (PRODUCTION_PLAN 1d): while [trailing] is set, every
+   write to a tvar (a binding in [unify] or a path compression in
+   [resolve]) records the ref's previous contents, so the driver can
+   roll back everything a failed def's inference did ([undo_to]).
+   Bookkeeping only: it never changes what is bound. *)
+let trailing = ref false
+let trail : (typ option ref * typ option) list ref = ref []
+
+let set_tvar (r : typ option ref) (v : typ option) : unit =
+  if !trailing then trail := (r, !r) :: !trail;
+  r := v
+
+let undo_to (mark : (typ option ref * typ option) list) : unit =
+  while !trail != mark do
+    match !trail with
+    | (r, old) :: rest -> r := old; trail := rest
+    | [] -> failwith "internal error: typing undo trail underflow"
+  done
+
 let rec resolve (t : typ) : typ =
   match t with
   | TVar r ->
       (match !r with
        | Some t' ->
            let t'' = resolve t' in
-           r := Some t'';
+           if t'' != t' then set_tvar r (Some t'');
            t''
        | None -> t)
   | _ -> t
@@ -27,8 +46,8 @@ let fresh_tvar () : typ = TVar (ref None)
 
 (* Stable display names for unbound tvars ('a, 'b, ... then 't26, ...)
    keyed by ref identity, so one error message naming two types renders
-   a shared tvar consistently. Compilation aborts on the first Error,
-   so the table never grows meaningfully. *)
+   a shared tvar consistently. Compilation reports at most one Error
+   per def, so the table never grows meaningfully. *)
 let tvar_names : (typ option ref * string) list ref = ref []
 
 let tvar_name (r : typ option ref) : string =
@@ -137,7 +156,7 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
               (int/float/bool/list/tuple/ADT); annotate the parameter \
               explicitly" kind))
        | None -> ());
-      r := Some t
+      set_tvar r (Some t)
   | TInt, TInt | TFloat, TFloat | TBool, TBool | TUnit, TUnit
   | TSelector, TSelector | TPos, TPos -> ()
   | TList a, TList b -> unify a b
@@ -190,6 +209,22 @@ let rec zonk_default (t : typ) : typ =
   | TTuple ts -> TTuple (List.map zonk_default ts)
   | TAdt (n, args) -> TAdt (n, List.map zonk_default args)
   | TFun (ps, ret) -> TFun (List.map zonk_default ps, zonk_default ret)
+  | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
+
+(* Like [zonk_default] but leaves unbound tvars in place (shared, not
+   copied or defaulted): a snapshot of what a typ currently resolves to,
+   independent of the bindings an [undo_to] is about to roll back. *)
+let rec zonk_keep (t : typ) : typ =
+  match resolve t with
+  | TVar _ as v -> v
+  | TList t -> TList (zonk_keep t)
+  | TArrDyn t -> TArrDyn (zonk_keep t)
+  | TRef t -> TRef (zonk_keep t)
+  | TArrStatic (t, n) -> TArrStatic (zonk_keep t, n)
+  | TMat (t, m, n) -> TMat (zonk_keep t, m, n)
+  | TTuple ts -> TTuple (List.map zonk_keep ts)
+  | TAdt (n, args) -> TAdt (n, List.map zonk_keep args)
+  | TFun (ps, ret) -> TFun (List.map zonk_keep ps, zonk_keep ret)
   | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
 
 (* ---- Schemes (§13.10 decision 2: env-side, typ stays scheme-free) --- *)

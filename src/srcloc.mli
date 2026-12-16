@@ -25,6 +25,10 @@ val with_loc : t -> (unit -> 'a) -> 'a
 (* Location recorded for this exact (physically equal) exception value. *)
 val loc_of_exn : exn -> t option
 
+(* Run [f] without disturbing the recorded location of the exception
+   currently being handled (for speculative re-checks). *)
+val keep_last_exn : (unit -> 'a) -> 'a
+
 (* MCAML_DEBUG_INFO=1: emit source-line markers (see srcloc.ml). *)
 val debug_info : bool
 
@@ -38,3 +42,6 @@ val register_derived : derived:string -> from:string -> derivation -> unit
 val user_var : string -> string
 val user_fun : string -> string
 val is_lifted : string -> bool
+
+(* Source order (position in the include-expanded text, then column). *)
+val compare : t -> t -> int

@@ -242,7 +242,7 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       (* Infer the type of e1 in the current env for threading. Typing
          errors are surfaced when main.ml later runs typing on the result. *)
       let tx =
-        try Typing.infer (M.bindings env) e1
+        try Typing.infer_speculative (M.bindings env) e1
         with Typing.Error _ -> TInt
       in
       let env' = M.add x tx env in

@@ -54,6 +54,15 @@ this file tracks the larger program of work.
 - **1d. One error per run.** No error recovery: typing stops at the first
   error. Collecting per-function errors (type each def independently,
   report all) is cheap and helps the LSP (6d).
+  _Done (branch `lane/1d-multi-errors`): alpha, typing and knormal/CFG
+  lowering each run on every def and report, per user function, its
+  earliest error by position among the def and the helpers lifted out
+  of it, sorted by location (exit 2, no files). A def that fails to type
+  is rolled back (undo trail) and gets a scheme keeping only its fully
+  written annotations (or none, when the body types without them), and
+  for_lift's typing oracle no longer keeps bindings, so callers report
+  no follow-on errors. Whole-program phases (parse, for_lift,
+  build_sigs, codegen) still stop at the first error._
 - **1e. Warnings.** No warning channel at all (unused bindings, unused
   match arms beyond redundancy errors, shadowing). Add once 1d exists.
 
