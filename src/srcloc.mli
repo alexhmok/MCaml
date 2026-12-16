@@ -27,3 +27,14 @@ val loc_of_exn : exn -> t option
 
 (* MCAML_DEBUG_INFO=1: emit source-line markers (see srcloc.ml). *)
 val debug_info : bool
+
+(* Source-facing names for messages: [user_var "x_3" = "x"] (alpha's
+   suffix); [user_fun] maps a compiler-made function to the user
+   function it was derived from (by recorded provenance, see
+   [register_derived]); [is_lifted] holds for a for-loop body or lambda
+   helper (or a clone of one). *)
+type derivation = Lifted | Clone
+val register_derived : derived:string -> from:string -> derivation -> unit
+val user_var : string -> string
+val user_fun : string -> string
+val is_lifted : string -> bool

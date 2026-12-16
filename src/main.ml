@@ -149,21 +149,24 @@ let collect_globals program : (string * typ * int list) list =
                 if scaled < -2147483648.0 || scaled > 2147483647.0 then
                   failwith
                     (Printf.sprintf
-                       "mcaml: global val %s: float literal %g out of \
-                        Q16.16 range" name f);
+                       "global val '%s': float literal %g is out of \
+                        range: floats are Q16.16 fixed point and must \
+                        lie in [-32768, 32768)" name f);
                 int_of_float scaled
             | _ ->
                 failwith
                   (Printf.sprintf
-                     "mcaml: global val %s: element is not an int/float \
-                      literal (v1 supports constant literals only)" name)
+                     "global val '%s': every element must be an int or \
+                      float literal — computed elements are not \
+                      supported in a top-level val" name)
           ) elems in
           Some (name, TArrStatic (elt_ty, List.length ints), ints)
       | Val (name, _) ->
           failwith
             (Printf.sprintf
-               "mcaml: global val %s: RHS must be an array literal \
-                `[| ... |]` in v1" name)
+               "global val '%s': a top-level val must be an array \
+                literal `[| ... |]` of int or float literals — for any \
+                other value, use a function" name)
       | Fun _ | TypeDecl _ | RecordDecl _ -> None
     ) program
   in
@@ -484,13 +487,28 @@ let compute_entry_info fn_table closure_layout
             | Cfg.IRegionEnter _ | Cfg.IRegionExit _ -> true
             | _ -> false) b.Cfg.instrs) cfg.Cfg.blocks
       in
-      if contains_region && Hashtbl.mem called_by_other name then
+      if contains_region && Srcloc.is_lifted name then
+        (* A for-loop body or lambda is compiled to a helper that its
+           enclosing function calls — directly, or through the apply
+           dispatcher when the closure is not specialized (MCAML_O0,
+           escaping closures), which [called_by_other] does not see.
+           Either way it is never an entry point; say what the user
+           actually wrote. *)
         failwith
           (Printf.sprintf
-             "mcaml: function %s contains a region block but is called \
-              by another function; regions are only permitted in \
-              public-entry-point functions in v1 (DYNMEM_PLAN §C5)"
-             name)
+             "in function '%s': region (fun () -> ...) cannot appear \
+              inside a for-loop body or a lambda — put the region \
+              around the whole loop (or the code using the lambda) \
+              instead"
+             (Srcloc.user_fun name))
+      else if contains_region && Hashtbl.mem called_by_other name then
+        failwith
+          (Printf.sprintf
+             "function '%s' uses region (fun () -> ...) but is called \
+              by another function; for now a region may only appear in \
+              an entry-point function (one that no other function \
+              calls) — move the region into the caller"
+             (Srcloc.user_fun name))
     end) fn_table;
   (!any_dyn_heap_use, is_public_entry)
 
@@ -871,8 +889,10 @@ let () =
         Printf.eprintf "%sParser Error: unexpected '%s'\n"
           (at (lex_loc ())) tok;
       exit 2
-  (* Internal pipeline errors (reserved names, unsupported v1 shapes,
-     codegen invariant violations) are raised with [failwith]. Without
+  (* Pipeline errors past typing (reserved names, unsupported shapes,
+     codegen invariant violations) are raised with [failwith]: user-
+     reachable ones in plain language about the program, compiler bugs
+     prefixed "internal error:" (PRODUCTION_PLAN 1c). Without
      this arm they still exit nonzero (OCaml's uncaught-exception exit
      is 2) but print a "Fatal error: exception Failure(...)" backtrace
      line; catch them for a clean one-line message and the same code. *)

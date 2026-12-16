@@ -493,7 +493,7 @@ let rec infer env e =
         | Some sig_ -> sig_
         | None ->
             raise (Error (Printf.sprintf
-              "internal: closure-lifted helper %s has no signature — \
+              "internal error: closure-lifted helper %s has no signature — \
                this is a compiler bug" fname))
       in
       let n_caps = List.length caps in
@@ -501,7 +501,7 @@ let rec infer env e =
         try split_at n_caps param_types
         with Error _ ->
           raise (Error (Printf.sprintf
-            "internal: closure-lifted helper %s has fewer params (%d) \
+            "internal error: closure-lifted helper %s has fewer params (%d) \
              than captured values (%d) — this is a compiler bug"
             fname (List.length param_types) n_caps))
       in

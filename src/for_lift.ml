@@ -26,7 +26,9 @@ module M = Map.Make (String)
 let counter = ref 0
 let fresh_name parent =
   incr counter;
-  Printf.sprintf "%s__for%d" parent !counter
+  let n = Printf.sprintf "%s__for%d" parent !counter in
+  Srcloc.register_derived ~derived:n ~from:parent Srcloc.Lifted;
+  n
 
 let fresh_hi_name () =
   incr counter;
@@ -42,7 +44,9 @@ let fresh_hi_name () =
    [ref_captures] below), which is why typing needs the side table. *)
 let fresh_lambda_name parent =
   incr counter;
-  Printf.sprintf "%s__lam%d" parent !counter
+  let n = Printf.sprintf "%s__lam%d" parent !counter in
+  Srcloc.register_derived ~derived:n ~from:parent Srcloc.Lifted;
+  n
 
 (* Ref-typed free variables captured by each __lam helper, keyed by
    helper name. Refs are filtered out of a helper's params by
