@@ -108,21 +108,29 @@ def main() -> int:
     # file is loop_then itself, or loop_then__body when the loop has a
     # preheader (LICM/SR/scalar-LICM wrapper split); its counter is
     # named after that file.
-    paths = layout.files(sim.DIR)          # flat name -> path (nested-aware)
-    gfile = next(f for f in ("loop_then__body", "loop_then")
-                 if f in paths
-                 and any("$tick_iters_" in l for l in sim.load(paths[f])))
-    counter = f"$tick_iters_{gfile}"
-    for _ in range(2):
-        w = run("into_loop", (10,))
-        check("into_loop(10)", w.scores.get("$ret", 0), 111)
-        check(f"into_loop(10) {counter} set during the loop",
-              counter in w.scores, True)
-        check(f"into_loop(10) {counter} after exit",
-              w.scores.get(counter, 0), 0)
-    entry = sim.load(paths[gfile])
-    check(f"{gfile} entry file ends with its budget reset",
-          entry[-1].startswith(f"scoreboard players set {counter} vars 0"), True)
+    # MCAML_YIELD_UNWIND=1 has no per-loop counter to reset (one global
+    # $budget, released by the outermost entry instead): results only.
+    if os.environ.get("MCAML_YIELD_UNWIND") == "1":
+        for _ in range(2):
+            w = run("into_loop", (10,))
+            check("into_loop(10)", w.scores.get("$ret", 0), 111)
+    else:
+        paths = layout.files(sim.DIR)      # flat name -> path (nested-aware)
+        gfile = next(f for f in ("loop_then__body", "loop_then")
+                     if f in paths
+                     and any("$tick_iters_" in l for l in sim.load(paths[f])))
+        counter = f"$tick_iters_{gfile}"
+        for _ in range(2):
+            w = run("into_loop", (10,))
+            check("into_loop(10)", w.scores.get("$ret", 0), 111)
+            check(f"into_loop(10) {counter} set during the loop",
+                  counter in w.scores, True)
+            check(f"into_loop(10) {counter} after exit",
+                  w.scores.get(counter, 0), 0)
+        entry = sim.load(paths[gfile])
+        check(f"{gfile} entry file ends with its budget reset",
+              entry[-1].startswith(f"scoreboard players set {counter} vars 0"),
+              True)
 
     # A for-loop in tail position still unrolls (regression: Mutual_tail
     # turned the helper call into a TTail before the unroller looked for
@@ -131,7 +139,9 @@ def main() -> int:
     check("for_tail says (0 to 3: 3 iterations)", w.say.count("tail loop"), 3)
     guarded = sorted(flat for flat, path in layout.files(sim.DIR).items()
                      if flat.startswith("for_tail__for") and any(
-                         "$tick_iters_" in l for l in sim.load(path)))
+                         "$tick_iters_" in l
+                         or l.startswith("scoreboard players remove $budget ")
+                         for l in sim.load(path)))
     if os.environ.get("MCAML_O0") == "1" or os.environ.get("MCAML_NO_UNROLL") == "1":
         print("   (unroller disabled: for_tail unroll check skipped)")
     else:
