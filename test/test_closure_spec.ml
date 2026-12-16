@@ -95,8 +95,11 @@ let check_cross_function () =
     (List.mem (ICall (None, clone_name, [ "y"; "a" ])) (all_instrs c));
   Alcotest.(check bool) "clone params: y then capture" true
     (List.map snd clone.params = [ Ast.TInt; Ast.TInt ]);
+  Alcotest.(check bool) "clone copies the capture out of param_1 at entry"
+    true
+    (List.mem (ICopy ("$cap_param_1", "param_1")) (all_instrs clone));
   Alcotest.(check bool) "clone calls the lambda directly" true
-    (List.mem (ICall (Some "r", "main__lam1", [ "param_1"; "yv" ]))
+    (List.mem (ICall (Some "r", "main__lam1", [ "$cap_param_1"; "yv" ]))
        (all_instrs clone));
   Alcotest.(check bool) "clone has no IApply" false (applies clone);
   Alcotest.(check bool) "clone reads y from renumbered param_0" true

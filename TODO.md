@@ -89,8 +89,9 @@ complement (and `Math.floorDiv(MIN_INT, -1)` returns `MIN_INT`), so
 wrapping is exactly what vanilla computes; it is deterministic, keeps
 the fold profitable, and the old FMult/FDiv decline-on-overflow guards
 were replaced by the same wrap. Inferred from Java int semantics of
-the vanilla scoreboard implementation; flagged for in-game spot-check
-alongside the next MANUAL_TEST run. `sim.py` wraps identically in its
+the vanilla scoreboard implementation; CONFIRMED on a vanilla 26.3
+server 2026-12-08 (`verify/tests/int32_wrap.mcaml`, MANUAL_TEST step 8:
+also `MIN_INT % -1 = 0`). `sim.py` wraps identically in its
 `+= -= *= /=` / `add`/`remove` handlers so it stays a faithful oracle.
 Pinned by `test/test_const_fold.ml` wrap suites (fold path) and an
 opt-vs-O0 sim parity check (2000000000+2000000000 → -294967296 both

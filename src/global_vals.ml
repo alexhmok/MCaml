@@ -1,6 +1,6 @@
 (* global_vals.ml — top-level `val` collection, shared by main.ml and the
    language server (lsp/analysis.ml), which must reject the same programs.
-   Moved verbatim from main.ml. *)
+   Moved from main.ml. *)
 open Ast
 
 (* Phase G: collect top-level `val` definitions as globals. v1 scope:
@@ -42,21 +42,24 @@ let collect program : (string * typ * int list) list =
                 if scaled < -2147483648.0 || scaled > 2147483647.0 then
                   failwith
                     (Printf.sprintf
-                       "mcaml: global val %s: float literal %g out of \
-                        Q16.16 range" name f);
+                       "global val '%s': float literal %g is out of \
+                        range: floats are Q16.16 fixed point and must \
+                        lie in [-32768, 32768)" name f);
                 int_of_float scaled
             | _ ->
                 failwith
                   (Printf.sprintf
-                     "mcaml: global val %s: element is not an int/float \
-                      literal (v1 supports constant literals only)" name)
+                     "global val '%s': every element must be an int or \
+                      float literal — computed elements are not \
+                      supported in a top-level val" name)
           ) elems in
           Some (name, TArrStatic (elt_ty, List.length ints), ints)
       | Val (name, _) ->
           failwith
             (Printf.sprintf
-               "mcaml: global val %s: RHS must be an array literal \
-                `[| ... |]` in v1" name)
+               "global val '%s': a top-level val must be an array \
+                literal `[| ... |]` of int or float literals — for any \
+                other value, use a function" name)
       | Fun _ | TypeDecl _ | RecordDecl _ -> None
     ) program
   in
@@ -67,4 +70,3 @@ let collect program : (string * typ * int list) list =
     Knormal.register_global_array name aid length
   ) globals;
   globals
-

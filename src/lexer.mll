@@ -16,6 +16,13 @@
         lexbuf.lex_curr_p <-
           { pos with pos_lnum = pos.pos_lnum + 1; pos_bol = start + k + 1 })
       s
+
+  (* Formatter side channel (mcamlfmt): when [record_comments] is set,
+     every comment is appended to [comments] (reverse order) as
+     (start offset, end offset, full text including the delimiters).
+     Tokens are unaffected; the compiler leaves recording off. *)
+  let record_comments = ref false
+  let comments : (int * int * string) list ref = ref []
 }
 
 let white = [' ' '\t']+
@@ -34,7 +41,10 @@ rule read = parse
   | newline  { next_line lexbuf; read lexbuf }
   
   (* FIX: Ignore comments *)
-  | "(*"     { read_comment lexbuf }
+  | "(*"     { let start = Lexing.lexeme_start lexbuf in
+               let buf = Buffer.create 64 in
+               Buffer.add_string buf "(*";
+               read_comment start buf lexbuf }
 
   | int      { INT (int_of_string (Lexing.lexeme lexbuf)) }
   | float    { FLOAT (float_of_string (Lexing.lexeme lexbuf)) }
@@ -139,8 +149,15 @@ and read_string buf = parse
   | eof { raise (SyntaxError ("String not terminated")) }
 
 (* FIX: Comment Reader (Recursive) *)
-and read_comment = parse
-  | "*)"     { read lexbuf }
-  | newline  { next_line lexbuf; read_comment lexbuf }
-  | _        { read_comment lexbuf }
+and read_comment start buf = parse
+  | "*)"     { if !record_comments then begin
+                 Buffer.add_string buf "*)";
+                 comments := (start, Lexing.lexeme_end lexbuf,
+                              Buffer.contents buf) :: !comments
+               end;
+               read lexbuf }
+  | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               next_line lexbuf; read_comment start buf lexbuf }
+  | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               read_comment start buf lexbuf }
   | eof      { raise (SyntaxError ("Comment not terminated")) }

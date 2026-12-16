@@ -74,6 +74,11 @@ then load parameter values `/scoreboard players set param_0 vars n`, `/scoreboar
 
 ## Language reference
 
+This section is a tour. The full semantics — evaluation order,
+integer and float edge cases, every restriction, the runtime ABI and
+tick behaviour, each rule tied to the test that pins it — are in
+[docs/SPEC.md](docs/SPEC.md).
+
 A program is a sequence of top-level declarations, read from stdin:
 `type` declarations, `val` globals, and `fun` definitions. Declarations
 must appear before use (source order matters for types and for
@@ -535,7 +540,8 @@ and modulo are floor-semantics, exactly matching scoreboard `/=` and
 the same rules, so folded and runtime results always agree.
 
 **Known hazard: calling a long-running loop from a wrapper.** When a
-tick_guard-instrumented loop yields mid-run (`schedule … 1t; return 0`),
+tick_guard-instrumented loop yields mid-run (`return run function <f>__yield`,
+which schedules the loop for the next tick),
 Minecraft returns control to the *immediate caller* — one level, not
 the whole chain. A wrapper entry point that plain-calls such a loop
 therefore resumes right away: it reads a partial `$ret`, and — worse —

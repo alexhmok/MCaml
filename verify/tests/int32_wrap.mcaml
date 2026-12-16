@@ -1,0 +1,40 @@
+(* int32 wrap of scoreboard arithmetic, folded and at run time.
+   Expected values measured on a vanilla 26.3 server (2026-12-08): `+= -=
+   *=` wrap two's-complement, MIN_INT / -1 = MIN_INT, MIN_INT % -1 = 0.
+   `wrap_check` returns the number of wrong results (0 = all agree):
+
+     ./mcaml verify/tests/int32_wrap.mcaml -o OUT
+     python3 verify/diff_server.py suite OUT --entry wrap_check
+
+   The k_* functions compute on literals (const_fold folds them); the
+   r_* functions compute on parameters (scoreboard ops at run time). *)
+
+fun min_int(u: unit): int = 0 - 2147483647 - 1
+
+fun k_add(u: unit): int = let x = 2147483647 + 1 in x + 0
+fun k_sub(u: unit): int = let m = 0 - 2147483647 - 1 in let x = m - 1 in x + 0
+fun k_mul(u: unit): int = let x = 123456789 * 987654321 in x + 0
+fun k_mul2(u: unit): int = let x = 2147483647 * 2 in x + 0
+fun k_div(u: unit): int = let m = 0 - 2147483647 - 1 in let x = m / (0 - 1) in x + 0
+fun k_mod(u: unit): int = let m = 0 - 2147483647 - 1 in let x = m % (0 - 1) in x + 0
+
+fun r_add(a: int, b: int): int = a + b
+fun r_sub(a: int, b: int): int = a - b
+fun r_mul(a: int, b: int): int = a * b
+fun r_div(a: int, b: int): int = a / b
+fun r_mod(a: int, b: int): int = a % b
+
+fun bad(got: int, want: int): int = if got = want then 0 else 1
+
+fun wrap_check(u: unit): int =
+  let mn = min_int(()) in
+  bad(k_add(()), mn) + bad(k_sub(()), 2147483647)
+  + bad(k_mul(()), 0 - 67153019) + bad(k_mul2(()), 0 - 2)
+  + bad(k_div(()), mn) + bad(k_mod(()), 0)
+  + bad(r_add(2147483647, 1), mn) + bad(r_add(mn, 0 - 1), 2147483647)
+  + bad(r_sub(mn, 1), 2147483647) + bad(r_sub(2147483647, 0 - 1), mn)
+  + bad(r_mul(2147483647, 2), 0 - 2) + bad(r_mul(mn, 0 - 1), mn)
+  + bad(r_mul(65536, 65536), 0) + bad(r_mul(123456789, 987654321), 0 - 67153019)
+  + bad(r_div(mn, 0 - 1), mn) + bad(r_mod(mn, 0 - 1), 0)
+  + bad(r_div(0 - 7, 2), 0 - 4) + bad(r_mod(0 - 7, 3), 2)
+  + bad(r_mod(7, 0 - 3), 0 - 2)

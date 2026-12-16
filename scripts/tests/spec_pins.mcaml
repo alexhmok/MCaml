@@ -1,0 +1,158 @@
+(* spec_pins.mcaml — pins for docs/SPEC.md rules that no other suite
+   covered. Every entry point returns int (the §4.4 public-entry
+   contract) and is checked by tools/sim_check_spec.py, which also
+   carries the spec's compile-time REJECTION probes (they cannot live
+   here because this file must compile). Each entry is cited from
+   docs/SPEC.md by name; keep the two in sync. *)
+
+val sp_gv = [| 10; 20 |]
+
+fun sp_f3 (a: int, b: int, c: int) : int = a * 100 + b * 10 + c
+
+(* SPEC §6.1: binary operands evaluate left to right. *)
+fun sp01_eval_order_binop () : int =
+  let r = ref 0 in
+  let _ = (r := !r * 10 + 1; !r) + (r := !r * 10 + 2; !r) in
+  !r                                          (* 12, not 21 *)
+
+(* SPEC §6.1: call arguments evaluate left to right. *)
+fun sp02_eval_order_args () : int =
+  let r = ref 0 in
+  sp_f3((r := !r + 1; !r), (r := !r + 1; !r), (r := !r + 1; !r))   (* 123 *)
+
+(* SPEC §8: && and || are strict (both operands always run). *)
+fun sp03_and_strict () : int =
+  let r = ref 0 in
+  let _ = false && (r := 1; true) in
+  !r                                          (* 1 *)
+
+fun sp04_or_strict () : int =
+  let r = ref 0 in
+  let _ = true || (r := 1; true) in
+  !r                                          (* 1 *)
+
+(* SPEC §7.3: division / modulo by zero leave the dividend unchanged,
+   with operands hidden in a darr and with constant operands. *)
+fun sp05_div_zero_runtime () : int =
+  let d = array_make(2, 0) in
+  array_set(d, 0, 7);
+  array_get(d, 0) / array_get(d, 1)           (* 7 *)
+
+fun sp06_mod_zero_runtime () : int =
+  let d = array_make(2, 0) in
+  array_set(d, 0, -7);
+  array_get(d, 0) % array_get(d, 1)           (* -7 *)
+
+(* Constant operands: const_fold declines a zero divisor, so the runtime
+   rule applies. The `let` matters: a binop whose destination is $ret
+   is never folded (reserved destination), so bind first to give
+   const_fold the chance (sp10 shows it does fold there). *)
+fun sp07_div_zero_const () : int = let v = 7 / 0 in v + 1        (* 8 *)
+
+fun sp08_mod_zero_const () : int = let v = (-7) % 0 in v + 1     (* -6 *)
+
+(* SPEC §7.2: 32-bit two's-complement wrap, runtime and folded. *)
+fun sp09_wrap_runtime () : int =
+  let d = array_make(1, 0) in
+  array_set(d, 0, 2000000000);
+  array_get(d, 0) + array_get(d, 0)           (* -294967296 *)
+
+fun sp10_wrap_folded () : int =
+  let v = 2000000000 + 2000000000 in v + 1   (* -294967295 *)
+
+fun sp11_min_div_neg1_runtime () : int =
+  let d = array_make(2, 0) in
+  array_set(d, 0, -2147483648);
+  array_set(d, 1, -1);
+  array_get(d, 0) / array_get(d, 1)           (* -2147483648 *)
+
+(* SPEC §11: `for` evaluates its upper bound once; lo >= hi runs zero
+   iterations. *)
+fun sp12_for_hi_once () : int =
+  let r = ref 3 in
+  let c = ref 0 in
+  for i = 0 to (r := !r + 1; !r) do c := !c + 1 done;
+  !c * 100 + !r                               (* 404 *)
+
+fun sp13_for_lo_above_hi () : int =
+  let c = ref 0 in
+  for i = 5 to 0 do c := !c + 1 done;
+  !c                                          (* 0 *)
+
+(* SPEC §16: to_int floors (it is `/ 65536`), literals round to
+   nearest. *)
+fun sp14_to_int_floor () : int =
+  let d = array_make(1, 0) in
+  array_set(d, 0, raw_of_float(-2.5));
+  to_int(float_of_raw(array_get(d, 0)))       (* -3 *)
+
+fun sp15_float_literal_round () : int =
+  raw_of_float(1.000008)                      (* 65536.52 -> 65537 *)
+
+(* SPEC §2.3: `x-1` is binary minus; unary minus binds tighter than *. *)
+fun sp16_unary_minus () : int =
+  let x = 5 in
+  (x-1) * 1000 + (0 - (-x * 2))               (* 4010 *)
+
+(* SPEC §19.1: refs live in $ref_<name>_<N> slots (checker inspects
+   the slot after the run). *)
+fun sp17_ref_slot () : int =
+  let result = ref 0 in
+  result := 42;
+  !result                                     (* 42 *)
+
+(* SPEC §13: global vals are mutable storage initialized once at load;
+   writes persist across calls (checker calls this twice). *)
+fun sp18_global_persists () : int =
+  sp_gv[0] := sp_gv[0] + 1;
+  sp_gv[0]                                    (* 11, then 12 *)
+
+(* SPEC §18: selector and position literals are inert values. *)
+fun sp19_sel_pos_inert () : int =
+  let s = @e[type=cow] in
+  let p = <~, ~1, ^-2> in
+  7                                           (* 7 *)
+
+(* SPEC §19.2: [] is the handle -1; bool/float results are raw ints. *)
+fun sp20_nil_handle () : int list = []        (* -1 *)
+
+fun sp21_bool_true () : bool = 3 > 2          (* 1 *)
+
+fun sp22_float_raw () : float = 3.0           (* 196608 *)
+
+(* SPEC §12: negative int-literal patterns. *)
+fun sp23_neg_int_pattern () : int =
+  let d = array_make(1, 0) in
+  array_set(d, 0, -3);
+  match array_get(d, 0) with
+  | 3 -> 1
+  | -3 -> 2
+  | _ -> 3                                    (* 2 *)
+
+(* SPEC §17: cmd! emits its string verbatim (after \" \\ escapes), and
+   inside an if-arm it runs only when the arm is taken. *)
+fun sp24_cmd_verbatim () : int =
+  cmd! "say a\"b\\c";
+  (if 1 > 2 then cmd! "say never" else cmd! "say taken");
+  cmd! "scoreboard players set $sp_cmd vars 9";
+  0
+
+(* SPEC §9: a ref is ONE statically allocated slot per binding site,
+   not a fresh cell per evaluation (divergence from OCaml). Recursive
+   activations share it, and so do closures minted by one factory. *)
+fun sp_ref_rec (n: int) : int =
+  let r = ref n in
+  (if n > 0 then (let _ = sp_ref_rec(n - 1) in ()) else ());
+  !r
+
+fun sp25_ref_shared_by_recursion () : int = sp_ref_rec(3)   (* 0, OCaml: 3 *)
+
+fun sp_mk_counter (k: int) : int -> int =
+  let r = ref k in
+  fun (x: int) -> (r := !r + x; !r)
+
+fun sp26_ref_shared_by_factory () : int =
+  let a = sp_mk_counter(10) in
+  let b = sp_mk_counter(100) in
+  let _ = a(1) in
+  b(1)                                        (* 102, OCaml: 101 *)

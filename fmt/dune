@@ -1,0 +1,7 @@
+; mcamlfmt — source formatter (PRODUCTION_PLAN 6f). The logic lives in
+; src/mcfmt.ml (library mcaml) so tests can link it; this is the CLI.
+(executable
+ (name mcamlfmt)
+ (modules mcamlfmt)
+ (libraries mcaml)
+ (flags (-g)))

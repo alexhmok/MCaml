@@ -11,6 +11,8 @@ val record_fields : (string, string * int * Ast.typ) Hashtbl.t
 (* True once build_sigs has registered every top-level function. *)
 val sigs_complete : bool ref
 
+(* Lambda helper -> the def for_lift lifted it from. *)
+val lambda_parent : (string, string) Hashtbl.t
 (* Language server: called with each let/pattern binder and its type. *)
 val on_bind : (string -> Ast.typ -> unit) ref
 

@@ -262,12 +262,12 @@ def check_7e(c, tmp):
           f"Q16.16 range error at the val name (got {d})")
     text = "fun main() : int =\n  let r = ref 1 in\n  let s = r in\n  !s\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kref.mcaml"), text)
-    check(len(d) == 1 and "not a ref-bound variable" in d[0]["message"]
+    check(len(d) == 1 and "is not bound by `let s = ref" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 3, "character": 2},
           f"knormal deref error located (got {d})")
     text = "fun main() : int =\n  [| 1; 2 |][0]\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kidx.mcaml"), text)
-    check(len(d) == 1 and "array-bound variable" in d[0]["message"]
+    check(len(d) == 1 and "only a named array can be indexed" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 1, "character": 12},
           f"knormal index error located (got {d})")
 
