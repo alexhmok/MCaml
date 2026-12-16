@@ -91,8 +91,49 @@ let layout_suffix () =
     (Yield_unwind.private_suffix "f_call1__w1");
   Alcotest.check p "not ours" None (Yield_unwind.private_suffix "f__body")
 
+(* One task at a time: every public entry refuses while a run is paused;
+   an entry that is also re-entered (a loop: its own tail call and its
+   resume record name it) moves behind a two-line wrapper, so the guard
+   runs once per call. *)
+let busy_guard () =
+  with_env "MCAML_TICK_COMMANDS" "1000" (fun () ->
+    let files =
+      Yield_unwind.checkpoints ~guarded:[ ("loop", 10) ]
+        [ ("loop", [ "scoreboard players operation $r0 vars = param_0 vars";
+                     "return run function mcaml:loop" ]);
+          ("g", [ "say no loop" ]) ]
+    in
+    let out =
+      Yield_unwind.rewrite ~public_targets:[ "loop" ]
+        ~public_entries:[ "loop"; "g" ] files
+    in
+    let get n = try List.assoc n out with Not_found ->
+      Alcotest.failf "missing file %s" n in
+    let guard = "execute if score $busy vars matches 1 run return run \
+                 function mcaml:__busy" in
+    Alcotest.(check (list string)) "plain entry: guard first"
+      [ guard; "say no loop" ] (get "g");
+    Alcotest.(check (list string)) "loop entry: guard, then the loop"
+      [ guard; "return run function mcaml:loop__e0" ] (get "loop");
+    let inner = get "loop__e0" in
+    Alcotest.(check bool) "loop's own tail call goes to the inner file" true
+      (List.mem "return run function mcaml:loop__e0" inner);
+    Alcotest.(check bool) "the loop's resume record names the inner file" true
+      (List.exists (fun l -> l = "data modify storage mcaml:sched U append \
+                                   value {k:\"loop__e0\"}")
+         (get "loop__yield"));
+    Alcotest.(check bool) "a pause saves param_0 into its record" true
+      (List.mem "execute store result storage mcaml:sched U[-1].p0 int 1 \
+                 run scoreboard players get param_0 vars" (get "loop__yield"));
+    Alcotest.(check bool) "the dispatcher restores it" true
+      (List.exists (fun l -> l = "execute if data storage mcaml:sched cur.p0 \
+                                   store result score param_0 vars run data \
+                                   get storage mcaml:sched cur.p0")
+         (get "__resume_run")))
+
 let suite =
   [ ("yield_unwind",
      [ Alcotest.test_case "rewrite shape" `Quick rewrite_shape;
+       Alcotest.test_case "busy guard" `Quick busy_guard;
        Alcotest.test_case "no checkpoint, no change" `Quick no_loops_identity;
        Alcotest.test_case "layout suffixes" `Quick layout_suffix ]) ]

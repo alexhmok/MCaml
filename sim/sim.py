@@ -2052,9 +2052,17 @@ def would_overrun(world: World, line: str) -> bool:
     n = world.chain_count + stages
     if n > limit:
         return True
+    if _IF_FUNCTION.search(line):
+        # Whether the terminal is reached depends on running the tested
+        # function, which a prediction must not do; that function's own
+        # lines are checked as they come.
+        return False
     if not _gates_pass(world, gates):
         return False
     return n + (kind != _T_RET) > limit
+
+
+_IF_FUNCTION = re.compile(r'\b(?:if|unless) function ')
 
 
 def _overrun(world: World, line: str):
