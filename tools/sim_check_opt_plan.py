@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Checker for scripts/tests/test_opt_plan.mcaml (optimizer plan P1-P3).
+
+Every entry's $ret is checked in every build mode; the shape checks
+assert that an optimization FIRED, so each is skipped when its pass is
+disabled (its MCAML_NO_* flag or the MCAML_O0 umbrella).
+
+    ./mcaml -o build_opt < scripts/tests/test_opt_plan.mcaml
+    python3 tools/sim_check_opt_plan.py build_opt
+"""
+import os
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "sim"))
+import sim  # noqa: E402
+import layout  # noqa: E402  (flat names in either file layout)
+
+
+def pass_off(*flags):
+    return os.environ.get("MCAML_O0") == "1" or any(
+        os.environ.get(f) == "1" for f in flags)
+
+
+def text_of(build_dir, pred):
+    """Concatenated commands of every file whose flat name satisfies pred."""
+    out = ""
+    for flat, rel in sorted(layout.files(build_dir).items()):
+        if pred(flat):
+            with open(os.path.join(build_dir, rel + ".mcfunction")) as f:
+                out += f.read()
+    return out
+
+
+def main() -> int:
+    build_dir = sys.argv[1] if len(sys.argv) > 1 else "build_opt"
+    sim.DIR = os.path.abspath(build_dir)
+    ok = True
+
+    def report(cond, okmsg, failmsg):
+        nonlocal ok
+        if cond:
+            print(f"OK: {okmsg}")
+        else:
+            print(f"FAIL: {failmsg}")
+            ok = False
+
+    checks = [
+        ("licm_const", 205),
+        ("licm_reentrant", 861),
+        ("licm_unroll", 60),
+    ]
+    for name, want in checks:
+        w = sim.World()
+        sim.run_function(w, name)
+        got = w.scores.get("$ret", 0)
+        report(got == want, f"{name} = {got}", f"{name} ret={got} (want {want})")
+
+    # P1: the constant loop's wrapper writes $ref_licm_* carriers.
+    if pass_off("MCAML_NO_LICM_SCALAR"):
+        print("SKIP: licm_const carrier check (scalar LICM disabled)")
+    else:
+        t = text_of(build_dir, lambda f: f == "licm_const_inner")
+        report("$ref_licm_" in t, "licm_const_inner hoists into $ref_licm_*",
+               "no $ref_licm_* carrier in licm_const_inner.mcfunction")
+
+    # P1: the __for helper called with hoisted constant bounds still
+    # unrolls (no self tail call left in its files).
+    if pass_off("MCAML_NO_UNROLL"):
+        print("SKIP: licm_unroll shape check (unrolling disabled)")
+    else:
+        t = text_of(build_dir,
+                    lambda f: f.startswith("licm_unroll_loop__for"))
+        report(t != "" and "return run function" not in t,
+               "licm_unroll_loop's __for helper unrolled",
+               "licm_unroll_loop's __for helper still loops "
+               "(bounds not resolved through $ref_licm_* carriers?)")
+
+    print("OPT_PLAN " + ("PASSED" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

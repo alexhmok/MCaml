@@ -382,6 +382,9 @@ let () =
     m3a_instrumented name "sweep 1" cfg;
     loop_pass_instrumented name fn_table cfg;
     m3a_instrumented name "sweep 2" cfg;
+    if Licm_scalar.run cfg then
+      dump_cfg (Printf.sprintf "%s after Licm_scalar.run (P1)" name) cfg
+    else pf "  [%s] Licm_scalar.run -> no change\n" name;
     Closure_spec.check_hot_loop cfg;
     (* 3a. main.ml also passes ~epilogue for dyn-heap public entries
        (whose exit must stay natural); the tracer does not compute the

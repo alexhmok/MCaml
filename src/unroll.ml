@@ -64,6 +64,12 @@ let no_unroll = Cfg.pass_disabled "MCAML_NO_UNROLL"
    [IConst($r1, k)] says nothing about the argument's value at call
    time (this miscompiled trip counts before 2026-07-14). *)
 let const_def_in_prefix (prefix : instr list) (v : vreg) : int option =
+  (* A P1 scalar-LICM carrier is written once, in its function's
+     preheader, with a constant: it holds that constant at every call
+     site (see [Licm_scalar]). *)
+  match Licm_scalar.const_of_carrier v with
+  | Some k -> Some k
+  | None ->
   let result = ref None in
   List.iter (fun i ->
     match i with

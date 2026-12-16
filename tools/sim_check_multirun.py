@@ -20,17 +20,25 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "sim"))
 import sim  # noqa: E402
+import layout  # noqa: E402  (flat names in either file layout)
 
 
 def guard_limit(build_dir: str) -> int:
-    """Parse the per-loop iteration limit out of msum's guard line."""
-    with open(os.path.join(build_dir, "msum.mcfunction")) as f:
-        for line in f:
-            m = re.match(
-                r'execute if score \$tick_iters_msum vars matches (\d+)\.\.', line)
-            if m:
-                return int(m.group(1))
-    raise SystemExit("FAIL: no tick_guard limit line found in msum.mcfunction")
+    """Parse the per-loop iteration limit out of msum's guard line. The
+    guard sits in the file every iteration re-enters: msum itself, or
+    msum__body when LICM gave msum a preheader wrapper."""
+    files = layout.files(build_dir)
+    for name in ("msum__body", "msum"):
+        if name not in files:
+            continue
+        with open(os.path.join(build_dir, files[name] + ".mcfunction")) as f:
+            for line in f:
+                m = re.match(
+                    r'execute if score \$tick_iters_' + name +
+                    r' vars matches (\d+)\.\.', line)
+                if m:
+                    return int(m.group(1))
+    raise SystemExit("FAIL: no tick_guard limit line found for msum")
 
 
 def run_msum(w: "sim.World", lo: int, n: int, acc0: int) -> int:

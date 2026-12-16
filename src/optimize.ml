@@ -59,7 +59,12 @@ let loop_pass ?fn_table (cfg : Cfg.cfg_func) : unit =
    | Some t -> ignore (Unroll.run t cfg));
   ignore (Sroa.run ?fn_table cfg)
 
+(* P1 scalar LICM runs last: hoisting a constant into a [$ref_licm_<n>]
+   carrier hides it from const_fold, strength reduction and the
+   unroller, so every pass that wants to see the [IConst] runs first.
+   [MCAML_NO_LICM_SCALAR=1] skips it. *)
 let run ?fn_table (cfg : Cfg.cfg_func) : unit =
   m3a_fixedpoint cfg;
   loop_pass ?fn_table cfg;
-  m3a_fixedpoint cfg
+  m3a_fixedpoint cfg;
+  ignore (Licm_scalar.run cfg)

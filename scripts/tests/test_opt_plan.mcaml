@@ -1,0 +1,40 @@
+(* Pins for the optimizer plan (PRODUCTION_PLAN section 7). Each entry
+   point takes no argument and returns an int; the checker is
+   tools/sim_check_opt_plan.py, which checks every value and, when the
+   pass is enabled, that the optimization actually fired.
+
+   P1 — scalar LICM (licm_scalar.ml): loop-body constants move into
+   $ref_licm_<n> carriers written once by the preheader wrapper.
+     licm_const     constants hoisted out of a TCO'd self loop.
+     licm_reentrant a loop whose body re-enters the same function
+                    (non-tail) between uses of hoisted constants: a
+                    constant carrier must survive the inner preheader.
+     licm_unroll    a loop calling its __for helper with constant
+                    bounds: the caller is optimized first, so the
+                    helper's lo/hi reach the unroller as carriers
+                    (Licm_scalar.const_of_carrier); the helper must
+                    still unroll. *)
+
+(* --- P1: scalar LICM --- *)
+fun licm_const_inner(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else licm_const_inner(i + 1, n, acc + i * 3 + 7)
+
+fun licm_const(): int = licm_const_inner(0, 10, 0)   (* 135 + 70 = 205 *)
+
+fun licm_reent(d: int, i: int, acc: int): int =
+  if i >= 3 then acc
+  else
+    (let sub = if d > 0 then licm_reent(d - 1, 0, 0) else 1 in
+     licm_reent(d, i + 1, acc + sub * 2 + 5))
+
+fun licm_reentrant(): int = licm_reent(2, 0, 0)   (* 21 -> 141 -> 861 *)
+
+fun licm_unroll_loop(k: int, n: int, acc: int): int =
+  if k >= n then acc
+  else
+    (let s = ref 0 in
+     for i = 0 to 4 do s := !s + i * k done;
+     licm_unroll_loop(k + 1, n, acc + !s))
+
+fun licm_unroll(): int = licm_unroll_loop(0, 5, 0)   (* 6 * (0+1+2+3+4) = 60 *)
