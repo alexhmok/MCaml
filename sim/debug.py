@@ -21,8 +21,9 @@ Frames are logical MCaml functions: helper files (`f_callN` save/restore
 wrappers, `f__body`, `f__contN`) fold into the function `f` they belong
 to, and a tail call (`return run function`) replaces its caller's frame.
 A caller frame's variables are read from the slots its `f_callN` helper
-saved on `mcaml:stk frames`; a slot not saved there is dead across the
-call and prints as <not preserved across call>.
+saved on `mcaml:stk frames`; a slot not saved there keeps its live score
+if nothing the call reaches writes it (slot windows, 3b), else it is
+dead across the call and prints as <not preserved across call>.
 
 Reverse execution works by replay: the sim is deterministic (same files,
 args and limit give the same command sequence), so every trace event is
@@ -79,6 +80,10 @@ _GUARD = re.compile(
 _SAVE = re.compile(
     r'frames\[-1\]\.(\w+) int 1 run scoreboard players get (\S+) ')
 _TAIL = re.compile(r'(^|\brun )return run function ')
+_SLOT_WRITE = re.compile(
+    r'(?:scoreboard players (?:set|operation|add|remove|reset) '
+    r'|store (?:result|success) score )(\$r\d+) ')
+_CALLEE = re.compile(r'function mcaml:([\w/]+)')
 MAX_TICKS = 10000
 
 
@@ -173,6 +178,8 @@ class Debugger:
         self.world = None
         self.running = False
         self._save_maps: dict[str, dict[str, str]] = {}
+        self._clobber = None
+        self._pushes: dict[str, bool] = {}
         self._src_cache: dict[str, list[str]] = {}
         self._marked = None
         self.silent = False
@@ -245,6 +252,40 @@ class Debugger:
             self._save_maps[helper] = m
         return self._save_maps[helper]
 
+    def pushes_frame(self, helper: str) -> bool:
+        if helper not in self._pushes:
+            self._pushes[helper] = any(
+                'mcaml:stk frames append' in l for l in sim.load(helper))
+        return self._pushes[helper]
+
+    def clobbered(self, helper: str, slot: str) -> bool:
+        """Can the call made by `_callN` helper [helper] write [slot]?
+        With slot windows (3b) a helper saves only the slots its callee
+        can write -- a frameless helper saves none -- and every other
+        live slot of the caller keeps its live score. Static: every `$rN`
+        written by any file transitively called from the helper, in the
+        build on disk; an unknown file counts as writing everything."""
+        if self._clobber is None:
+            writes, calls = {}, {}
+            for flat, path in layout.files(self.outdir).items():
+                lines = sim.load(path)
+                writes[flat] = {m.group(1) for l in lines
+                                for m in _SLOT_WRITE.finditer(l)}
+                calls[flat] = {layout.unnest(c) for l in lines
+                               for c in _CALLEE.findall(l)}
+            self._clobber = (writes, calls)
+        writes, calls = self._clobber
+        seen, todo = set(), list(calls.get(layout.unnest(helper), ()))
+        while todo:
+            f = todo.pop()
+            if f in seen:
+                continue
+            seen.add(f)
+            if f not in writes or slot in writes[f]:
+                return True
+            todo.extend(calls[f])
+        return False
+
     def slot_value(self, fr: Frame, slot: str):
         """Value of [slot] in logical frame [fr]: the saved stack copy once
         one of its `_callN` helpers has dispatched the call (the callee
@@ -254,14 +295,19 @@ class Debugger:
         top = fr.phys[-1]
         if not re.search(r'_call\d+$', layout.unnest(top.name)) or not top.called:
             return self.world.scores.get(slot, 0)
+        # Index into mcaml:stk frames: one per frame-pushing helper below
+        # (frameless 3b helpers push none).
         idx = 0
         for p in self.phys:
-            if re.search(r'_call\d+$', layout.unnest(p.name)):
+            if re.search(r'_call\d+$', layout.unnest(p.name)) \
+                    and self.pushes_frame(p.name):
                 idx += 1
             if p is top:
                 break
         field = self.save_map(top.name).get(slot)
         if field is None:
+            if not self.clobbered(top.name, slot):
+                return self.world.scores.get(slot, 0)
             return '<not preserved across call>'
         try:
             stk = sim.storage_get(self.world, 'mcaml:stk', 'frames')

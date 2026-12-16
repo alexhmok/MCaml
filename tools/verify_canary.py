@@ -40,6 +40,7 @@ SUITES = [
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
     (["scripts/tests/test_mutual_tail.mcaml"], "build_mutual_tail", "tools/sim_check_mutual_tail.py"),
     (["scripts/tests/test_mutual_tail_heap.mcaml"], "build_mutual_tail_heap", "tools/sim_check_mutual_tail.py"),
+    (["scripts/tests/test_call_windows.mcaml"], "build_call_windows", "tools/sim_check_call_windows.py"),
     (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
 ]
 

@@ -9,6 +9,7 @@ type state = {
   mutable helper_ctr : int;
   mutable arm_ctr : int;
   recursive_call : string -> bool;
+  clobbers : string option -> string -> bool;
   emitted_macros : (Cfg.aid, unit) Hashtbl.t;
   emitted_setters : (Cfg.aid, unit) Hashtbl.t;
   mutable heap_get_pools : Ast.heap_pool list;
@@ -24,4 +25,5 @@ type state = {
 val emit :
   ?closure_layout:Closure_layout.t ->
   ?recursive_call:(string -> bool) ->
+  ?clobbers:(string option -> string -> bool) ->
   Cfg.cfg_func -> (string * string list) list

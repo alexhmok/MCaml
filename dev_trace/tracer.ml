@@ -373,27 +373,49 @@ let () =
      regalloc -> codegen. *)
   let all_files : (string * string list) list ref = ref [] in
   let guarded_funs : (string * int) list ref = ref [] in
+  (* main.ml runs the front half (optimize .. regalloc) for EVERY
+     function before any codegen when 3b call windows are on, so the
+     window pass sees every slot count; mirrored here. *)
+  let windows = not (Call_windows.disabled ()) in
+  let front name cfg =
+    banner (Printf.sprintf "PHASE 3 [%s]: optimize -> regalloc" name);
+    m3a_instrumented name "sweep 1" cfg;
+    loop_pass_instrumented name fn_table cfg;
+    m3a_instrumented name "sweep 2" cfg;
+    Closure_spec.check_hot_loop cfg;
+    (* 3a. main.ml also passes ~epilogue for dyn-heap public entries
+       (whose exit must stay natural); the tracer does not compute the
+       entry set, so for those functions this step may differ. *)
+    Mutual_tail.run ~fn_table cfg;
+    pf "\n--- [%s] liveness (guard-chain pinning visible here) ---\n" name;
+    dump_liveness cfg;
+    Regalloc_cfg.alloc cfg;
+    dump_cfg (Printf.sprintf "%s after Regalloc_cfg.alloc (slots=%d)"
+                name cfg.Cfg.slot_count) cfg
+  in
+  let clobbers =
+    if not windows then None
+    else begin
+      List.iter (fun name ->
+        let cfg = Hashtbl.find fn_table name in
+        if not cfg.Cfg.is_template then front name cfg) fn_order;
+      let w = Call_windows.run fn_table closure_layout fn_order in
+      banner "PHASE 3 (3b): Call_windows.run (slots renamed into windows)";
+      List.iter (fun name ->
+        let cfg = Hashtbl.find fn_table name in
+        if not cfg.Cfg.is_template then
+          dump_cfg (Printf.sprintf "%s after Call_windows.run" name) cfg)
+        fn_order;
+      Some w.Call_windows.clobbers
+    end
+  in
   List.iter (fun name ->
     let cfg = Hashtbl.find fn_table name in
     if cfg.Cfg.is_template then
       pf "\n[%s] SKIPPED in Phase 3: is_template=true (never emitted)\n" name
     else begin
-      banner (Printf.sprintf "PHASE 3 [%s]: optimize -> regalloc -> codegen"
-                name);
-      m3a_instrumented name "sweep 1" cfg;
-      loop_pass_instrumented name fn_table cfg;
-      m3a_instrumented name "sweep 2" cfg;
-      Closure_spec.check_hot_loop cfg;
-      (* 3a. main.ml also passes ~epilogue for dyn-heap public entries
-         (whose exit must stay natural); the tracer does not compute the
-         entry set, so for those functions this step may differ. *)
-      Mutual_tail.run ~fn_table cfg;
-      pf "\n--- [%s] liveness (guard-chain pinning visible here) ---\n" name;
-      dump_liveness cfg;
-      Regalloc_cfg.alloc cfg;
-      dump_cfg (Printf.sprintf "%s after Regalloc_cfg.alloc (slots=%d)"
-                  name cfg.Cfg.slot_count) cfg;
-      let files = Codegen_cfg.emit ~closure_layout cfg in
+      if not windows then front name cfg;
+      let files = Codegen_cfg.emit ~closure_layout ?clobbers cfg in
       print_files (Printf.sprintf "PHASE 3 [%s]: Codegen_cfg.emit output"
                      name) files;
       if has_self_tail cfg then begin
