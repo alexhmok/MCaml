@@ -303,9 +303,28 @@ let cut_checkpoints ~(loop_entries : string list)
   let tbl = Hashtbl.create 64 in
   List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
   let yields = ref [] in
+  (* A chunk's record saves every param_N its whole split function uses,
+     not just the ones the chunk mentions: a cut can fall between the
+     lines that stage the next call's (or the loop's next iteration's)
+     param_N and the call itself, and a player writes param_N between
+     ticks. *)
+  let family_params target =
+    let head =
+      match find_from target "__cont" 0 with
+      | Some j -> String.sub target 0 j
+      | None -> target
+    in
+    let rec chunks k acc =
+      match Hashtbl.find_opt tbl (Printf.sprintf "%s__cont%d" head k) with
+      | Some c -> chunks (k + 1) (c @ acc)
+      | None -> acc
+    in
+    params_of (chunks 1 (try Hashtbl.find tbl head with Not_found -> []))
+  in
   let ck target =
     let c = try Hashtbl.find tbl target with Not_found -> [] in
-    yields := (yield_file target, yield_cmds ~target ~params:(params_of c))
+    yields := (yield_file target,
+               yield_cmds ~target ~params:(family_params target))
               :: !yields;
     checkpoint_cmds ~target ~cost:(chunk_cost c)
   in
