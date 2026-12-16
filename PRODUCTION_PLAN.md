@@ -74,6 +74,11 @@ this file tracks the larger program of work.
   infer the arrow (unify the callee's tvar with `TFun(fresh…, fresh)`)
   and drop the fallback; knormal's closure_env must then learn TFun from
   the zonked param type.
+  _Done (branch `lane/2a-hof-inference`): no knormal change was needed
+  (normalize_fun already seeds closure_env from TFun params). Finding:
+  the fallback silently accepted ill-typed programs, e.g. a bool result
+  of an unannotated HOF param used as an int; now a type error.
+  `scripts/tests/test_hof_inference.mcaml` is a canary suite._
 - **2b. `$ret` cross-tick hazard.** Documented (README tick-hazard
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
