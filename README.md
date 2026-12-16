@@ -539,8 +539,8 @@ and modulo are floor-semantics, exactly matching scoreboard `/=` and
 `%=` (verified in-game). `sim/sim.py` and the constant folder implement
 the same rules, so folded and runtime results always agree.
 
-**Known hazard: calling a long-running loop from a wrapper.** When a
-tick_guard-instrumented loop yields mid-run (`return run function <f>__yield`,
+**Legacy hazard (`MCAML_YIELD_UNWIND=0` only): calling a long-running
+loop from a wrapper.** When a tick_guard-instrumented loop yields mid-run (`return run function <f>__yield`,
 which schedules the loop for the next tick),
 Minecraft returns control to the *immediate caller* — one level, not
 the whole chain. A wrapper entry point that plain-calls such a loop
@@ -561,13 +561,16 @@ chat. Loops that stay comfortably under the per-tick budget
 (`MCAML_TICK_COMMANDS / body cost` iterations) never yield and are
 safe to call from wrappers.
 
-`MCAML_YIELD_UNWIND=1` (prototype, opt-in) removes this hazard: a
-loop that runs out of budget pauses the whole call chain, not just
-itself, and the scheduler resumes every caller after the call it was
-in on a later tick, so a wrapper's code after the loop runs with the
-loop's real result. One global per-tick budget also covers nested
-loops. Results then arrive asynchronously (the entry point finishes on
-a later tick), and only one paused program can be in flight at a time.
+The default scheduler (`MCAML_YIELD_UNWIND`, on unless set to `0`)
+removes this hazard: any loop, recursion or tick_split chunk that runs
+out of the tick's budget pauses the whole call chain, and the scheduler
+resumes every caller after the call it was in on a later tick, so a
+wrapper's code after the loop runs with the loop's real result. One
+global per-tick budget covers nested loops and deep recursion. A long
+run's result arrives on a later tick: `$busy` is 1 while a run is
+paused and 0 once `$ret` is final, and an entry point called while
+another run is paused is refused (one task at a time). A resumed run
+executes as the server, so `@s`/`~` in a `cmd!` do not survive a pause.
 See `src/yield_unwind.ml`.
 
 ## Compiler architecture

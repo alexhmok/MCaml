@@ -63,7 +63,8 @@ CONFIGS = {
     "debug": {"MCAML_DEBUG_INFO": "1"},
     # MCAML_YIELD_UNWIND=1: results arrive after the scheduled resumes;
     # the tiny budget makes nearly every loop pause, at every depth.
-    "unwind": {"MCAML_YIELD_UNWIND": "1"},
+    # The default build uses the scheduler; "legacy" keeps tick_guard.
+    "legacy": {"MCAML_YIELD_UNWIND": "0"},
     "unwind_tiny": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60"},
     # ... and tick_split cuts every few commands: cut checkpoints pause
     # mid-function, at every call depth.

@@ -80,6 +80,12 @@ To call `fun add(a: int, b: int): int = a + b` with `a=7`, `b=5`:
 
 The last command prints the return value to chat.
 
+A run longer than one tick's command budget pauses and finishes on a
+later tick (the compiler's default scheduler): `$busy` is 1 until it
+does, and `$ret` is final once `/scoreboard players get $busy vars`
+shows 0. Calling an entry point while a run is paused is refused with a
+red "busy" message; wait for `$busy` 0.
+
 `unit`-returning functions still write `$ret` (the codegen treats unit
 as `0`); you can ignore it. `cmd!` strings — including `say` — execute
 in-line, so output lands in chat as the function runs.

@@ -99,24 +99,23 @@ jobs:
         env:
           MCAML_O0: "1"
 
-      # Prototype unwind-and-resume scheduler: every suite and checker
-      # with yields that unwind to __resume instead of one level.
-      - name: Canary (MCAML_YIELD_UNWIND=1)
+      # The scheduler (MCAML_YIELD_UNWIND) is the default; the runs above
+      # cover it in every layout. MCAML_YIELD_UNWIND=0 keeps the legacy
+      # tick_guard, still supported for A/B.
+      - name: Canary (MCAML_YIELD_UNWIND=0)
         run: python3 tools/verify_canary.py
         env:
-          MCAML_YIELD_UNWIND: "1"
+          MCAML_YIELD_UNWIND: "0"
 
-      # The scheduler with every layout flag, and unoptimized (O0 builds
-      # run long enough that whole suites pause and finish on later ticks).
-      - name: Canary (MCAML_YIELD_UNWIND=1 MCAML_OUTLINE_ARMS=1 MCAML_NESTED_FILES=1)
+      - name: Canary (MCAML_YIELD_UNWIND=0 MCAML_OUTLINE_ARMS=1 MCAML_NESTED_FILES=1)
         run: python3 tools/verify_canary.py
         env:
-          MCAML_YIELD_UNWIND: "1"
+          MCAML_YIELD_UNWIND: "0"
           MCAML_OUTLINE_ARMS: "1"
           MCAML_NESTED_FILES: "1"
 
-      - name: Canary (MCAML_YIELD_UNWIND=1 MCAML_O0=1)
+      - name: Canary (MCAML_YIELD_UNWIND=0 MCAML_O0=1)
         run: python3 tools/verify_canary.py
         env:
-          MCAML_YIELD_UNWIND: "1"
+          MCAML_YIELD_UNWIND: "0"
           MCAML_O0: "1"

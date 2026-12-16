@@ -458,8 +458,8 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
-    # MCAML_YIELD_UNWIND=1 (prototype): pauses at every call depth resume
-    # to the right result (compiles its own build with a tiny budget).
+    # The scheduler (MCAML_YIELD_UNWIND, default): pauses at every call
+    # depth resume to the right result (its own builds, tiny budgets).
     d = subprocess.run(["python3", "tools/test_yield_unwind.py"],
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
