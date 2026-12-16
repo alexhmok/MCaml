@@ -1,0 +1,43 @@
+(* Out-of-range array indices (SPEC §10.5): what vanilla does with the
+   exact commands MCaml emits for them, measured on a 26.3 server
+   (2026-12-08). A read past either end is a `data get` that matches
+   nothing: the command fails and its `execute store` writes 0, so the
+   read yields 0. A negative index i in -n..-1 counts from the end (vanilla
+   NBT paths), so a[-1] is the last element. A write past the end
+   changes nothing. A darr index is an offset into the shared scratch
+   pool, so an out-of-range darr access reads/writes a neighbouring cell
+   (or nothing past the pool's end). `oob_all` folds every case into one
+   number; sim.py must agree (tools/test_sim_semantics.py):
+
+     ./mcaml verify/tests/oob_arrays.mcaml -o OUT
+     python3 verify/diff_server.py suite OUT --entry oob_all *)
+
+fun st_get() = let a = [| 1; 2 |] in a[5]
+fun st_get_neg() = let a = [| 1; 2 |] in a[-1]
+fun dyn_get(i) = let a = [| 10; 20; 30 |] in a[i]
+fun st_set() = let a = [| 1; 2 |] in a[5] := 9; a[0] + a[1]
+fun dyn_set(i) = let a = [| 1; 2 |] in a[i] := 9; a[0] + a[1]
+fun dar_get(i) = let a = array_make(3, 0) in array_set(a, 0, 4); array_get(a, i)
+fun dar_set(i) = let a = array_make(3, 0) in array_set(a, i, 7); array_get(a, 0) + array_get(a, 1) + array_get(a, 2)
+fun mat_get(i, j) = let m = [| [| 1; 2 |]; [| 3; 4 |] |] in m[i, j]
+
+fun oob_all() =
+  let r = ref 0 in
+  r := !r * 7 + st_get() + 1;
+  r := !r * 7 + st_get_neg();
+  r := !r * 7 + dyn_get(5) + 1;
+  r := !r * 7 + dyn_get(0 - 1);
+  r := !r * 7 + dyn_get(0 - 4) + 1;
+  r := !r * 7 + st_set();
+  r := !r * 7 + dyn_set(5);
+  r := !r * 7 + dyn_set(0 - 1);
+  r := !r * 7 + dyn_set(0 - 3);
+  r := !r * 7 + dar_get(3) + 1;
+  r := !r * 7 + dar_get(100) + 1;
+  r := !r * 7 + dar_set(3);
+  r := !r * 7 + dar_set(0 - 2);
+  r := !r * 7 + dar_set(50);
+  r := !r * 7 + mat_get(2, 0) + 1;
+  r := !r * 7 + mat_get(0, 5) + 1;
+  r := !r * 7 + mat_get(0 - 1, 0);
+  !r

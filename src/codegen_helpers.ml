@@ -148,9 +148,10 @@ let cmd_score_binop (d : string) (op : binop) (v1 : string) (v2 : string) : stri
        are O(1) post-normalization and the dividend is usually the
        smaller quantity. Values beyond 128 need a split-half divide
        (~10 cmds, not implemented). Under §12.2's implicit div budget.
-       Divide-by-zero: scoreboard operation `/= 0` is a Minecraft
-       error in real MC; sim.py's `/=` arm returns 0 silently. The
-       compiler does not guard — caller's responsibility. *)
+       Divide-by-zero: scoreboard operation `/= 0` throws in vanilla
+       and leaves the target unchanged (sim.py models the same), so
+       `a /. 0.0` yields `(a * 256) * 256`, i.e. a * 65536 wrapped to
+       int32 (SPEC §16.3). The compiler does not guard. *)
     let copy_v1 = if d = v1 then [] else [cmd_score_copy d v1] in
     copy_v1 @
     [cmd_score_op d "*=" "$c256";

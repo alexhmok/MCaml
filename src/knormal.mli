@@ -37,3 +37,6 @@ type kexpr =
 val register_global_array : string -> string -> int -> unit
 val seed_ref_env : Ast.program -> unit
 val normalize_fun : (string * Ast.typ) list -> Ast.expr -> kexpr
+
+(* Clear all lowering state (language server re-analysis). *)
+val reset : unit -> unit

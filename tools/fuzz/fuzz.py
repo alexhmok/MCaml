@@ -52,6 +52,9 @@ CONFIGS = {
     "no_unroll": {"MCAML_NO_UNROLL": "1"},
     "no_sroa": {"MCAML_NO_SROA": "1"},
     "no_deadval": {"MCAML_NO_DEADVAL": "1"},
+    "no_mutual_tail": {"MCAML_NO_MUTUAL_TAIL": "1"},
+    "no_call_windows": {"MCAML_NO_CALL_WINDOWS": "1"},
+    "no_licm_scalar": {"MCAML_NO_LICM_SCALAR": "1"},
     "outline": {"MCAML_OUTLINE_ARMS": "1"},
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},
@@ -424,7 +427,7 @@ def main():
                   f" -> {r.get('stem', '')}", flush=True)
             if r["status"] == "fuzzer-error":
                 print(r["detail"], flush=True)
-        elif not args.quiet and n % 100 == 0:
+        elif n % (1000 if args.quiet else 100) == 0:
             print(f"  {n} programs, {time.time() - t0:.0f}s, {stats}", flush=True)
 
     if args.jobs > 1:

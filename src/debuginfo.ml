@@ -54,6 +54,17 @@ let rec strip_pass_prefix (v : string) : string =
 let source_name (v : string) : string option =
   Hashtbl.find_opt Alpha.source_names (strip_pass_prefix v)
 
+(* Call windows (3b) rename a function's slots after regalloc: rekey its
+   recorded entries the same way. Order-preserving (Hashtbl rebuilt in
+   the same fold order is irrelevant: [write] sorts slots). *)
+let rebase (fname : string) (rw : string -> string) : unit =
+  match Hashtbl.find_opt table fname with
+  | None -> ()
+  | Some slots ->
+      let fresh = Hashtbl.create (Hashtbl.length slots) in
+      Hashtbl.iter (fun k v -> Hashtbl.replace fresh (rw k) v) slots;
+      Hashtbl.replace table fname fresh
+
 let record (cfg : Cfg.cfg_func) (liv : Liveness.instr_liveness)
     ~(reachable : int -> bool) (slot_of : string -> string option) : unit =
   let slots : (string, entry list ref) Hashtbl.t = Hashtbl.create 16 in
@@ -116,10 +127,13 @@ let slot_index (s : string) : int =
   try int_of_string (String.sub s 2 (String.length s - 2))
   with _ -> max_int
 
-let write (out_dir : string) : unit =
+let write ?(keep : (string -> bool) option) (out_dir : string) : unit =
   let b = Buffer.create 4096 in
   Buffer.add_string b "{\n  \"version\": 1,\n  \"functions\": {";
   let fnames = List.rev !order in
+  (* 4a: functions dead-function elimination dropped are omitted. *)
+  let fnames =
+    match keep with None -> fnames | Some k -> List.filter k fnames in
   List.iteri (fun fi fname ->
     let slots = Hashtbl.find table fname in
     Buffer.add_string b (if fi = 0 then "\n" else ",\n");

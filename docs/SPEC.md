@@ -33,6 +33,7 @@ If you change a rule, change its test in the same commit.
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
 | `U:file/"case"` | alcotest case `"case"` in `test/file.ml` | `dune test` |
 | `CL` | `tools/test_sim_chain_limit.py` | run by `verify_canary.py` |
+| `DFE` | `tools/test_dfe.py` | run by `verify_canary.py` |
 
 All checkers above run under `python3 tools/verify_canary.py` (and CI,
 in five layouts); the alcotest suites run under `dune test`. Test
@@ -79,6 +80,20 @@ Diagnostics inside included text name the included file and line:
 `U:test_srcloc/"binop at operator"`, `"innermost location wins"`,
 `"recovered error does not leak"`.
 
+1.5. **Entry points and dead-function elimination.** With no entry
+set every function is emitted. An entry set — `pub fun` in the
+top-level text (a `pub` inside an `include`d file is ignored, with a
+note), `-e f,g` / `--entry f`, or `MCAML_ENTRIES=f,g`, all unioned —
+keeps only the entries, what they reach (calls, tail calls, closures
+they build, `function mcaml:` names in `cmd!`) and the globals those
+functions use; every kept file is identical to the unpruned build's.
+Naming an unknown function, or one that only exists as call-site
+specializations (array/function parameters), is a compile error, as is
+an entry option naming no function. A declared entry that only a
+pruned function called is not a public entry (§19.5), so it gets no
+heap reset. `DFE`, `U:test_cli/"malformed options fail"`,
+`U:test_fmt/"pub fun kept"`.
+
 ## 2. Lexical structure
 
 Source: `src/lexer.mll`.
@@ -104,7 +119,7 @@ not). There is no float unary minus on non-literals except `~-. e`
 2.5. **Identifiers** are `[A-Za-z_][A-Za-z0-9_]*`. A Capitalized
 identifier is a constructor; anything else is a variable or function
 name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
-type names are keywords: `let in if then else fun val cmd! ref for to
+type names are keywords: `let in if then else fun pub val cmd! ref for to
 do done int float bool unit sel pos arr mat list darr region type match
 with of true false`. `P-rej:keyword_not_identifier`
 (`let pos = 1` is a parse error).
@@ -135,7 +150,7 @@ Derived from `src/parser.mly` (menhir, zero conflicts). Notation:
 ```
 program    ::= decl* EOF
 decl       ::= "val" ID "=" seq_expr
-             | "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
+             | "pub"? "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
              | "type" tparams? ID "=" "|"? ctor ("|" ctor)*
              | "type" ID "=" "{" field_decl (";" field_decl)* "}"
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"
@@ -337,7 +352,7 @@ mutual recursion) are ordinary calls and use stack depth. *Unpinned
 
 6.7. **No exceptions, no runtime errors.** No MCaml operation traps:
 division by zero has a defined result (§7.3), and out-of-range array
-indices are undefined (§10.5).
+indices read 0 / write nothing (§10.5).
 
 ## 7. Integers
 
@@ -428,8 +443,18 @@ parameters; it is specialized (monomorphized) per distinct argument
 storage: `S:t32_dotp_mono_a`, `S:t33_dotp_mono_b`,
 `E:e36_template_with_inferred_param`.
 
-10.5. **Out-of-range indices are undefined** — not checked at compile
-time or runtime. *Unpinned* (the simulator crashes on them; see D11).
+10.5. **Out-of-range indices are not checked** at compile time or
+runtime; vanilla's NBT-path rules decide (measured on a 26.3 server,
+2026-12-08). A read past either end yields 0 (the `data get` fails and
+its `execute store` writes 0). A negative index `-k` with `k <= n`
+counts from the end like an NBT path (`a[-1]` is the last element). A
+write past either end changes nothing. A `darr` index is an offset into
+the shared scratch pool, so an out-of-range `darr` access may read or
+write a neighbouring array's cell. Pinned by
+`verify/tests/oob_arrays.mcaml` (`oob_all`, run by
+`tools/test_sim_semantics.py`) and the `t_s_*` cases in
+`verify/tests/sim_semantics/`; whether the compiler should reject
+constant out-of-range indices is open (D11).
 
 10.6. **Dynamic arrays (`darr`)**: `let a = array_make(n, 0)`,
 `array_get(a, i)`, `array_set(a, i, v)`. `array_make` must be the
@@ -729,7 +754,7 @@ Rules above that no test pins (candidates for future tests):
   being removed.
 - Builtin arity diagnostics (§5.7).
 - Tail calls to other functions use stack depth (§6.6).
-- Out-of-range array indices (§10.5); `head`/`tail` of `[]` (§13.3).
+- `head`/`tail` of `[]` (§13.3).
 - Closures in ADT/record fields rejected (§12.1).
 - `/.` overflow and `/. 0.0` (§16.3).
 - Unchecked `cmd!` text touching compiler slots (§17.2).
@@ -757,10 +782,9 @@ behaviour looks unintended. None was changed by this document.
   polymorphic (`float list`, `t list`), bare `list` = `int list` (§4.4).
 - **D5. README regions** omit the public-entry-only rule, the 4-level
   limit and the int-list-only copy-out (§15.2).
-- **D6. Stale comments.** `codegen_helpers.ml` (FDiv) says sim.py's
-  `/= 0` "returns 0 silently" — since 9d951e8 it leaves the target
-  unchanged, like vanilla. `knormal.ml` says `to_int` "truncates" — it
-  floors (§16.5).
+- **D6. Stale comments.** `knormal.ml` says `to_int` "truncates" — it
+  floors (§16.5). (The `codegen_helpers.ml` FDiv comment about sim.py's
+  `/= 0` was corrected.)
 - **D7. Stale counts.** README says `verify_canary.py` runs "five"
   suites and the script's docstring says ten; it runs twelve.
   `sim_check_suite.py`'s docstring says 64 checks; it asserts 66.
@@ -775,8 +799,10 @@ behaviour looks unintended. None was changed by this document.
   from `cmd!` (`fun u(): unit = cmd! "say x"`) leaves `$ret` untouched,
   while one ending in `()` writes 0.
 - **D11. Static out-of-range indices** (`let a = [| 1; 2 |] in a[5]`)
-  compile without complaint; `sim/sim.py` then crashes with
-  `IndexError` instead of modelling vanilla's failed `data get`.
+  compile without complaint and evaluate as §10.5 describes (0 for a
+  read). `sim/sim.py` now models vanilla here (it used to crash with
+  `IndexError`); rejecting constant out-of-range indices at compile
+  time is an open frontend question.
 - **D12. Misleading diagnostic for an aliased `darr`.**
   `let n = a in array_get(n, 1)` (with `a` from `array_make`) is
   rejected with "closure application through 'array_get': knormal

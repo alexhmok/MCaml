@@ -1,0 +1,24 @@
+(* Fuzzer finding (tools/fuzz): closure_spec drops a HOF's specialized
+   closure param and renumbers the rest, but left the array-param
+   sentinel aids ("#param<i>") at their old indices. Monomorphize then
+   filled them from the clone's renumbered params: an array param read
+   the NEXT array argument (silently wrong), or the last one had no
+   source at all ("monomorphize: unfilled sentinel #param2"). *)
+
+fun pick(f: int -> int, a: arr[int, 2], b: arr[int, 2], c: arr[int, 2]): int =
+  f(a[0]) + b[1] * 0 + c[1] * 0
+
+fun wrong_array(p0: int, p1: int, p2: int): int =
+  let x = [| 10; 0 |] in
+  let y = [| 20; 0 |] in
+  let z = [| 30; 0 |] in
+  pick((fun (v: int) -> v + 1), x, y, z)
+(* expect: wrong_array(0, 0, 0) ret=11 say= *)
+
+val g = [| 7; 0; 0 |]
+
+fun store(f: int -> int, a: arr[int, 3]): int = (a[1] := f(a[0])); a[1]
+
+fun unfilled(p0: int, p1: int, p2: int): int =
+  store((fun (z: int) -> z * 2), g)
+(* expect: unfilled(0, 0, 0) ret=14 say= *)

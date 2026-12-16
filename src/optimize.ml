@@ -52,8 +52,8 @@ let m3a_fixedpoint (cfg : Cfg.cfg_func) : unit =
 let no_licm = Cfg.pass_disabled "MCAML_NO_LICM"
 
 let loop_pass ?fn_table (cfg : Cfg.cfg_func) : unit =
-  if not no_licm then ignore (Licm.run cfg);
-  ignore (Strength_reduce.run cfg);
+  if not no_licm then ignore (Licm.run ?fn_table cfg);
+  ignore (Strength_reduce.run ?fn_table cfg);
   (match fn_table with
    | None -> ()
    | Some t -> ignore (Unroll.run t cfg));

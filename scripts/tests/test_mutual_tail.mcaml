@@ -1,0 +1,83 @@
+(* test_mutual_tail.mcaml — PRODUCTION_PLAN 3a: tail calls to OTHER
+   functions compile to `return run function mcaml:<callee>` (no
+   save/restore helper, no mcaml:stk frame). Checked by
+   tools/sim_check_mutual_tail.py, which also runs even_deep at the
+   stock vanilla chain limit (65536) where the frame-helper lowering
+   overran it, and asserts mcaml:stk frames never grows. *)
+
+(* --- classic even/odd --- *)
+fun is_even(n: int): int = if n = 0 then 1 else is_odd(n - 1)
+fun is_odd(n: int): int = if n = 0 then 0 else is_even(n - 1)
+
+fun even_small(): int = is_even(8) * 10 + is_odd(7)          (* 11 *)
+fun even_deep(n: int): int = is_even(n)
+
+(* --- non-tail use of a mutually tail-recursive function: the caller's
+       own live slots must still be saved around the call --- *)
+fun even_plus(n: int): int =
+  let k = n * 3 in
+  let e = is_even(n) in
+  k + e                                                      (* n=10: 31 *)
+
+(* --- three-function cycle with an accumulator --- *)
+fun cyc_a(n: int, acc: int): int = if n <= 0 then acc else cyc_b(n - 1, acc + n)
+fun cyc_b(n: int, acc: int): int = if n <= 0 then acc else cyc_c(n - 1, acc + 2 * n)
+fun cyc_c(n: int, acc: int): int = if n <= 0 then acc else cyc_a(n - 1, acc + 3 * n)
+fun cycle_sum(n: int): int = cyc_a(n, 0)
+
+(* --- argument permutation: param_0/param_1 swap on every hop --- *)
+fun swap_g(a: int, b: int): int = if a > 0 then swap_h(a - 1, b) else b
+fun swap_h(a: int, b: int): int = swap_k(b, a)
+fun swap_k(b: int, a: int): int = swap_g(a, b * 2 + 1)
+fun swap_test(): int = swap_g(3, 0)                         (* 7 *)
+
+(* --- tail call from nested branches, plus a non-call exit --- *)
+fun neg_part(n: int): int = 0 - n
+fun pos_part(n: int): int = n * 2
+fun classify(n: int): int =
+  if n < 0 then neg_part(n)
+  else if n = 0 then 7
+  else pos_part(n)
+fun classify_all(): int = classify(0 - 4) * 10000 + classify(0) * 100 + classify(5)
+
+(* --- mutual recursion through array parameters (monomorphized) --- *)
+fun arr_walk(a: arr[int, 4], i: int, acc: int): int =
+  if i >= 4 then acc else arr_step(a, i, acc)
+fun arr_step(a: arr[int, 4], i: int, acc: int): int =
+  arr_walk(a, i + 1, acc * 10 + a[i])
+fun arr_test(): int =
+  let v = [| 1; 2; 3; 4 |] in
+  arr_walk(v, 0, 0)                                          (* 1234 *)
+
+(* --- a closure threaded through mutual tail calls --- *)
+fun hop_a(f: int -> int, n: int, x: int): int = if n = 0 then x else hop_b(f, n - 1, f(x))
+fun hop_b(f: int -> int, n: int, x: int): int = if n = 0 then x else hop_a(f, n - 1, f(x) + 1)
+fun closure_test(): int =
+  let k = 3 in
+  hop_a(fun (y: int) -> y + k, 4, 0)                         (* 3,7,10,14 *)
+
+(* --- refs survive a mutual tail chain (cross-tick-safe result) --- *)
+fun ref_bump(r: int, n: int): int = if n = 0 then r else ref_hop(r + 1, n - 1)
+fun ref_hop(r: int, n: int): int = ref_bump(r * 2, n)
+fun ref_test(): int =
+  let out = ref 0 in
+  out := ref_bump(1, 3);
+  !out                                                       (* 1->2->4->5->10->11->22 *)
+
+(* --- tick_guard interaction. loop_then is a guarded self loop whose
+       exit arm tail-calls finish: that call must stay an ordinary call,
+       because the $tick_iters_loop_then reset is appended to the END of
+       the entry file and only runs on a natural exit. into_loop
+       tail-calls the guarded loop itself, which is fine. --- *)
+fun finish(acc: int): int = acc * 2 + is_odd(acc)          (* not a leaf: not inlined *)
+fun loop_then(n: int, acc: int): int =
+  if n = 0 then finish(acc) else loop_then(n - 1, acc + n)
+fun into_loop(n: int): int = loop_then(n, 0)                 (* n=10: 111 *)
+
+(* --- a counted for-loop in tail position: the caller's call to its
+       __for helper becomes a cross-function tail call, and the unroller
+       must still find that call site (Unroll.collect_call_sites reads
+       TTail sites too). Unrolled = no $tick_iters guard on the helper. --- *)
+fun for_tail(): unit =
+  let a = [| 0; 0; 0; 0 |] in
+  for i = 0 to 3 do cmd! "say tail loop" done

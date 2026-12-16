@@ -67,3 +67,27 @@ let record_fields : (string, string * int * typ) Hashtbl.t =
    error rather than the pre-build_sigs TInt fallback (which for_lift's
    oracle still relies on). *)
 let sigs_complete : bool ref = ref false
+
+(* Lambda helpers for_lift cut out of a def: helper -> enclosing def.
+   A lambda helper's signature shares tvars with its parent's params
+   (its captures), and it is typed right AFTER the parent, so those
+   tvars must not block the parent's generalization (see
+   Typing_unify.global_free_tvars). *)
+let lambda_parent : (string, string) Hashtbl.t = Hashtbl.create 16
+
+(* Language-server support (lsp/): observe every let/pattern binder the
+   typing walk meets, with its (not yet zonked) type. A no-op unless a
+   client installs a hook, so compilation is unaffected. *)
+let on_bind : (string -> typ -> unit) ref = ref (fun _ _ -> ())
+
+(* Clear every table above, so one process can type several programs
+   in turn (the language server re-analyzes on each edit). *)
+let reset_tables () : unit =
+  Hashtbl.reset fun_sigs;
+  Hashtbl.reset global_vals;
+  Hashtbl.reset adt_decls;
+  Hashtbl.reset ctor_info;
+  Hashtbl.reset record_decls;
+  Hashtbl.reset record_fields;
+  Hashtbl.reset lambda_parent;
+  sigs_complete := false
