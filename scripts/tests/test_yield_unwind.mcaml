@@ -44,3 +44,24 @@ fun branchy(n: int): int =
   let x = if n > 50 then sum_loop(1, n, 0) else inner(0, n, 0) in
   let y = if n % 2 = 0 then lvl3(n) else 0 - lvl3(n) in
   x - y
+
+(* straight-line code long enough for tick_split to cut (the test also
+   compiles with a tiny MCAML_TICK_BUDGET): the caller uses the cut
+   callee's result, which a one-level `schedule` cut never delivered *)
+fun poly(x: int): int =
+  let a = x * 3 + 1 in
+  let b = a * a - x in
+  let c = b * 2 + a in
+  let d = c - b + x * x in
+  let e = d * 3 - a in
+  let f = e + b * 2 - c in
+  let g = f * f % 10007 in
+  let h = g + d - e in
+  let i = h * 5 + a - b in
+  let j = i % 9973 + g in
+  let k = j * j % 10009 - h in
+  let l = k + i * 2 - j in
+  let m = l * 7 % 99991 + k in
+  let o = m - l + a * 2 in
+  o + j * 3
+fun poly_user(n: int): int = poly(n) * 2 + poly(n + 1) - poly(n % 7)

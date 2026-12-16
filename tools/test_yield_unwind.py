@@ -71,6 +71,19 @@ def branchy(n):
     return i32(x - y)
 
 
+def poly(x):
+    a = i32(x * 3 + 1); b = i32(a * a - x); c = i32(b * 2 + a)
+    d = i32(c - b + x * x); e = i32(d * 3 - a); f = i32(e + b * 2 - c)
+    g = i32(f * f) % 10007; h = i32(g + d - e); i_ = i32(h * 5 + a - b)
+    j = i_ % 9973 + g; k = i32(j * j) % 10009 - h; l = i32(k + i_ * 2 - j)
+    m = i32(l * 7) % 99991 + k; o = i32(m - l + a * 2)
+    return i32(o + j * 3)
+
+
+def poly_user(n):
+    return i32(poly(n) * 2 + poly(n + 1) - poly(n % 7))
+
+
 CASES = [
     ("wrapper", (1000,), lambda n: i32(sum_loop(1, n, 0) * 2 + 1)),
     ("wrapper", (50000,), lambda n: i32(sum_loop(1, n, 0) * 2 + 1)),
@@ -80,6 +93,8 @@ CASES = [
     ("hof", (300,), hof),
     ("branchy", (120,), branchy),
     ("branchy", (31,), branchy),
+    ("poly_user", (12345,), poly_user),
+    ("poly_user", (-77,), poly_user),
 ]
 
 
@@ -154,44 +169,60 @@ def busy_case(build):
     return out
 
 
+def check_build(work, split, fails):
+    """Compile with the tiny budget (and, if [split], a tiny tick_split
+    threshold so nearly every function is cut into chunks), then run
+    every case."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("MCAML_LOOP_ITER_LIMIT", "MCAML_NO_TICK",
+                                "MCAML_TICK_BUDGET"))}
+    env.update(MCAML_YIELD_UNWIND="1", MCAML_TICK_COMMANDS=str(BUDGET))
+    if split:
+        env["MCAML_TICK_BUDGET"] = str(split)
+    r = subprocess.run([os.path.join(REPO, "mcaml"),
+                        "scripts/tests/test_yield_unwind.mcaml", "-o", work],
+                       cwd=REPO, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stderr)
+        fails.append(f"compile failed (split {split})")
+        return
+    label = f" [cuts every {split}]" if split else ""
+    for fn, args, ref in CASES:
+        want = ref(*args)
+        w, ticks, maxc = run(work, fn, args)
+        got = w.scores.get("$ret")
+        tag = f"{fn}{args}{label}"
+        n0 = len(fails)
+        if got != want:
+            fails.append(f"{tag}: $ret={got}, want {want}")
+        # Straight-line poly_user only pauses when it is cut.
+        if ticks < 2 and (split or fn != "poly_user"):
+            fails.append(f"{tag}: finished in one tick (no pause tested)")
+        if maxc > MAX_TICK_FACTOR * BUDGET:
+            fails.append(f"{tag}: a tick ran {maxc} commands "
+                         f"(> {MAX_TICK_FACTOR} x budget {BUDGET})")
+        st = w.storage
+        left = {k: st.get(sid, {}).get(k) for sid, k in
+                (("mcaml:sched", "U"), ("mcaml:sched", "R"),
+                 ("mcaml:stk", "frames"))}
+        if any(v for v in left.values()):
+            fails.append(f"{tag}: leftover runtime state {left}")
+        if len(fails) == n0:
+            print(f"  ok {tag}: $ret={got} in {ticks} ticks, "
+                  f"max {maxc} commands/tick")
+    fails += busy_case(work)
+
+
 def main() -> int:
-    work = tempfile.mkdtemp(prefix="mcaml_yu_")
     fails = []
-    try:
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("MCAML_LOOP_ITER_LIMIT", "MCAML_NO_TICK"))}
-        env.update(MCAML_YIELD_UNWIND="1", MCAML_TICK_COMMANDS=str(BUDGET))
-        r = subprocess.run([os.path.join(REPO, "mcaml"),
-                            "scripts/tests/test_yield_unwind.mcaml", "-o", work],
-                           cwd=REPO, env=env, capture_output=True, text=True)
-        if r.returncode != 0:
-            print(r.stderr)
-            print("FAIL yield-unwind: compile failed")
-            return 1
-        for fn, args, ref in CASES:
-            want = ref(*args)
-            w, ticks, maxc = run(work, fn, args)
-            got = w.scores.get("$ret")
-            tag = f"{fn}{args}"
-            if got != want:
-                fails.append(f"{tag}: $ret={got}, want {want}")
-            if ticks < 2:
-                fails.append(f"{tag}: finished in one tick (no pause tested)")
-            if maxc > MAX_TICK_FACTOR * BUDGET:
-                fails.append(f"{tag}: a tick ran {maxc} commands "
-                             f"(> {MAX_TICK_FACTOR} x budget {BUDGET})")
-            st = w.storage
-            left = {k: st.get(sid, {}).get(k) for sid, k in
-                    (("mcaml:sched", "U"), ("mcaml:sched", "R"),
-                     ("mcaml:stk", "frames"))}
-            if any(v for v in left.values()):
-                fails.append(f"{tag}: leftover runtime state {left}")
-            if not fails:
-                print(f"  ok {tag}: $ret={got} in {ticks} ticks, "
-                      f"max {maxc} commands/tick")
-        fails += busy_case(work)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    # Second build: tick_split cuts as checkpoints. Before them a cut
+    # returned one level: poly_user(12345) gave -1696015386, not 895469709.
+    for split in (None, 4):
+        work = tempfile.mkdtemp(prefix="mcaml_yu_")
+        try:
+            check_build(work, split, fails)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     for f in fails:
         print(f"FAIL yield-unwind: {f}")
     print("PASS yield-unwind resume" if not fails
