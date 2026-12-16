@@ -1,7 +1,8 @@
 # vscode-mcaml
 
-Syntax highlighting for `.mcaml` files in VS Code, and a debugger that runs
-MCaml programs in the repo's Minecraft simulator (`sim/sim.py`).
+Syntax highlighting for `.mcaml` files in VS Code, a client for the MCaml
+language server (see [Language server](#language-server)), and a debugger
+that runs MCaml programs in the repo's Minecraft simulator (`sim/sim.py`).
 
 Highlights:
 
@@ -65,6 +66,37 @@ maxCommandChainLength stops as an exception ("Chain limit reached") with
 the stack intact; continuing drops the rest of the chain, as vanilla does.
 Pause is not supported (the engine is synchronous).
 
+## Language server
+
+`lsp/mcaml_lsp.ml` (built by `dune build` at
+`_build/default/lsp/mcaml_lsp.exe`) runs the compiler front end (include
+expansion, lex, parse, alpha, partial application, for-lifting, typing,
+k-normalization) on every open/change and provides:
+
+- **Diagnostics** — the compiler's located lexer/parser/type errors and
+  the lowering (knormal) rejections, as `./mcaml` reports them.
+- **Hover** — the type of the identifier under the cursor: top-level
+  functions and vals, parameters, `let` binders, pattern variables, `for`
+  indices (`let`s inside a `for` body are not typed by the front end and
+  show nothing).
+- **Go to definition** — the binder of a local, or the definition of a
+  top-level function/val (also in an `include`d file).
+
+It speaks LSP over stdio, so any LSP client works. To enable it here:
+
+```
+cd tools/vscode-mcaml
+npm install                        # fetches vscode-languageclient
+```
+
+then set `mcaml.server.path` in VS Code settings to the absolute path of
+`_build/default/lsp/mcaml_lsp.exe` (or put `mcaml_lsp.exe` on `PATH`).
+`mcaml.server.enable: false` turns it off. Without `npm install` the
+extension still highlights and shows a one-time warning.
+
+`tools/test_lsp.py` drives the server through a scripted session
+(`verify_canary.py` runs it).
+
 ## Install (local dev)
 
 Symlink or copy this directory into your VS Code extensions folder:
@@ -83,5 +115,5 @@ cd tools/vscode-mcaml
 vsce package
 ```
 
-Produces `vscode-mcaml-0.3.0.vsix`, installable via
-`code --install-extension vscode-mcaml-0.3.0.vsix`.
+Produces `vscode-mcaml-0.4.0.vsix`, installable via
+`code --install-extension vscode-mcaml-0.4.0.vsix`.

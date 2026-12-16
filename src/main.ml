@@ -64,6 +64,82 @@ let ensure_dir (d : string) : unit =
    Phase 3: for each function in source order, run
             Optimize -> Regalloc -> Codegen_cfg, then write files. *)
 
+(* ---- diagnostics: one error per def, every def (PRODUCTION_PLAN 1d) ---- *)
+
+(* The message an error is reported with, without its location prefix;
+   [None] for exceptions that are not diagnostics (compiler crashes). *)
+let describe_error = function
+  | Typing.Error m -> Some ("Type Error: " ^ m)
+  | Failure m -> Some m
+  | _ -> None
+
+(* "<file>:<line>:<col>: " when the error has a recorded location. *)
+let at = function
+  | Some l -> Srcloc.to_string l ^ ": "
+  | None -> ""
+
+(* [per_def_errors phase defs]: run [phase] on every def instead of
+   stopping at the first error, and keep ONE error per user function: the
+   earliest by source position among the def and the helpers lifted out
+   of it (a __for/__lam helper's error, found by provenance —
+   Srcloc.user_fun — competes with its parent's, since one usually causes
+   the other). Each error's location is captured as soon as it is caught
+   — Srcloc remembers only the latest exception's. Once an error has
+   been recorded, any other exception from a later def is taken as a
+   follow-on of it and dropped, so the real errors still get printed. If
+   anything failed, print every kept error in source order (located ones
+   first, then the rest in def order) and exit 2 before any file is
+   written; otherwise return the results. *)
+let per_def_errors (phase : def -> 'a) (defs : def list) : 'a list =
+  (* owner -> (loc, message); [order] keeps first-failure order. *)
+  let kept : (string, Srcloc.t option * string) Hashtbl.t = Hashtbl.create 8 in
+  let order = ref [] in
+  let anon = ref 0 in
+  let earlier a b = match a, b with
+    | Some a, Some b -> Srcloc.compare a b < 0
+    | Some _, None -> true
+    | _ -> false
+  in
+  let results =
+    List.filter_map (fun d ->
+      let owner = match d with
+        | Fun (n, _, _, _) | Val (n, _) -> Srcloc.user_fun n
+        | _ -> incr anon; Printf.sprintf " def%d" !anon
+      in
+      match phase d with
+      | r -> Some r
+      | exception e ->
+          let loc = Srcloc.loc_of_exn e in
+          (match describe_error e with
+           | None when !order = [] -> raise e
+           | None -> ()
+           | Some m ->
+               (match Hashtbl.find_opt kept owner with
+                | None ->
+                    Hashtbl.add kept owner (loc, m);
+                    order := owner :: !order
+                | Some (l0, _) when earlier loc l0 ->
+                    Hashtbl.replace kept owner (loc, m)
+                | Some _ -> ()));
+          None
+    ) defs
+  in
+  if !order = [] then results
+  else begin
+    let errs = List.rev_map (Hashtbl.find kept) !order in
+    let located =
+      List.stable_sort (fun (a, _) (b, _) ->
+        match a, b with
+        | Some a, Some b -> Srcloc.compare a b
+        | _ -> 0)
+        (List.filter (fun (l, _) -> l <> None) errs)
+    in
+    let unlocated = List.filter (fun (l, _) -> l = None) errs in
+    List.iter (fun (l, m) -> Printf.eprintf "%s%s\n" (at l) m)
+      (located @ unlocated);
+    exit 2
+  end
+
 (* ---- frontend: per-def preparation before Phase 1 ---- *)
 
 (* Reserve names the datapack packager synthesizes (tools/pack_datapack.py).
@@ -89,70 +165,9 @@ let register_type_decls program =
     | _ -> ()
   ) program
 
-(* Phase G: collect top-level `val` definitions as globals. v1 scope:
-   each val's RHS must be an `Array [...]` literal with int-constant
-   elements (no runtime computation). The val's stable aid is
-   `__g_<name>`; typing and knormal are seeded with the binding
-   before Phase 1 runs so every function body that references the
-   name resolves through the global env. The concatenated init
-   commands are emitted as a synthetic `__globals_init.mcfunction`
-   that real Minecraft runs at datapack load (wired by
-   tools/pack_datapack.py), and that sim test harnesses must run
-   explicitly before the function under test. *)
-let collect_globals program : (string * typ * int list) list =
-  let globals : (string * typ * int list) list =
-    List.filter_map (fun d ->
-      match (match d with
-             | Val (n, e) -> Val (n, Ast.strip_loc e)
-             | d -> d) with
-      | Val (name, Array elems) ->
-          (* Infer element type from the literals: if any element is
-             a Float literal, the val is TArrStatic(TFloat, n);
-             otherwise TArrStatic(TInt, n). The runtime representation
-             is identical per §12.1 — 32-bit ints in storage — but
-             the declared element type matters for typing downstream,
-             because TFloat subscripts return TFloat which can flow
-             into fmul/fdiv/etc. without an explicit coercion. *)
-          let has_float = List.exists (fun e ->
-            match e with Float _ -> true | _ -> false) elems
-          in
-          let elt_ty = if has_float then TFloat else TInt in
-          let ints = List.map (fun e ->
-            match e with
-            | Int i -> i
-            | Float f ->
-                (* Apply the same Q16.16 encoding knormal uses for
-                   float literals so a `val lut = [| 1.5; 2.5 |]`
-                   produces the expected encoded ints in storage. *)
-                let scaled = Float.round (f *. 65536.0) in
-                if scaled < -2147483648.0 || scaled > 2147483647.0 then
-                  failwith
-                    (Printf.sprintf
-                       "mcaml: global val %s: float literal %g out of \
-                        Q16.16 range" name f);
-                int_of_float scaled
-            | _ ->
-                failwith
-                  (Printf.sprintf
-                     "mcaml: global val %s: element is not an int/float \
-                      literal (v1 supports constant literals only)" name)
-          ) elems in
-          Some (name, TArrStatic (elt_ty, List.length ints), ints)
-      | Val (name, _) ->
-          failwith
-            (Printf.sprintf
-               "mcaml: global val %s: RHS must be an array literal \
-                `[| ... |]` in v1" name)
-      | Fun _ | TypeDecl _ | RecordDecl _ -> None
-    ) program
-  in
-  List.iter (fun (name, ty, ints) ->
-    let aid = "__g_" ^ name in
-    let length = List.length ints in
-    Typing.register_global_val name ty;
-    Knormal.register_global_array name aid length
-  ) globals;
-  globals
+(* Phase G: top-level `val`s — see global_vals.ml (shared with the
+   language server). *)
+let collect_globals = Global_vals.collect
 
 (* Phase 1a (E4): type every user-written Fun in source order —
    check bodies against declared/omitted return types and
@@ -161,14 +176,14 @@ let collect_globals program : (string * typ * int list) list =
    params share with the enclosing def get constrained through
    their call sites during this pass. *)
 let type_user_funs program =
-  List.iter (function
+  ignore (per_def_errors (function
     | Fun (name, params, ret, body)
       when not (For_lift.is_synthetic_name name) ->
         Typing.type_fun_def
           ~extra_env:(For_lift.ref_captures_of name)
           name params ret body
     | _ -> ()
-  ) program
+  ) program)
 
 (* Phase 1b (E6): zonk every def — residual tvars are bound to TInt
    (§13.10 decision 5) — so knormal and everything below see fully
@@ -194,7 +209,7 @@ let build_fn_table program
   Knormal.seed_ref_env program;
   let fn_table : (string, Cfg.cfg_func) Hashtbl.t = Hashtbl.create 16 in
   let fn_order : string list ref = ref [] in
-  List.iter (fun def ->
+  ignore (per_def_errors (fun def ->
     match def with
     | Val _ | TypeDecl _ | RecordDecl _ -> ()
     | Fun (name, _, _, _) ->
@@ -203,7 +218,7 @@ let build_fn_table program
          | Some cfg ->
              Hashtbl.replace fn_table name cfg;
              fn_order := name :: !fn_order)
-  ) program;
+  ) program);
   (fn_table, List.rev !fn_order)
 
 (* ---- Phase 2: whole-program passes over the function table ---- *)
@@ -463,13 +478,28 @@ let compute_entry_info fn_table closure_layout
             | Cfg.IRegionEnter _ | Cfg.IRegionExit _ -> true
             | _ -> false) b.Cfg.instrs) cfg.Cfg.blocks
       in
-      if contains_region && Hashtbl.mem called_by_other name then
+      if contains_region && Srcloc.is_lifted name then
+        (* A for-loop body or lambda is compiled to a helper that its
+           enclosing function calls — directly, or through the apply
+           dispatcher when the closure is not specialized (MCAML_O0,
+           escaping closures), which [called_by_other] does not see.
+           Either way it is never an entry point; say what the user
+           actually wrote. *)
         failwith
           (Printf.sprintf
-             "mcaml: function %s contains a region block but is called \
-              by another function; regions are only permitted in \
-              public-entry-point functions in v1 (DYNMEM_PLAN §C5)"
-             name)
+             "in function '%s': region (fun () -> ...) cannot appear \
+              inside a for-loop body or a lambda — put the region \
+              around the whole loop (or the code using the lambda) \
+              instead"
+             (Srcloc.user_fun name))
+      else if contains_region && Hashtbl.mem called_by_other name then
+        failwith
+          (Printf.sprintf
+             "function '%s' uses region (fun () -> ...) but is called \
+              by another function; for now a region may only appear in \
+              an entry-point function (one that no other function \
+              calls) — move the region into the caller"
+             (Srcloc.user_fun name))
     end) fn_table;
   (!any_dyn_heap_use, is_public_entry)
 
@@ -762,11 +792,6 @@ let () =
   let input_file = cli.Cli.input in
   ensure_dir out_dir;
   let lexbuf_ref = ref (Lexing.from_string "") in
-  (* "<file>:<line>:<col>: " when the error has a recorded location. *)
-  let at = function
-    | Some l -> Srcloc.to_string l ^ ": "
-    | None -> ""
-  in
   let lex_loc () = Some (Srcloc.of_lexpos (!lexbuf_ref).Lexing.lex_start_p) in
   try
     (* Pre-lex include splicing (`include "path"` lines). Inside the
@@ -809,7 +834,7 @@ let () =
     Layout.set_user_functions user_funs;
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
-    let program = List.map (Alpha.h Alpha.M.empty) program in
+    let program = per_def_errors (Alpha.h Alpha.M.empty) program in
     register_type_decls program;
 
     (* Register fully-annotated fun signatures so for_lift's
@@ -819,6 +844,13 @@ let () =
        capture param. build_sigs below clears and rebuilds the table
        from the post-for_lift program. *)
     Typing.register_ground_sigs program;
+
+    (* Register global val types before for_lift too: its Let-threading
+       oracle (Typing.infer) falls back to TInt on any error, so a
+       `let r = ref g[0]` / `let a = [| g[0] |]` whose RHS reads a global
+       was threaded as TInt and the loop helper got an int capture param
+       for a ref/array (a spurious "arg type mismatch" type error). *)
+    let globals = collect_globals program in
 
     (* Desugar explicit partial application (`let g = add(1)`) into
        let-temps + a lambda BEFORE for_lift, which closure-converts
@@ -831,7 +863,6 @@ let () =
     (* Build the global function-signature table for typing's App rule. *)
     Typing.build_sigs program;
 
-    let globals = collect_globals program in
     type_user_funs program;
     let program = zonk_program program in
 
@@ -940,8 +971,10 @@ let () =
         Printf.eprintf "%sParser Error: unexpected '%s'\n"
           (at (lex_loc ())) tok;
       exit 2
-  (* Internal pipeline errors (reserved names, unsupported v1 shapes,
-     codegen invariant violations) are raised with [failwith]. Without
+  (* Pipeline errors past typing (reserved names, unsupported shapes,
+     codegen invariant violations) are raised with [failwith]: user-
+     reachable ones in plain language about the program, compiler bugs
+     prefixed "internal error:" (PRODUCTION_PLAN 1c). Without
      this arm they still exit nonzero (OCaml's uncaught-exception exit
      is 2) but print a "Fatal error: exception Failure(...)" backtrace
      line; catch them for a clean one-line message and the same code. *)
