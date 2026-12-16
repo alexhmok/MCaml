@@ -26,7 +26,25 @@
                     result must be copied out of $ret.
      p2_rf_barrier  a ref written before a call that reads it, then
                     rewritten after: Ref_fold must keep the pre-call
-                    write (calls are barriers). *)
+                    write (calls are barriers).
+
+   P3 — strength reduction for basic IVs with step <> +1: the carrier
+   advances by stride * step, held in a preheader $ref_sr_t* temp
+   (folded at compile time when the stride is constant; never a raw
+   param_N read in the latch). Gated: only an [iv * stride + base]
+   derived IV is reduced, since a lone multiply or add only breaks even.
+     sr_down        step -1, lone i * w: gated out (stays a multiply).
+     sr_step2       step +2, lone i * 5: gated out.
+     sr_rows        step -1, r * cols + 1: reduced.
+     sr_call        step -1, i * w + 1 with a parameter stride, and a
+                    two-param non-tail call in the body that overwrites
+                    param_1 before the latch.
+     sr_wrap        step i - MIN_INT: the increment wraps to int32 (no
+                    out-of-range scoreboard literal).
+     sr_reent       re-entrant loop (j_re from the P3 review): SR must
+                    decline it (fix/sr-param-stride's may_reenter); with
+                    P3 alone the review shape returned 1564 instead of 1998.
+*)
 
 (* --- P1: scalar LICM --- *)
 fun licm_const_inner(i: int, n: int, acc: int): int =
@@ -77,3 +95,47 @@ fun p2_rf_inner(n: int): int =
   !r
 
 fun p2_rf_barrier(): int = p2_rf_inner(4)          (* (5 + 6) * 2 = 22 *)
+
+(* --- P3: strength reduction for step <> +1 --- *)
+fun sr_down_inner(i: int, w: int, acc: int): int =
+  if i <= 0 then acc
+  else sr_down_inner(i - 1, w, acc + i * w + 3)
+
+fun sr_down(): int = sr_down_inner(10, 7, 0)          (* 7*55 + 30 = 415 *)
+
+fun sr_step2_inner(i: int, n: int, acc: int): int =
+  if i >= n then acc
+  else sr_step2_inner(i + 2, n, acc + i * 5)
+
+fun sr_step2(): int = sr_step2_inner(1, 12, 0)        (* 5*36 = 180 *)
+
+fun sr_rows_inner(r: int, cols: int, acc: int): int =
+  if r < 0 then acc
+  else sr_rows_inner(r - 1, cols, acc + (r * cols + 1))
+
+fun sr_rows(): int = sr_rows_inner(9, 4, 0)           (* 4*45 + 10 = 190 *)
+
+(* two params, so the call overwrites param_1 (sr_call_inner's stride) *)
+fun tri(n: int, z: int): int = if n <= 0 then z else n + tri(n - 1, z)
+
+fun sr_call_inner(i: int, w: int, acc: int): int =
+  if i <= 0 then acc
+  else
+    (let t = tri(i, 0) in
+     sr_call_inner(i - 1, w, acc + (i * w + 1) + t))
+
+fun sr_call(): int = sr_call_inner(5, 3, 0)           (* 50 + 35 = 85 *)
+
+fun sr_wrap_inner(i: int, k: int, acc: int): int =
+  if k <= 0 then acc
+  else sr_wrap_inner(i - (0 - 2147483647 - 1), k - 1, acc + (i * 3 + 1))
+
+fun sr_wrap(): int = sr_wrap_inner(5, 4, 0)           (* int32-wrapped: 64 *)
+
+fun sr_reent_in(d: int, i: int, w: int, acc: int): int =
+  if i <= 0 then acc
+  else
+    (let sub = if d > 0 then sr_reent_in(d - 1, 3, w + 10, 0) else 0 in
+     sr_reent_in(d, i - 1, w, acc + (i * w + 1) + sub))
+
+fun sr_reent(): int = sr_reent_in(2, 4, 3, 0)         (* 2050 *)

@@ -57,6 +57,7 @@ CONFIGS = {
     "no_licm_scalar": {"MCAML_NO_LICM_SCALAR": "1"},
     "no_inline2": {"MCAML_NO_INLINE2": "1"},
     "no_ref_fold": {"MCAML_NO_REF_FOLD": "1"},
+    "no_sr_step": {"MCAML_NO_SR_STEP": "1"},
     "outline": {"MCAML_OUTLINE_ARMS": "1"},
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},
