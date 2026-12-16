@@ -104,15 +104,25 @@ def main() -> int:
                 print(f"OK: {name}{args} max stk frames = {got}")
 
     # tick_guard: the loop's per-invocation budget counter must be reset
-    # on the way out even though its exit arm ends in a call.
+    # on the way out even though its exit arm ends in a call. The guarded
+    # file is loop_then itself, or loop_then__body when the loop has a
+    # preheader (LICM/SR/scalar-LICM wrapper split); its counter is
+    # named after that file.
+    paths = layout.files(sim.DIR)          # flat name -> path (nested-aware)
+    gfile = next(f for f in ("loop_then__body", "loop_then")
+                 if f in paths
+                 and any("$tick_iters_" in l for l in sim.load(paths[f])))
+    counter = f"$tick_iters_{gfile}"
     for _ in range(2):
         w = run("into_loop", (10,))
         check("into_loop(10)", w.scores.get("$ret", 0), 111)
-        check("into_loop(10) $tick_iters_loop_then after exit",
-              w.scores.get("$tick_iters_loop_then", 0), 0)
-    entry = sim.load("loop_then")
-    check("loop_then entry file ends with its budget reset",
-          entry[-1].startswith("scoreboard players set $tick_iters_loop_then"), True)
+        check(f"into_loop(10) {counter} set during the loop",
+              counter in w.scores, True)
+        check(f"into_loop(10) {counter} after exit",
+              w.scores.get(counter, 0), 0)
+    entry = sim.load(paths[gfile])
+    check(f"{gfile} entry file ends with its budget reset",
+          entry[-1].startswith(f"scoreboard players set {counter} vars 0"), True)
 
     # A for-loop in tail position still unrolls (regression: Mutual_tail
     # turned the helper call into a TTail before the unroller looked for
