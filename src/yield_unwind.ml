@@ -270,10 +270,85 @@ let params_of (cmds : string list) : int list =
     go 0) cmds;
   List.sort compare (Hashtbl.fold (fun i () acc -> i :: acc) found [])
 
+(* tick_split's cuts as checkpoints. A cut used to end its chunk with
+   `schedule function mcaml:<F>__cont<N> 1t` — always a pause, returning
+   only one level, so F's caller ran on with half of F done. Now it
+   charges the next chunk's cost and runs it in the same tick when the
+   budget allows, else pauses like a loop does (record
+   {k:"<F>__cont<N>"} plus the parameters that chunk reads). The
+   checkpoint sits at the start of each chunk, cut lines become plain
+   `return run function` tail calls, and a resumed chunk charges its new
+   tick again. A split function's first chunk is charged the same way —
+   unless F is a loop entry, whose own checkpoint already charges the
+   whole body. *)
+let cut_prefix = "schedule function mcaml:"
+
+let cut_target (cmd : string) : string option =
+  let suf = " 1t" in
+  if starts_with ~prefix:cut_prefix cmd && ends_with ~suffix:suf cmd then
+    let t = String.sub cmd (String.length cut_prefix)
+        (String.length cmd - String.length cut_prefix - String.length suf) in
+    match find_from t "__cont" 0 with
+    | Some _ when String.for_all is_name_char t -> Some t
+    | _ -> None
+  else None
+
+let chunk_cost (cmds : string list) : int =
+  List.length (List.filter (fun c -> not (starts_with ~prefix:"#" c)) cmds)
+  + Tick_guard.guard_overhead
+
+let cut_checkpoints ~(loop_entries : string list)
+    (files : (string * string list) list)
+  : (string * string list) list * (string * string list) list =
+  let tbl = Hashtbl.create 64 in
+  List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
+  let yields = ref [] in
+  let ck target =
+    let c = try Hashtbl.find tbl target with Not_found -> [] in
+    yields := (yield_file target, yield_cmds ~target ~params:(params_of c))
+              :: !yields;
+    checkpoint_cmds ~target ~cost:(chunk_cost c)
+  in
+  let heads = Hashtbl.create 16 in
+  List.iter (fun (_, c) ->
+    List.iter (fun l ->
+      match cut_target l with
+      | Some t ->
+          (match find_from t "__cont" 0 with
+           | Some j -> Hashtbl.replace heads (String.sub t 0 j) ()
+           | None -> ())
+      | None -> ()) c) files;
+  (* Every chunk starts with its own checkpoint (so a chunk resumed on a
+     later tick charges that tick), and a cut is a plain tail call. *)
+  let chunk n =
+    match find_from n "__cont" 0 with
+    | Some j -> is_digits (String.sub n (j + 6) (String.length n - j - 6))
+                && Hashtbl.mem heads (String.sub n 0 j)
+    | None -> false
+  in
+  let files =
+    List.map (fun (n, c) ->
+      let c =
+        List.map (fun l ->
+          match cut_target l with
+          | Some t -> "return run function mcaml:" ^ t
+          | None -> l) c
+      in
+      let c =
+        if (Hashtbl.mem heads n && not (List.mem n loop_entries)) || chunk n
+        then ck n @ c else c
+      in
+      (n, c)) files
+  in
+  (files, List.rev !yields)
+
 let checkpoints ~(guarded : (string * int) list)
     (files : (string * string list) list) : (string * string list) list =
-  if Tick_guard.disabled () || guarded = [] then files
+  if Tick_guard.disabled () then files
   else
+    let loop_entries =
+      List.map (fun (f, _) -> Tick_guard.entry_file_name files f) guarded in
+    let files, cut_ys = cut_checkpoints ~loop_entries files in
     let files, ys =
       List.fold_left (fun (acc, ys) (fname, body_cost) ->
         let target = Tick_guard.entry_file_name acc fname in
@@ -283,7 +358,7 @@ let checkpoints ~(guarded : (string * int) list)
         (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
            acc,
          (yield_file target, yield_cmds ~target ~params) :: ys))
-        (files, []) guarded
+        (files, cut_ys) guarded
     in
     let nparams =
       List.fold_left (fun m (_, c) ->

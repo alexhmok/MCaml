@@ -65,6 +65,10 @@ CONFIGS = {
     # the tiny budget makes nearly every loop pause, at every depth.
     "unwind": {"MCAML_YIELD_UNWIND": "1"},
     "unwind_tiny": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60"},
+    # ... and tick_split cuts every few commands: cut checkpoints pause
+    # mid-function, at every call depth.
+    "unwind_cuts": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60",
+                    "MCAML_TICK_BUDGET": "6"},
 }
 # Byte-identity checks against the default build (compiled, not run).
 IDENTITY = {
