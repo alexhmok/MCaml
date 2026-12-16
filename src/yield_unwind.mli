@@ -6,6 +6,6 @@ val checkpoints :
   guarded:(string * int) list ->
   (string * string list) list -> (string * string list) list
 val rewrite :
-  public_targets:string list ->
+  public_targets:string list -> ?public_entries:string list ->
   (string * string list) list -> (string * string list) list
 val private_suffix : string -> (string * string) option

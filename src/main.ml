@@ -1033,7 +1033,11 @@ let () =
             then Some (Tick_guard.entry_file_name final_files n) else None)
             fn_order
         in
-        let fs = Yield_unwind.rewrite ~public_targets final_files in
+        let public_entries =
+          List.filter (fun n -> is_public_entry n && List.mem_assoc n final_files)
+            fn_order
+        in
+        let fs = Yield_unwind.rewrite ~public_targets ~public_entries final_files in
         Layout.register_shared
           (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
         fs

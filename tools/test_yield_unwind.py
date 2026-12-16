@@ -100,6 +100,60 @@ def run(build, fn, args):
     return w, ticks, maxc
 
 
+def busy_case(build):
+    """One task at a time. While wrapper(1000) is paused, a player sets
+    param_0 and calls another entry point: the call is refused (busy
+    message, `return fail`), the paused run still finishes with the
+    right result (its loop's parameters came back from its resume
+    record, not from the overwritten param_0), $busy reads 1 while it is
+    paused and 0 once $ret is final, and entry points work again."""
+    out = []
+    sim.DIR = build
+    w = sim.World()
+    w.scores["param_0"] = 1000
+    w.scheduled.clear()
+    sim.run_function(w, "wrapper")
+    if not w.scheduled or w.scores.get("$busy") != 1:
+        return ["busy: wrapper(1000) did not pause with $busy = 1"]
+    w.scores["param_0"] = 999999          # a player preparing another call
+    w.scores["param_1"] = 7
+    w.scores["$ret"] = -42
+    viz0 = len(w.viz)
+    sim.run_function(w, "lvl1")
+    if w.scores.get("$ret") != -42:
+        out.append(f"busy: refused call changed $ret to {w.scores.get('$ret')}")
+    if not any("busy" in str(v) for v in w.viz[viz0:]):
+        out.append("busy: refused call printed no busy message")
+    ticks = 1
+    while w.scheduled and ticks < 100000:
+        todo, w.scheduled = w.scheduled, []
+        for f in dict.fromkeys(todo):
+            sim.run_function(w, f)
+        ticks += 1
+        if w.scheduled and w.scores.get("$busy") != 1:
+            out.append("busy: $busy dropped to 0 while still paused")
+            break
+    want = i32(sum_loop(1, 1000, 0) * 2 + 1)
+    if w.scores.get("$ret") != want:
+        out.append(f"busy: wrapper(1000) = {w.scores.get('$ret')} after the "
+                   f"refused call, want {want}")
+    if w.scores.get("$busy") != 0:
+        out.append(f"busy: $busy = {w.scores.get('$busy')} after the run")
+    w.scores["param_0"] = 3
+    sim.run_function(w, "lvl1")
+    while w.scheduled:
+        todo, w.scheduled = w.scheduled, []
+        for f in dict.fromkeys(todo):
+            sim.run_function(w, f)
+    if w.scores.get("$ret") != lvl1(3):
+        out.append(f"busy: lvl1(3) after the run = {w.scores.get('$ret')}, "
+                   f"want {lvl1(3)}")
+    if not out:
+        print(f"  ok busy: second call refused while paused; wrapper(1000) "
+              f"still {want} after {ticks} ticks; entry points work again")
+    return out
+
+
 def main() -> int:
     work = tempfile.mkdtemp(prefix="mcaml_yu_")
     fails = []
@@ -135,6 +189,7 @@ def main() -> int:
             if not fails:
                 print(f"  ok {tag}: $ret={got} in {ticks} ticks, "
                       f"max {maxc} commands/tick")
+        fails += busy_case(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for f in fails:

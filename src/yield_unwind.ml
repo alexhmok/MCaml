@@ -130,9 +130,11 @@ let budget_tick = "$budget_tick"
 let budget_now = "$budget_now"
 let sched = "mcaml:sched"
 let resume = "__resume"
+let busy = "$busy"
+let busy_file = "__busy"
 let runtime_names =
   [ "__budget_out"; "__budget_refill"; resume; "__resume_merge";
-    "__resume_run"; "__resume_call0"; "__resume_call" ]
+    "__resume_run"; "__resume_call0"; "__resume_call"; busy_file ]
 
 let yield_file t = t ^ "__yield"
 
@@ -149,8 +151,19 @@ let release_cmds =
        model it.) *)
     Printf.sprintf "scoreboard players set %s vars -1" budget_tick ]
 
-let runtime_files () =
+(* [nparams]: the most parameters any pausing loop has. A loop's record
+   carries its parameters ([p0], [p1], …), restored before it runs again:
+   between ticks a player sets [param_N] to call an entry point (which
+   the busy guard then refuses), and that write must not reach the
+   paused loop. *)
+let runtime_files ~nparams =
   let n = Tick_guard.tick_commands () in
+  let restore =
+    List.init nparams (fun i ->
+      Printf.sprintf
+        "execute if data storage %s cur.p%d store result score param_%d \
+         vars run data get storage %s cur.p%d" sched i i sched i)
+  in
   [ ("__budget_out",
      [ Printf.sprintf
          "execute store result score %s vars run time query gametime"
@@ -164,7 +177,11 @@ let runtime_files () =
          budget_tick budget_now;
        Printf.sprintf "scoreboard players set %s vars %d" budget n ]);
     (resume,
-     [ "function mcaml:__resume_merge";
+     [ (* Nothing else runs inside this chain: entry points called by
+          the resumed code (none are, but a loop entry re-enters its own
+          file) must pass the busy guard. A yield sets it again. *)
+       Printf.sprintf "scoreboard players set %s vars 0" busy;
+       "function mcaml:__resume_merge";
        "execute if function mcaml:__resume_run run return 0" ]
      @ release_cmds);
     ("__resume_merge",
@@ -182,13 +199,26 @@ let runtime_files () =
          sched;
        Printf.sprintf
          "data modify storage %s cur set from storage %s R[-1]" sched sched;
-       Printf.sprintf "data remove storage %s R[-1]" sched;
-       "execute if function mcaml:__resume_call0 run return 1";
+       Printf.sprintf "data remove storage %s R[-1]" sched ]
+     @ restore
+     @ [ "execute if function mcaml:__resume_call0 run return 1";
        "return run function mcaml:__resume_run" ]);
     ("__resume_call0",
      [ Printf.sprintf
          "return run function mcaml:__resume_call with storage %s cur" sched ]);
     ("__resume_call", [ "$return run function mcaml:$(k)" ]) ]
+
+(* Added by [guard_entries], after 4a's sweep (nothing calls it before
+   the guards exist). *)
+let busy_file_cmds =
+  [ "tellraw @a {\"text\":\"[MCaml] busy: a paused run has not \
+     finished yet; try again when $busy is 0\",\"color\":\"red\"}";
+    "return fail" ]
+
+(* First line of every public entry point: refuse while a run is paused. *)
+let busy_guard =
+  Printf.sprintf "execute if score %s vars matches 1 run return run function \
+                  mcaml:%s" busy busy_file
 
 (* ---- 1. checkpoints (replace Tick_guard.run) ---- *)
 
@@ -206,14 +236,39 @@ let checkpoint_cmds ~target ~cost =
       "execute if score %s vars matches ..0 if function mcaml:__budget_out \
        run return run function mcaml:%s" budget (yield_file target) ]
 
-let yield_cmds ~target =
+let yield_cmds ~target ~params =
   [ Printf.sprintf
       "execute unless data storage %s U run data modify storage %s U set \
        value []" sched sched;
     Printf.sprintf "data modify storage %s U append value {k:\"%s\"}" sched
-      target;
-    Printf.sprintf "schedule function mcaml:%s 1t" resume;
-    "return 1" ]
+      target ]
+  @ List.map (fun i ->
+      Printf.sprintf
+        "execute store result storage %s U[-1].p%d int 1 run scoreboard \
+         players get param_%d vars" sched i i) params
+  @ [ Printf.sprintf "scoreboard players set %s vars 1" busy;
+      Printf.sprintf "schedule function mcaml:%s 1t" resume;
+      "return 1" ]
+
+(* The [param_N] indices a loop file reads. *)
+let params_of (cmds : string list) : int list =
+  let pre = "param_" in
+  let found = Hashtbl.create 8 in
+  List.iter (fun c ->
+    let rec go i =
+      match find_from c pre i with
+      | None -> ()
+      | Some j ->
+          let k = ref (j + String.length pre) in
+          while !k < String.length c && c.[!k] >= '0' && c.[!k] <= '9' do
+            incr k done;
+          if !k > j + String.length pre then
+            Hashtbl.replace found
+              (int_of_string (String.sub c (j + 6) (!k - j - 6))) ();
+          go !k
+    in
+    go 0) cmds;
+  List.sort compare (Hashtbl.fold (fun i () acc -> i :: acc) found [])
 
 let checkpoints ~(guarded : (string * int) list)
     (files : (string * string list) list) : (string * string list) list =
@@ -223,15 +278,28 @@ let checkpoints ~(guarded : (string * int) list)
       List.fold_left (fun (acc, ys) (fname, body_cost) ->
         let target = Tick_guard.entry_file_name acc fname in
         let cmds = checkpoint_cmds ~target ~cost:(iter_cost ~body_cost) in
+        let params =
+          params_of (try List.assoc target acc with Not_found -> []) in
         (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
            acc,
-         (yield_file target, yield_cmds ~target) :: ys))
+         (yield_file target, yield_cmds ~target ~params) :: ys))
         (files, []) guarded
+    in
+    let nparams =
+      List.fold_left (fun m (_, c) ->
+        List.fold_left (fun m l ->
+          match find_from l "U[-1].p" 0 with
+          | Some j ->
+              let k = ref (j + 7) in
+              while !k < String.length l && l.[!k] >= '0' && l.[!k] <= '9' do
+                incr k done;
+              max m (1 + int_of_string (String.sub l (j + 7) (!k - j - 7)))
+          | None -> m) m c) 0 ys
     in
     (* The runtime comes with the first checkpoint, before 4a's
        dead-function sweep: checkpoints call __budget_out and yields
        schedule __resume, so the sweep must see them. *)
-    files @ List.rev ys @ (if ys = [] then [] else runtime_files ())
+    files @ List.rev ys @ (if ys = [] then [] else runtime_files ~nparams)
 
 (* ---- 2/3. may-yield analysis, call-site rewrite, continuations ---- *)
 
@@ -282,7 +350,57 @@ let is_helper name =
 
 let is_comment c = starts_with ~prefix:"#" c
 
-let rewrite ~(public_targets : string list)
+(* Replace every exact reference to file [a] — `function mcaml:a` tokens
+   and `{k:"a"}` records — by [b]. *)
+let rename_refs ~a ~b (cmd : string) : string =
+  let buf = Buffer.create (String.length cmd + 8) in
+  let tok = fn_prefix ^ a and rec_ = "{k:\"" ^ a ^ "\"}" in
+  let lt = String.length tok and lr = String.length rec_ in
+  let n = String.length cmd in
+  let i = ref 0 in
+  while !i < n do
+    if !i + lt <= n && String.sub cmd !i lt = tok
+       && (!i + lt = n || not (is_name_char cmd.[!i + lt])) then begin
+      Buffer.add_string buf (fn_prefix ^ b); i := !i + lt
+    end else if !i + lr <= n && String.sub cmd !i lr = rec_ then begin
+      Buffer.add_string buf ("{k:\"" ^ b ^ "\"}"); i := !i + lr
+    end else begin
+      Buffer.add_char buf cmd.[!i]; incr i
+    end
+  done;
+  Buffer.contents buf
+
+(* The busy guard on every public entry point. An entry that is also
+   re-entered from inside (a loop's own tail call, a resume record) moves
+   to [<e>__e0] behind a two-line [<e>] — the guard then runs once per
+   call, not once per iteration. *)
+let guard_entries ~(public_entries : string list)
+    (files : (string * string list) list) : (string * string list) list =
+  let files =
+    if List.exists (fun e -> List.mem_assoc e files) public_entries
+       && not (List.mem_assoc busy_file files)
+    then files @ [ (busy_file, busy_file_cmds) ] else files
+  in
+  List.fold_left (fun files e ->
+    if not (List.mem_assoc e files) then files
+    else
+      let referenced =
+        List.exists (fun (_, c) ->
+          List.exists (fun l -> rename_refs ~a:e ~b:"\000" l <> l) c) files
+      in
+      if not referenced then
+        List.map (fun (n, c) -> if n = e then (n, busy_guard :: c) else (n, c))
+          files
+      else
+        let inner = e ^ "__e0" in
+        List.concat_map (fun (n, c) ->
+          let c = List.map (rename_refs ~a:e ~b:inner) c in
+          if n = e then
+            [ (e, [ busy_guard; "return run function mcaml:" ^ inner ]);
+              (inner, c) ]
+          else [ (n, c) ]) files) files public_entries
+
+let rewrite ~(public_targets : string list) ?(public_entries = [])
     (files : (string * string list) list) : (string * string list) list =
   let tbl : (string, string list) Hashtbl.t = Hashtbl.create 256 in
   List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
@@ -435,7 +553,7 @@ let rewrite ~(public_targets : string list)
         (n, main)
       end) files
     in
-    out @ List.rev !extra
+    guard_entries ~public_entries (out @ List.rev !extra)
   end
 
 (* Layout: [<parent>__s<N>] / [__k<N>] / [__w<N>] → [<parent>/s<N>] … *)
@@ -452,6 +570,5 @@ let private_suffix (n : string) : (string * string) option =
     in
     if String.length n <= ln then None else scan (String.length n - ln)
   in
-  match try_tag "s" with
-  | Some r -> Some r
-  | None -> (match try_tag "k" with Some r -> Some r | None -> try_tag "w")
+  List.fold_left (fun acc t -> match acc with Some _ -> acc | None -> try_tag t)
+    None [ "s"; "k"; "w"; "e" ]
