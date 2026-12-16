@@ -31,13 +31,25 @@ directory, so a candidate may replace just one function), then:
 python3 verify/mcequiv.py check /tmp/ref /tmp/cand FN        # JSON verdict
 python3 verify/mcequiv.py cases                              # hand-written suite
 python3 verify/diff_sim.py /tmp/ref [--depth N]            # Lean model vs sim.py
-python3 verify/selfcheck.py BUILDS --jobs 3                  # prove every function ≡ itself
+python3 verify/selfcheck.py BUILDS [--jobs N] [--mem MB]      # prove every function ≡ itself
 ```
+
+`check` skips Lean when it can: if no file FN reaches differs between the two
+sides, the verdict is `proved` with `"identical": true`; `proved`/`refuted`
+verdicts are cached in `verify/.cache/`, keyed by a hash of the checker's
+own sources and the bytes of every reachable file on both sides
+(`"cached": true` on a hit). `--no-cache` turns both off; the case suite and
+`selfcheck.py` never use them (they exist to exercise the checker).
 
 `selfcheck.py` takes a directory of build directories (one per program, e.g.
 from `verify/work/build_all.sh`) and proves each function equivalent to
 itself: it exercises the parser, the model and the prover on real compiler
-output. Lean takes a lot of memory per process; 3 jobs is a safe default.
+output. Lean takes a lot of memory per process (270 MB for a small function,
+~4 GB at 1300 reachable lines, ~10 GB for `suite/run_all`), so checks are
+gated by memory: each one's peak is estimated from the lines its function
+reaches, checks start largest first while their estimates fit in `--mem`
+(default 3/4 of physical memory), up to `--jobs` (default: CPU count) at
+once, and one larger than `--mem` runs alone.
 
 Verdicts: `proved`, `refuted` (counterexample confirmed by running both
 sides), `unconfirmed` (solver counterexample that concrete execution does not

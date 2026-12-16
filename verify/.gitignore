@@ -1,5 +1,6 @@
 .lake/
 work/
+.cache/
 
 # Fixtures are hand-written inputs, not build output (the root .gitignore
 # ignores every *.mcfunction).

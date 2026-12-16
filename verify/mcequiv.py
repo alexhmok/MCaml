@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Stage-0/1 equivalence checker driver for MCaml `.mcfunction` output.
 
-  mcequiv.py check REFDIR CANDDIR FN [--budget SECS] [--keep]
+  mcequiv.py check REFDIR CANDDIR FN [--budget SECS] [--keep] [--no-cache]
       Decide whether CANDDIR's FN is equivalent to REFDIR's FN (CANDDIR
       overlays REFDIR, so a candidate may replace just FN's file). Prints one
-      JSON object: {"verdict": ..., ...}. Verdicts:
+      JSON object: {"verdict": ..., ...}. If no file FN reaches differs
+      between the two sides, the verdict is `proved` with "identical": true
+      and Lean is not run. `proved`/`refuted` results are cached in
+      verify/.cache/, keyed by the checker's sources and the bytes of every
+      reachable file on both sides ("cached": true on a hit); --no-cache
+      skips both shortcuts. Verdicts:
         proved        Lean checked `Verified refFiles candFiles FN`.
         refuted       bv_decide found inputs on which the observable results
                       differ, CONFIRMED by concrete execution of both sides.
@@ -25,6 +30,7 @@
 
 Exit status of `check`: 0 proved, 1 refuted, 2 other.
 """
+import hashlib
 import json
 import os
 import random
@@ -189,8 +195,87 @@ def storage_witness(refdir: str, canddir: str, fn: str, assign: dict,
     return None
 
 
+_CALL = re.compile(r"function mcaml:([\w/.-]+)")
+CACHE = os.path.join(HERE, ".cache")
+
+
+def _read(d: str, name: str) -> bytes | None:
+    p = os.path.join(d, name + ".mcfunction")
+    if os.path.isfile(p):
+        with open(p, "rb") as f:
+            return f.read()
+    return None
+
+
+def reachable(dirs: list[str], fn: str) -> dict[str, bytes | None]:
+    """Every file `fn` reaches through `function mcaml:...` (calls, macro
+    calls and scheduled functions alike: a superset of what the checker
+    reads), resolved through `dirs` (first hit wins: overlay order)."""
+    out: dict[str, bytes | None] = {}
+    todo = [fn]
+    while todo:
+        f = todo.pop()
+        if f in out:
+            continue
+        b = next((x for x in (_read(d, f) for d in dirs) if x is not None), None)
+        out[f] = b
+        if b is not None:
+            todo.extend(_CALL.findall(b.decode("utf-8", "replace")))
+    return out
+
+
+def _checker_version() -> str:
+    """Hash of the checker's own sources: a cached verdict is only reused by
+    the checker that produced it."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(HERE):
+        dirs[:] = sorted(x for x in dirs
+                         if x not in (".lake", "work", ".cache", "cases", "tests", ".mcserver"))
+        for f in sorted(files):
+            if f.endswith((".lean", ".py")) or f == "lean-toolchain":
+                with open(os.path.join(root, f), "rb") as fh:
+                    h.update(os.path.relpath(os.path.join(root, f), HERE).encode()
+                             + b"\0" + fh.read() + b"\0")
+    return h.hexdigest()
+
+
 def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
-          wall: int = 600) -> dict:
+          wall: int = 600, shortcuts: bool = False) -> dict:
+    """`check_lean`, plus (with `shortcuts`) two ways to skip Lean: a
+    candidate that changes no file `fn` reaches is `proved` as is, and a
+    `proved`/`refuted` verdict is reused for the same checker and the same
+    reachable files. Off by default: the case suite and the self-check
+    exist to exercise the checker."""
+    if not shortcuts:
+        return check_lean(refdir, canddir, fn, budget, keep, wall)
+    ref = reachable([refdir], fn)
+    cand = reachable([canddir, refdir], fn)
+    if ref == cand and ref.get(fn) is not None:
+        return {"verdict": "proved", "identical": True, "seconds": 0.0}
+    h = hashlib.sha256(_checker_version().encode() + b"\0" + fn.encode())
+    for tag, files in ((b"ref", ref), (b"cand", cand)):
+        for name in sorted(files):
+            b = files[name]
+            h.update(tag + b"\0" + name.encode() + b"\0" +
+                     (b"-" if b is None else str(len(b)).encode() + b":" + b) + b"\0")
+    path = os.path.join(CACHE, h.hexdigest() + ".json")
+    if os.path.isfile(path):
+        with open(path) as f:
+            r = json.load(f)
+        r["cached"] = True
+        return r
+    r = check_lean(refdir, canddir, fn, budget, keep, wall)
+    if r["verdict"] in ("proved", "refuted"):
+        os.makedirs(CACHE, exist_ok=True)
+        tmp = path + f".{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({k: v for k, v in r.items() if k != "file"}, f)
+        os.replace(tmp, path)
+    return r
+
+
+def check_lean(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
+               wall: int = 600) -> dict:
     """Check modularly first (calls to functions whose file is the same on
     both sides stay opaque, see Parse.resolvePair). That needs the two
     states to be equal at each such call, so if it fails for any reason but
@@ -310,7 +395,8 @@ def main(argv: list[str]) -> int:
         budget = 10
         if "--budget" in argv:
             budget = int(argv[argv.index("--budget") + 1])
-        r = check(argv[1], argv[2], argv[3], budget, keep="--keep" in argv)
+        r = check(argv[1], argv[2], argv[3], budget, keep="--keep" in argv,
+                  shortcuts="--no-cache" not in argv)
         print(json.dumps(r, indent=2))
         return {"proved": 0, "refuted": 1}.get(r["verdict"], 2)
     if argv and argv[0] == "cases":

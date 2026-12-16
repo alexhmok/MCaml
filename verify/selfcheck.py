@@ -3,13 +3,20 @@
 itself, which exercises the whole pipeline (parser, model, symbolic
 execution, bv_decide) on real compiler output.
 
-  selfcheck.py BUILD_ROOT [--jobs N] [--budget SECS] [--wall SECS]
+  selfcheck.py BUILD_ROOT [--jobs N] [--mem MB] [--budget SECS] [--wall SECS]
                [--only BUILD/FN ...] [--out results.json]
 
 BUILD_ROOT holds one build directory per program (e.g. from
 verify/work/build_all.sh). Functions outside the supported subset are
 counted, not checked. Prints a summary by verdict; writes every result as
 JSON to --out (default verify/work/selfcheck.json).
+
+Scheduling: up to --jobs checks (default: CPU count) run at once, gated by
+memory. Each check's peak memory is estimated from the number of lines its
+function reaches (`est_mb`, measured on the canary builds); checks start
+largest first while their estimates fit in --mem (default: 3/4 of physical
+memory), and one whose estimate exceeds --mem runs alone. Too many large
+Lean processes at once swap, and their timeouts are then the machine's.
 """
 import argparse
 import collections
@@ -19,6 +26,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -32,6 +40,45 @@ def supported(d, fn):
     return r.returncode == 0, r.stdout.strip()
 
 
+def est_mb(lines):
+    """Peak memory (MB) of one check, from the lines its function reaches.
+    Measured (peak footprint of the Lean process, 2026-12-15): 270 MB at
+    ~100 lines, 1350 at 411, 2970 at 713, 4300 at 1317, 9900 at 2089
+    (suite/run_all, more than an 8 GB machine: it swaps even alone)."""
+    if lines < 200:
+        return 400
+    return int(400 + 3.5 * lines)
+
+
+class MemGate:
+    """A counting semaphore over megabytes; a request larger than the whole
+    budget waits for all of it (runs alone)."""
+
+    def __init__(self, budget):
+        self.budget = budget
+        self.free = budget
+        self.cv = threading.Condition()
+
+    def acquire(self, mb):
+        mb = min(mb, self.budget)
+        with self.cv:
+            self.cv.wait_for(lambda: self.free >= mb)
+            self.free -= mb
+        return mb
+
+    def release(self, mb):
+        with self.cv:
+            self.free += mb
+            self.cv.notify_all()
+
+
+def phys_mb():
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20
+    except (ValueError, OSError):
+        return 8192
+
+
 def one(d, fn, budget, wall, empty):
     try:
         r = mcequiv.check(d, empty, fn, budget, wall=wall)
@@ -43,7 +90,8 @@ def one(d, fn, budget, wall, empty):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("root")
-    ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--mem", type=int, default=phys_mb() * 3 // 4)
     ap.add_argument("--budget", type=int, default=60)
     ap.add_argument("--wall", type=int, default=600)
     ap.add_argument("--only", nargs="*")
@@ -64,15 +112,26 @@ def main():
                 continue
             ok, _ = supported(d, fn)
             if ok:
-                todo.append((b, d, fn))
+                lines = sum(x.count(b"\n") for x in mcequiv.reachable([d], fn).values() if x)
+                todo.append((b, d, fn, est_mb(lines)))
             else:
                 unsup += 1
-    print(f"{len(todo)} supported, {unsup} unsupported; checking with {a.jobs} jobs",
-          flush=True)
+    print(f"{len(todo)} supported, {unsup} unsupported; checking with up to {a.jobs} jobs "
+          f"in {a.mem} MB", flush=True)
+    todo.sort(key=lambda t: -t[3])
+    gate = MemGate(a.mem)
+
+    def gated(d, fn, mb):
+        got = gate.acquire(mb)
+        try:
+            return one(d, fn, a.budget, a.wall, empty)
+        finally:
+            gate.release(got)
+
     results = {}
     counts = collections.Counter()
     with cf.ThreadPoolExecutor(a.jobs) as ex:
-        futs = {ex.submit(one, d, fn, a.budget, a.wall, empty): (b, fn) for b, d, fn in todo}
+        futs = {ex.submit(gated, d, fn, mb): (b, fn) for b, d, fn, mb in todo}
         for i, fu in enumerate(cf.as_completed(futs), 1):
             b, fn = futs[fu]
             r = fu.result()
