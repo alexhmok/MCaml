@@ -108,6 +108,70 @@ wrapper file that writes the input to `storage mcaml:heap <aid>`,
 calls the function, and reads back from the result aid. Out of scope
 for v1.
 
+## In-game launcher (`--launcher`)
+
+Setting `param_N` by hand works, but `--launcher` adds a player-facing
+front end to any build:
+
+```sh
+./mcaml scripts/tests/test_all.mcaml -o build/
+python3 tools/pack_datapack.py --input build/ --name mcaml_test \
+    --output dist/mcaml_test.zip --launcher
+```
+
+It is generated from `build/manifest.json`, which every compile writes
+next to the `.mcfunction` files: the program's top-level functions with
+source parameter names and types, plus every function that may be
+`schedule`d (so the launcher can tell a finished run from one that
+continues on later ticks, and stop it). In the world:
+
+- **Chat menu, no op needed.** `/trigger mcaml` prints a clickable menu:
+  each function with int/bool/float parameters gets **[Run]** and
+  **[set x]** buttons (`[set n]` pre-fills `/trigger mcaml.a0 set ` for
+  you to finish), plus **[Stop]** (cancel everything still scheduled),
+  **[Restart]** (stop, re-run `init` and `__globals_init`, run the last
+  call again), **[Run book]**, **[Run lectern]** and **[Use lectern]**.
+  Results print to chat: `fib(20) = 6765`, `true`/`false` for bool,
+  `6.2500` for float. A run that yields to later ticks reports "still
+  running"; opening the menu again shows whether it has finished. Its
+  `$ret` is not available (SPEC §20), so return a long-running result
+  through a ref, as `demo_classifier` does.
+- **Books.** Write `fib 20` on the first page of a book and quill (or a
+  signed book). **[Run book]** uses the one in your hand, else one in
+  your inventory. For a lectern, look at it and click **[Use lectern]**
+  once, then **[Run lectern]**. Spaces, newlines, commas and parentheses
+  all separate values, so `sum_to(10, 0)` works too. Values are ints,
+  `true`/`false` for bool, and whole numbers for float. Mistakes get a
+  chat message (`n: expected an int, got x`, `fib needs 1 value: …`,
+  `no program called …`), and nothing runs.
+- **Dialog form (1.21.6+).** Pause menu → *MCaml*, the quick-actions key,
+  or **[Form]** in the chat menu: one button per program and a form with a
+  field per parameter. The form submits through `/function`, so it needs
+  op (or cheats in single player). Programs without parameters run from
+  their button through `/trigger` and need no op.
+
+`--launcher-entries fib,driver` offers only those functions, in that
+order. `--no-dialogs` leaves the form out. The launcher lives in
+`mcaml:__ui/…` functions, `mcaml:launcher/…` dialogs, the `mcaml` and
+`mcaml.a<k>` trigger objectives, `$ui_*` holders in `vars` and
+`storage mcaml:ui`. A build that has a function named `__ui` is refused.
+It runs each call from the tick function as the player, so `@s` in a
+`cmd!` command is the player who clicked.
+
+Version handling: 1.21.5 changed chat components to SNBT with
+`click_event`, and 26.3 silently ignores the old `clickEvent` form. So the
+base pack uses the new form, and an overlay (`mcaml_ui_legacy_text/`,
+formats ≤ 70) carries the old one. Before 1.21.5, values in a book must
+be separated by spaces, commas or parentheses, not newlines. Dialogs
+exist from 1.21.6. One malformed dialog keeps the whole world from
+loading, so they sit in an overlay (`mcaml_ui_dialogs/`, formats 80–121)
+limited to versions they were loaded on. `verify/launcher_server.py`
+checks all of this on real 1.21.4, 1.21.5, 1.21.6, 1.21.11 and 26.3
+servers (no player needed: a marker entity stands in), and
+`tools/test_launcher.py` covers the offline parts in `verify_canary.py`.
+What needs a real player (the chat rendering, a book in your
+inventory, the form) is step 10 of `tools/MANUAL_TEST.md`.
+
 ## REPL (sim backend)
 
 `python3 tools/repl.py [--include lib/math.mcaml]` evaluates MCaml

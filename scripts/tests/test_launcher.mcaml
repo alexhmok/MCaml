@@ -1,0 +1,30 @@
+(* Launcher test program (tools/mcaml_launcher.py, pack_datapack.py
+   --launcher): one function per parameter/return kind the launcher
+   handles, one it must refuse (list parameter), and a loop long enough
+   to yield to later ticks under a small MCAML_TICK_COMMANDS budget.
+   Checked by tools/test_launcher.py (sim) and verify/launcher_server.py
+   (real servers). *)
+
+fun fib(n: int): int =
+  if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+fun add3(a: int, b: int, c: int): int = a + b + c
+
+fun is_even(n: int): bool = n % 2 = 0
+
+fun pick(flag: bool, a: int, b: int): int = if flag then a else b
+
+fun scale(x: float, k: int): float = x *. to_float(k) +. 0.25
+
+fun answer(): int = 42
+
+fun shout(n: int): unit =
+  if n > 0 then cmd! "say positive" else cmd! "say not positive"
+
+fun count_up(n: int, acc: int): int =
+  if n <= 0 then acc else count_up(n - 1, acc + n)
+
+fun length(l: int list): int =
+  match l with
+  | [] -> 0
+  | _ :: t -> 1 + length(t)
