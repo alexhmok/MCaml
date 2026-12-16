@@ -140,46 +140,6 @@ let record_cmd k =
   Printf.sprintf
     "return run data modify storage %s U append value {k:\"%s\"}" sched k
 
-(* ---- 1. checkpoints (replace Tick_guard.run) ---- *)
-
-let checkpoint_prefix = Printf.sprintf "scoreboard players remove %s vars " budget
-
-(* Commands one iteration of a loop with this body costs. *)
-let iter_cost ~body_cost =
-  match Tick_guard.legacy_iter_limit_override () with
-  | Some l -> max 1 (Tick_guard.tick_commands () / l)
-  | None -> max 1 (body_cost + Tick_guard.guard_overhead)
-
-let checkpoint_cmds ~target ~cost =
-  [ checkpoint_prefix ^ string_of_int cost;
-    Printf.sprintf
-      "execute if score %s vars matches ..0 if function mcaml:__budget_out \
-       run return run function mcaml:%s" budget (yield_file target) ]
-
-let yield_cmds ~target =
-  [ Printf.sprintf
-      "execute unless data storage %s U run data modify storage %s U set \
-       value []" sched sched;
-    Printf.sprintf "data modify storage %s U append value {k:\"%s\"}" sched
-      target;
-    Printf.sprintf "schedule function mcaml:%s 1t" resume;
-    "return 1" ]
-
-let checkpoints ~(guarded : (string * int) list)
-    (files : (string * string list) list) : (string * string list) list =
-  if Tick_guard.disabled () || guarded = [] then files
-  else
-    let files, ys =
-      List.fold_left (fun (acc, ys) (fname, body_cost) ->
-        let target = Tick_guard.entry_file_name acc fname in
-        let cmds = checkpoint_cmds ~target ~cost:(iter_cost ~body_cost) in
-        (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
-           acc,
-         (yield_file target, yield_cmds ~target) :: ys))
-        (files, []) guarded
-    in
-    files @ List.rev ys
-
 (* ---- 4. runtime files ---- *)
 
 let release_cmds =
@@ -229,6 +189,49 @@ let runtime_files () =
      [ Printf.sprintf
          "return run function mcaml:__resume_call with storage %s cur" sched ]);
     ("__resume_call", [ "$return run function mcaml:$(k)" ]) ]
+
+(* ---- 1. checkpoints (replace Tick_guard.run) ---- *)
+
+let checkpoint_prefix = Printf.sprintf "scoreboard players remove %s vars " budget
+
+(* Commands one iteration of a loop with this body costs. *)
+let iter_cost ~body_cost =
+  match Tick_guard.legacy_iter_limit_override () with
+  | Some l -> max 1 (Tick_guard.tick_commands () / l)
+  | None -> max 1 (body_cost + Tick_guard.guard_overhead)
+
+let checkpoint_cmds ~target ~cost =
+  [ checkpoint_prefix ^ string_of_int cost;
+    Printf.sprintf
+      "execute if score %s vars matches ..0 if function mcaml:__budget_out \
+       run return run function mcaml:%s" budget (yield_file target) ]
+
+let yield_cmds ~target =
+  [ Printf.sprintf
+      "execute unless data storage %s U run data modify storage %s U set \
+       value []" sched sched;
+    Printf.sprintf "data modify storage %s U append value {k:\"%s\"}" sched
+      target;
+    Printf.sprintf "schedule function mcaml:%s 1t" resume;
+    "return 1" ]
+
+let checkpoints ~(guarded : (string * int) list)
+    (files : (string * string list) list) : (string * string list) list =
+  if Tick_guard.disabled () || guarded = [] then files
+  else
+    let files, ys =
+      List.fold_left (fun (acc, ys) (fname, body_cost) ->
+        let target = Tick_guard.entry_file_name acc fname in
+        let cmds = checkpoint_cmds ~target ~cost:(iter_cost ~body_cost) in
+        (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
+           acc,
+         (yield_file target, yield_cmds ~target) :: ys))
+        (files, []) guarded
+    in
+    (* The runtime comes with the first checkpoint, before 4a's
+       dead-function sweep: checkpoints call __budget_out and yields
+       schedule __resume, so the sweep must see them. *)
+    files @ List.rev ys @ (if ys = [] then [] else runtime_files ())
 
 (* ---- 2/3. may-yield analysis, call-site rewrite, continuations ---- *)
 
@@ -432,7 +435,7 @@ let rewrite ~(public_targets : string list)
         (n, main)
       end) files
     in
-    out @ List.rev !extra @ runtime_files ()
+    out @ List.rev !extra
   end
 
 (* Layout: [<parent>__s<N>] / [__k<N>] / [__w<N>] → [<parent>/s<N>] … *)
