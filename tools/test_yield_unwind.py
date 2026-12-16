@@ -84,6 +84,23 @@ def poly_user(n):
     return i32(poly(n) * 2 + poly(n + 1) - poly(n % 7))
 
 
+def fib(n):
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+
+
+def ack(m, n):
+    import sys as _s
+    _s.setrecursionlimit(100000)
+    if m == 0:
+        return n + 1
+    if n == 0:
+        return ack(m - 1, 1)
+    return ack(m - 1, ack(m, n - 1))
+
+
 CASES = [
     ("wrapper", (1000,), lambda n: i32(sum_loop(1, n, 0) * 2 + 1)),
     ("wrapper", (50000,), lambda n: i32(sum_loop(1, n, 0) * 2 + 1)),
@@ -95,6 +112,10 @@ CASES = [
     ("branchy", (31,), branchy),
     ("poly_user", (12345,), poly_user),
     ("poly_user", (-77,), poly_user),
+    ("fib_user", (18,), lambda n: i32(fib(n) * 3 + 1)),
+    ("ack_lite", (2, 40), ack),
+    ("parity", (5001,), lambda n: 2 if n % 2 == 0 else 1),
+    ("parity", (5000,), lambda n: 2 if n % 2 == 0 else 1),
 ]
 
 

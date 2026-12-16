@@ -29,6 +29,7 @@ Run after any compiler change, BEFORE re-packaging the in-game pack:
     python3 tools/sim_check_phase_e.py build_phase_e
 """
 import os
+import re
 import shutil
 import tempfile
 import subprocess
@@ -159,7 +160,12 @@ def main() -> int:
                   # tick_guard yield path (of the loop file itself or of
                   # its __body after a preheader split)
                   and f not in (fn + "__yield.mcfunction",
-                                fn + "__body__yield.mcfunction")]
+                                fn + "__body__yield.mcfunction")
+                  # MCAML_YIELD_UNWIND=1 continuation segments (__s/__k),
+                  # wrappers (__w), entry moves (__e), loop copies (__u)
+                  and not re.fullmatch(re.escape(fn) + r"(__body)?"
+                                       r"(__(?:[skweu]\d+|yield))+\.mcfunction",
+                                       f)]
         if clones:
             print(f"FAIL: polymorphic {fn} has unexpected clones: {clones}")
             ok = False

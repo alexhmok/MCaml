@@ -123,24 +123,101 @@ let refs cmd =
   in
   go 0 []
 
+(* ---- pricing ---- *)
+
+(* vanilla 26.3's chain cost of one function line when it runs, as
+   measured (verify/tests/chain_cost, sim.py): 1 per execute subcommand
+   (if / unless / store — charged even after an earlier one failed), 1
+   per function invocation, 1 for a terminal command that is not a
+   function call or a `return`. An upper bound: every guard is assumed
+   to pass. Callees' own lines are priced by [cost_table]. *)
+let cmd_cost (c : string) : int =
+  let c = if starts_with ~prefix:"$" c then String.sub c 1 (String.length c - 1)
+    else c in
+  if c = "" || c.[0] = '#' then 0
+  else begin
+    let words = String.split_on_char ' ' c in
+    let subs =
+      List.length (List.filter (fun w -> w = "if" || w = "unless" || w = "store")
+                     words) in
+    let calls = List.length (List.filter (fun (_, sch) -> not sch) (refs c)) in
+    let rec last_run i acc =
+      match find_from c " run " i with
+      | Some j -> last_run (j + 1) (Some j)
+      | None -> acc
+    in
+    let term =
+      match last_run 0 None with
+      | Some j -> String.sub c (j + 5) (String.length c - j - 5)
+      | None -> c
+    in
+    let rec strip t =
+      if starts_with ~prefix:"return run " t then
+        strip (String.sub t 11 (String.length t - 11))
+      else t
+    in
+    let term = strip term in
+    let tcost =
+      if starts_with ~prefix:"function " term || starts_with ~prefix:"return" term
+         || starts_with ~prefix:"execute " term then 0 else 1
+    in
+    subs + calls + tcost
+  end
+
+(* [lines_cost lines]: the lines' chain cost plus, for every call to a
+   file in [tbl] that is not in [stop] (files that charge themselves: a
+   checkpoint), that file's cost, recursively, once per call. *)
+let cost_table ?(mult = fun _ -> 1) (tbl : (string, string list) Hashtbl.t)
+    ~(stop : string -> bool) : string list -> int =
+  let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
+  let rec lines_cost lines =
+    List.fold_left (fun acc l ->
+      acc + cmd_cost l
+      + List.fold_left (fun a (g, sch) ->
+          if sch || stop g || not (Hashtbl.mem tbl g) then a
+          else a + mult g * file g)
+          0 (refs l)) 0 lines
+  and file g =
+    match Hashtbl.find_opt memo g with
+    | Some v -> v
+    | None when Hashtbl.mem active g -> 0
+    | None ->
+        Hashtbl.add active g ();
+        let v = lines_cost (Hashtbl.find tbl g) in
+        Hashtbl.remove active g;
+        Hashtbl.replace memo g v;
+        v
+  in
+  lines_cost
+
 (* ---- runtime names ---- *)
 
 let budget = "$budget"
 let budget_tick = "$budget_tick"
 let budget_now = "$budget_now"
+let budget_fresh = "$budget_fresh"
 let sched = "mcaml:sched"
 let resume = "__resume"
 let busy = "$busy"
 let busy_file = "__busy"
 let runtime_names =
-  [ "__budget_out"; "__budget_refill"; resume; "__resume_merge";
-    "__resume_run"; "__resume_call0"; "__resume_call"; busy_file ]
+  [ "__budget_out"; "__budget_refill"; "__budget_consume"; resume;
+    "__resume_merge";
+    "__resume_run"; "__resume_call0"; "__resume_call"; "__resume_later";
+    busy_file ]
 
 let yield_file t = t ^ "__yield"
 
-let record_cmd k =
+(* Every record carries [c], what its continuation costs; the
+   dispatcher charges it (plus its own per-record overhead) to $budget
+   before running it, and checks the budget before taking the next
+   record — unwinding a deep stack used to resume every record in one
+   uncharged chain. A loop or chunk record has c:0: its target starts
+   with a checkpoint that charges itself. *)
+let record_cmd ?(cost = 0) k =
   Printf.sprintf
-    "return run data modify storage %s U append value {k:\"%s\"}" sched k
+    "return run data modify storage %s U append value {k:\"%s\",c:%d}"
+    sched k cost
 
 (* ---- 4. runtime files ---- *)
 
@@ -158,11 +235,50 @@ let release_cmds =
    paused loop. *)
 let runtime_files ~nparams =
   let n = Tick_guard.tick_commands () in
+  let refill_lines =
+    [ Printf.sprintf "scoreboard players operation %s vars = %s vars"
+        budget_tick budget_now;
+      Printf.sprintf "scoreboard players set %s vars %d" budget n ]
+  in
   let restore =
     List.init nparams (fun i ->
       Printf.sprintf
         "execute if data storage %s cur.p%d store result score param_%d \
          vars run data get storage %s cur.p%d" sched i i sched i)
+  in
+  let merge_lines =
+    [ Printf.sprintf
+        "execute unless data storage %s R run data modify storage %s R \
+         set value []" sched sched;
+      Printf.sprintf "execute unless data storage %s U[0] run return 0"
+        sched;
+      Printf.sprintf
+        "data modify storage %s R append from storage %s U[-1]" sched sched;
+      Printf.sprintf "data remove storage %s U[-1]" sched;
+      "return run function mcaml:__resume_merge" ]
+  in
+  let run_tail =
+    [ Printf.sprintf
+        "data modify storage %s cur set from storage %s R[-1]" sched sched;
+      Printf.sprintf "data remove storage %s R[-1]" sched ]
+    @ restore
+    @ [ "execute if function mcaml:__resume_call0 run return 1";
+        "return run function mcaml:__resume_run" ]
+  in
+  let call0_lines =
+    [ Printf.sprintf
+        "return run function mcaml:__resume_call with storage %s cur" sched ]
+  in
+  let call_lines =
+    [ Printf.sprintf "$scoreboard players remove %s vars $(c)" budget;
+      "$return run function mcaml:$(k)" ]
+  in
+  (* Per record: one merge step, one run step (its two head lines, this
+     charge line and [run_tail]), call0 and call. *)
+  let overhead =
+    List.fold_left (fun a l -> a + cmd_cost l) 0
+      (merge_lines @ run_tail @ call0_lines @ call_lines)
+    + 2 + 1 + 1
   in
   [ ("__budget_out",
      [ Printf.sprintf
@@ -171,42 +287,51 @@ let runtime_files ~nparams =
        Printf.sprintf
          "execute unless score %s vars = %s vars run return run function \
           mcaml:__budget_refill" budget_now budget_tick;
+       (* Progress: the first unit to run out after __resume refilled
+          (whose dispatch overhead may have eaten the budget) still runs
+          once, so every tick makes progress whatever the budget. *)
+       Printf.sprintf
+         "execute if score %s vars matches 1 run return run function \
+          mcaml:__budget_consume" budget_fresh;
        "return 1" ]);
-    ("__budget_refill",
-     [ Printf.sprintf "scoreboard players operation %s vars = %s vars"
-         budget_tick budget_now;
-       Printf.sprintf "scoreboard players set %s vars %d" budget n ]);
+    ("__budget_refill", refill_lines @
+     [ (* a refill itself lets its unit run *)
+       Printf.sprintf "scoreboard players set %s vars 0" budget_fresh ]);
+    ("__budget_consume",
+     [ Printf.sprintf "scoreboard players set %s vars 0" budget_fresh ]);
     (resume,
      [ (* Nothing else runs inside this chain: entry points called by
           the resumed code (none are, but a loop entry re-enters its own
           file) must pass the busy guard. A yield sets it again. *)
        Printf.sprintf "scoreboard players set %s vars 0" busy;
+       (* A scheduled function always starts a new chain: refill here,
+          and hand the first unit that runs out the progress token. *)
+       Printf.sprintf
+         "execute store result score %s vars run time query gametime"
+         budget_now ]
+     @ refill_lines
+     @ [ Printf.sprintf "scoreboard players set %s vars 1" budget_fresh;
        "function mcaml:__resume_merge";
        "execute if function mcaml:__resume_run run return 0" ]
      @ release_cmds);
-    ("__resume_merge",
-     [ Printf.sprintf
-         "execute unless data storage %s R run data modify storage %s R \
-          set value []" sched sched;
-       Printf.sprintf "execute unless data storage %s U[0] run return 0"
-         sched;
-       Printf.sprintf
-         "data modify storage %s R append from storage %s U[-1]" sched sched;
-       Printf.sprintf "data remove storage %s U[-1]" sched;
-       "return run function mcaml:__resume_merge" ]);
+    ("__resume_merge", merge_lines);
     ("__resume_run",
      [ Printf.sprintf "execute unless data storage %s R[0] run return fail"
          sched;
+       (* Budget spent: leave the rest of the stack for the next tick. *)
        Printf.sprintf
-         "data modify storage %s cur set from storage %s R[-1]" sched sched;
-       Printf.sprintf "data remove storage %s R[-1]" sched ]
-     @ restore
-     @ [ "execute if function mcaml:__resume_call0 run return 1";
-       "return run function mcaml:__resume_run" ]);
-    ("__resume_call0",
-     [ Printf.sprintf
-         "return run function mcaml:__resume_call with storage %s cur" sched ]);
-    ("__resume_call", [ "$return run function mcaml:$(k)" ]) ]
+         "execute if score %s vars matches ..0 if function \
+          mcaml:__budget_out run return run function mcaml:__resume_later"
+         budget;
+       (* This record's dispatch: merge + run + call, priced like code. *)
+       Printf.sprintf "scoreboard players remove %s vars %d" budget overhead ]
+     @ run_tail);
+    ("__resume_call0", call0_lines);
+    ("__resume_call", call_lines);
+    ("__resume_later",
+     [ Printf.sprintf "scoreboard players set %s vars 1" busy;
+       Printf.sprintf "schedule function mcaml:%s 1t" resume;
+       "return 1" ]) ]
 
 (* Added by [guard_entries], after 4a's sweep (nothing calls it before
    the guards exist). *)
@@ -240,8 +365,8 @@ let yield_cmds ~target ~params =
   [ Printf.sprintf
       "execute unless data storage %s U run data modify storage %s U set \
        value []" sched sched;
-    Printf.sprintf "data modify storage %s U append value {k:\"%s\"}" sched
-      target ]
+    Printf.sprintf "data modify storage %s U append value {k:\"%s\",c:0}"
+      sched target ]
   @ List.map (fun i ->
       Printf.sprintf
         "execute store result storage %s U[-1].p%d int 1 run scoreboard \
@@ -293,11 +418,26 @@ let cut_target (cmd : string) : string option =
     | _ -> None
   else None
 
-let chunk_cost (cmds : string list) : int =
-  List.length (List.filter (fun c -> not (starts_with ~prefix:"#" c)) cmds)
-  + Tick_guard.guard_overhead
+(* The tick_split heads (functions that were cut) and chunks of [files]. *)
+let cut_heads (files : (string * string list) list) : (string, unit) Hashtbl.t =
+  let heads = Hashtbl.create 16 in
+  List.iter (fun (_, c) ->
+    List.iter (fun l ->
+      match cut_target l with
+      | Some t ->
+          (match find_from t "__cont" 0 with
+           | Some j -> Hashtbl.replace heads (String.sub t 0 j) ()
+           | None -> ())
+      | None -> ()) c) files;
+  heads
 
-let cut_checkpoints ~(loop_entries : string list)
+let is_chunk heads n =
+  match find_from n "__cont" 0 with
+  | Some j -> is_digits (String.sub n (j + 6) (String.length n - j - 6))
+              && Hashtbl.mem heads (String.sub n 0 j)
+  | None -> false
+
+let cut_checkpoints ~(loop_entries : string list) ~(cost : string -> int)
     (files : (string * string list) list)
   : (string * string list) list * (string * string list) list =
   let tbl = Hashtbl.create 64 in
@@ -326,25 +466,13 @@ let cut_checkpoints ~(loop_entries : string list)
     yields := (yield_file target,
                yield_cmds ~target ~params:(family_params target))
               :: !yields;
-    checkpoint_cmds ~target ~cost:(chunk_cost c)
+    ignore c;
+    checkpoint_cmds ~target ~cost:(cost target)
   in
-  let heads = Hashtbl.create 16 in
-  List.iter (fun (_, c) ->
-    List.iter (fun l ->
-      match cut_target l with
-      | Some t ->
-          (match find_from t "__cont" 0 with
-           | Some j -> Hashtbl.replace heads (String.sub t 0 j) ()
-           | None -> ())
-      | None -> ()) c) files;
+  let heads = cut_heads files in
   (* Every chunk starts with its own checkpoint (so a chunk resumed on a
      later tick charges that tick), and a cut is a plain tail call. *)
-  let chunk n =
-    match find_from n "__cont" 0 with
-    | Some j -> is_digits (String.sub n (j + 6) (String.length n - j - 6))
-                && Hashtbl.mem heads (String.sub n 0 j)
-    | None -> false
-  in
+  let chunk = is_chunk heads in
   let files =
     List.map (fun (n, c) ->
       let c =
@@ -361,24 +489,213 @@ let cut_checkpoints ~(loop_entries : string list)
   in
   (files, List.rev !yields)
 
-let checkpoints ~(guarded : (string * int) list)
+(* Replace every exact reference to file [a] — `function mcaml:a` tokens
+   and `{k:"a"}` records — by [b]. *)
+let rename_refs ~a ~b (cmd : string) : string =
+  let buf = Buffer.create (String.length cmd + 8) in
+  (* A record is {k:"NAME",c:N}: match up to the closing quote. *)
+  let tok = fn_prefix ^ a and rec_ = "{k:\"" ^ a ^ "\"" in
+  let lt = String.length tok and lr = String.length rec_ in
+  let n = String.length cmd in
+  let i = ref 0 in
+  while !i < n do
+    if !i + lt <= n && String.sub cmd !i lt = tok
+       && (!i + lt = n || not (is_name_char cmd.[!i + lt])) then begin
+      Buffer.add_string buf (fn_prefix ^ b); i := !i + lt
+    end else if !i + lr <= n && String.sub cmd !i lr = rec_ then begin
+      Buffer.add_string buf ("{k:\"" ^ b ^ "\""); i := !i + lr
+    end else begin
+      Buffer.add_char buf cmd.[!i]; incr i
+    end
+  done;
+  Buffer.contents buf
+
+(* The function a helper file belongs to: [f_call3], [f__arm2],
+   [f__body] all belong to [f]'s unit for charging purposes. *)
+let rec owner (n : string) : string =
+  let strip_suffix tag =
+    match find_from n tag 0 with
+    | None -> None
+    | Some _ ->
+        let rec last i acc =
+          match find_from n tag i with
+          | Some j -> last (j + 1) (Some j)
+          | None -> acc
+        in
+        (match last 0 None with
+         | Some j when is_digits (String.sub n (j + String.length tag)
+                                    (String.length n - j - String.length tag)) ->
+             Some (String.sub n 0 j)
+         | _ -> None)
+  in
+  match strip_suffix "_call" with
+  | Some o -> owner o
+  | None ->
+      (match strip_suffix "__arm" with
+       | Some o -> owner o
+       | None -> n)
+
+(* Step 6 knobs. A loop whose iteration costs at most [tight_iter] is
+   chained through K copies of itself so its checkpoint runs once per K
+   iterations: K is the largest value <= MCAML_YIELD_K (default 4; 1
+   disables) with K x iteration <= the per-unit cap (budget / 20).
+   Measured on mc_test_suite (the canary's tight-loop suite), commands vs
+   lines against the scheduler off: K=1 +0.2% / +5.9%, K=2 -8.1% /
+   +13.3%, K=4 -12.2% / +28.0%, K=8 -14.2% / +57.4%; other suites gain
+   under 1%. *)
+let max_k () =
+  match int_of_string_opt (Option.value ~default:"" (Sys.getenv_opt "MCAML_YIELD_K")) with
+  | Some k when k >= 1 -> k
+  | _ -> 4
+
+let tight_iter = 64
+
+let unit_cap () = max 1 (Tick_guard.tick_commands () / 20)
+
+let static_loops_disabled () =
+  Sys.getenv_opt "MCAML_NO_STATIC_LOOPS" = Some "1"
+
+let checkpoints ?(static_trips : (string * int) list = [])
+    ~(guarded : (string * int) list)
     (files : (string * string list) list) : (string * string list) list =
   if Tick_guard.disabled () then files
   else
-    let loop_entries =
-      List.map (fun (f, _) -> Tick_guard.entry_file_name files f) guarded in
-    let files, cut_ys = cut_checkpoints ~loop_entries files in
+    let legacy = Tick_guard.legacy_iter_limit_override () <> None in
+    let tbl = Hashtbl.create 256 in
+    List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
+    let heads = cut_heads files in
+    let target_of f = Tick_guard.entry_file_name files f in
+    let all_entries = List.map (fun (f, _) -> target_of f) guarded in
+    let ck_cost =
+      List.fold_left (fun a l -> a + cmd_cost l) 0
+        (checkpoint_cmds ~target:"x" ~cost:0) in
+    (* Price every checkpointed unit (a loop iteration, a recursive
+       activation, a chunk) from its emitted lines at vanilla's chain
+       cost, callees included up to the next file that charges itself
+       (a skipped constant-trip loop counts its trip count times); the
+       CFG estimate [body_cost] is a floor. *)
+    let pricer ~skip =
+      let trip = Hashtbl.create 16 in
+      List.iter (fun (f, t) ->
+        if Hashtbl.mem skip (target_of f) then begin
+          Hashtbl.replace trip (target_of f) t;
+          (* the wrapper (LICM preheader) runs once; the body T times *)
+        end) static_trips;
+      let stop g =
+        (List.mem g all_entries && not (Hashtbl.mem skip g))
+        || Hashtbl.mem heads g || is_chunk heads g in
+      let mult g = match Hashtbl.find_opt trip g with Some t -> t | None -> 1 in
+      let price = cost_table ~mult tbl ~stop in
+      (fun t -> match Hashtbl.find_opt tbl t with
+                | Some c -> price c | None -> 0), stop
+    in
+    (* Step 5: a loop whose trip count T is a compile-time constant needs
+       no checkpoint of its own when T x one iteration fits the per-unit
+       cap AND every file that calls it belongs to a unit that charges
+       itself (a checkpointed loop or recursion, a chunk, or another
+       such loop): that unit's price then includes the whole loop.
+       Iterated to a fixed point for nested constant loops. *)
+    let skip = Hashtbl.create 16 in
+    if not (static_loops_disabled ()) && not legacy then begin
+      let changed = ref true in
+      while !changed do
+        changed := false;
+        let file_cost, stop = pricer ~skip in
+        (* [covered x]: the code of file [x] runs inside a unit that
+           charges itself: x's own unit does, or every caller of that
+           unit is covered (it is priced into its callers' units
+           through the call graph). An entry point has no callers. *)
+        let callers_of o =
+          List.filter_map (fun (n, c) ->
+            if owner n = o then None
+            else if List.exists (fun l ->
+                      List.exists (fun (x, sch) -> not sch && owner x = o)
+                        (refs l)) c
+            then Some n else None) files
+        in
+        let memo = Hashtbl.create 32 in
+        let rec covered x =
+          let o = owner x in
+          match Hashtbl.find_opt memo o with
+          | Some v -> v
+          | None ->
+              Hashtbl.replace memo o false;        (* cycle: not covered *)
+              let ot = if Hashtbl.mem tbl o then target_of o else o in
+              let v =
+                stop o || stop ot || Hashtbl.mem skip ot || Hashtbl.mem skip o
+                || (let cs = callers_of o in
+                    cs <> [] && List.for_all covered cs)
+              in
+              Hashtbl.replace memo o v;
+              v
+        in
+        let charged_owner = covered in
+        List.iter (fun (f, t) ->
+          let tg = target_of f in
+          if not (Hashtbl.mem skip tg) && not (Hashtbl.mem heads tg)
+             && t * (file_cost tg + ck_cost) <= unit_cap () then begin
+            let callers =
+              List.filter_map (fun (n, c) ->
+                if n = tg || n = f || owner n = f then None
+                else if List.exists (fun l ->
+                          List.exists (fun (x, sch) -> not sch && x = f)
+                            (refs l)) c
+                then Some n else None) files
+            in
+            if callers <> [] && List.for_all charged_owner callers then begin
+              Hashtbl.replace skip tg ();
+              changed := true
+            end
+          end) static_trips
+      done
+    end;
+    let file_cost, _ = pricer ~skip in
+    let file_price t = ck_cost + file_cost t in
+    let loop_entries = List.filter (fun t -> not (Hashtbl.mem skip t)) all_entries in
+    let files, cut_ys = cut_checkpoints ~loop_entries ~cost:file_price files in
+    let copies = ref [] in
     let files, ys =
       List.fold_left (fun (acc, ys) (fname, body_cost) ->
         let target = Tick_guard.entry_file_name acc fname in
-        let cmds = checkpoint_cmds ~target ~cost:(iter_cost ~body_cost) in
-        let params =
-          params_of (try List.assoc target acc with Not_found -> []) in
-        (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
-           acc,
-         (yield_file target, yield_cmds ~target ~params) :: ys))
+        if Hashtbl.mem skip target then (acc, ys)
+        else begin
+          let iter =
+            if legacy then iter_cost ~body_cost
+            else max (iter_cost ~body_cost) (file_price target)
+          in
+          (* Step 6: K chained copies for a tight loop. *)
+          (* Only a real loop (its file tail-calls itself); a recursive
+             activation's copies would never run, yet be charged. *)
+          let self_loop =
+            List.exists (fun l -> rename_refs ~a:target ~b:"\000" l <> l)
+              (try List.assoc target acc with Not_found -> [])
+          in
+          let k =
+            if legacy || not self_loop || Hashtbl.mem heads target
+               || iter > tight_iter then 1
+            else max 1 (min (max_k ()) (unit_cap () / iter))
+          in
+          let acc =
+            if k < 2 then acc
+            else begin
+              let name i = if i = 0 then target
+                else Printf.sprintf "%s__u%d" target i in
+              let orig = List.assoc target acc in
+              let chain i = List.map (rename_refs ~a:target ~b:(name ((i + 1) mod k))) orig in
+              for i = 1 to k - 1 do copies := (name i, chain i) :: !copies done;
+              List.map (fun (n, c) -> if n = target then (n, chain 0) else (n, c)) acc
+            end
+          in
+          let cmds = checkpoint_cmds ~target ~cost:(k * iter) in
+          let params =
+            params_of (try List.assoc target acc with Not_found -> []) in
+          (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
+             acc,
+           (yield_file target, yield_cmds ~target ~params) :: ys)
+        end)
         (files, cut_ys) guarded
     in
+    let ys = List.rev_append !copies ys in
     let nparams =
       List.fold_left (fun m (_, c) ->
         List.fold_left (fun m l ->
@@ -393,7 +710,8 @@ let checkpoints ~(guarded : (string * int) list)
     (* The runtime comes with the first checkpoint, before 4a's
        dead-function sweep: checkpoints call __budget_out and yields
        schedule __resume, so the sweep must see them. *)
-    files @ List.rev ys @ (if ys = [] then [] else runtime_files ~nparams)
+    let any_ck = List.exists (fun (n, _) -> ends_with ~suffix:"__yield" n) ys in
+    files @ List.rev ys @ (if any_ck then runtime_files ~nparams else [])
 
 (* ---- 2/3. may-yield analysis, call-site rewrite, continuations ---- *)
 
@@ -444,26 +762,6 @@ let is_helper name =
 
 let is_comment c = starts_with ~prefix:"#" c
 
-(* Replace every exact reference to file [a] — `function mcaml:a` tokens
-   and `{k:"a"}` records — by [b]. *)
-let rename_refs ~a ~b (cmd : string) : string =
-  let buf = Buffer.create (String.length cmd + 8) in
-  let tok = fn_prefix ^ a and rec_ = "{k:\"" ^ a ^ "\"}" in
-  let lt = String.length tok and lr = String.length rec_ in
-  let n = String.length cmd in
-  let i = ref 0 in
-  while !i < n do
-    if !i + lt <= n && String.sub cmd !i lt = tok
-       && (!i + lt = n || not (is_name_char cmd.[!i + lt])) then begin
-      Buffer.add_string buf (fn_prefix ^ b); i := !i + lt
-    end else if !i + lr <= n && String.sub cmd !i lr = rec_ then begin
-      Buffer.add_string buf ("{k:\"" ^ b ^ "\"}"); i := !i + lr
-    end else begin
-      Buffer.add_char buf cmd.[!i]; incr i
-    end
-  done;
-  Buffer.contents buf
-
 (* The busy guard on every public entry point. An entry that is also
    re-entered from inside (a loop's own tail call, a resume record) moves
    to [<e>__e0] behind a two-line [<e>] — the guard then runs once per
@@ -498,9 +796,12 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
     (files : (string * string list) list) : (string * string list) list =
   let tbl : (string, string list) Hashtbl.t = Hashtbl.create 256 in
   List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
+  (* The runtime itself (the dispatcher charges $budget too) is never
+     rewritten. *)
   let seeds =
     List.filter_map (fun (n, c) ->
-      if List.exists (starts_with ~prefix:checkpoint_prefix) c then Some n
+      if not (List.mem n runtime_names)
+         && List.exists (starts_with ~prefix:checkpoint_prefix) c then Some n
       else None) files
   in
   if seeds = [] then files
@@ -520,12 +821,14 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
     while !changed do
       changed := false;
       List.iter (fun (n, xs) ->
-        if not (Hashtbl.mem may n) && List.exists (Hashtbl.mem may) xs then begin
+        if not (Hashtbl.mem may n) && not (List.mem n runtime_names)
+           && List.exists (Hashtbl.mem may) xs then begin
           Hashtbl.replace may n ();
           changed := true
         end) edges
     done;
     let may_yield n = Hashtbl.mem may n in
+    let price = cost_table tbl ~stop:may_yield in
     (* Entry points release the budget on their natural exit (the last
        slice if tick_split cut them). *)
     let tbl_tail = Hashtbl.copy tbl in
@@ -603,15 +906,23 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
                 else begin
                   let prefix = if is_helper x then helper_rest x else [] in
                   let seg = if rest_nonempty j then Some (seg_name j) else None in
+                  (* Segment j: the lines after site j up to the next
+                     site, priced like a checkpoint's unit (callees that
+                     may pause charge themselves). *)
+                  let seg_cost =
+                    let stop = if j + 1 < nsites then sites.(j + 1) else len - 1 in
+                    price (Array.to_list (Array.sub arr (i + 1) (stop - i)))
+                  in
+                  let cost = seg_cost + price prefix + 2 in
                   match prefix, seg with
                   | [], None -> "return 1"
-                  | [], Some s -> record_cmd s
+                  | [], Some s -> record_cmd ~cost s
                   | p, s ->
                       let k = Printf.sprintf "%s__k%d" n j in
                       extra := (k, p @ (match s with
                                         | Some s -> [ "return run function mcaml:" ^ s ]
                                         | None -> [])) :: !extra;
-                      record_cmd k
+                      record_cmd ~cost k
                 end
               in
               let g = if guards = "" then "" else guards ^ " " in
@@ -665,4 +976,4 @@ let private_suffix (n : string) : (string * string) option =
     if String.length n <= ln then None else scan (String.length n - ln)
   in
   List.fold_left (fun acc t -> match acc with Some _ -> acc | None -> try_tag t)
-    None [ "s"; "k"; "w"; "e" ]
+    None [ "s"; "k"; "w"; "e"; "u" ]

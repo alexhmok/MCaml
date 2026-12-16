@@ -50,7 +50,11 @@ def guard_limit(build_dir: str) -> int:
                                            refill + ".mcfunction")) as g:
                         n = int(re.search(r'set \$budget vars (\d+)', g.read())
                                 .group(1))
-                    return n // int(m.group(1))
+                    # One checkpoint charges K iterations when the loop
+                    # is chained through K - 1 copies (<name>__u<i>).
+                    k = 1 + sum(1 for f in files
+                                if re.fullmatch(re.escape(name) + r"__u\d+", f))
+                    return n // int(m.group(1)) * k
     raise SystemExit("FAIL: no tick_guard limit line found for msum")
 
 

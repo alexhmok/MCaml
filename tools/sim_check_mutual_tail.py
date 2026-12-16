@@ -48,7 +48,17 @@ def main() -> int:
         if os.path.exists(os.path.join(sim.DIR, "__globals_init.mcfunction")):
             sim.run_function(w, "__globals_init")
         max_frames[0] = 0
+        w.scheduled.clear()
         sim.run_function(w, name)
+        # MCAML_YIELD_UNWIND=1: recursion has checkpoints, so a long run
+        # pauses and finishes on later ticks (each its own chain).
+        ticks = 0
+        while any(f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled) \
+                and ticks < 100000:
+            todo, w.scheduled = w.scheduled, []
+            for f in dict.fromkeys(todo):
+                sim.run_function(w, f)
+            ticks += 1
         return w
 
     ok = True

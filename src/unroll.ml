@@ -267,3 +267,18 @@ let run
     (cfg : cfg_func)
   : bool =
   run_on_cfg fn_table cfg
+
+(* The trip count of a for_lift counted loop whose bounds every call
+   site passes as constants, whether or not [run] unrolled it (it
+   declines above MCAML_UNROLL_LIMIT). MCAML_YIELD_UNWIND=1 charges such
+   a loop to its caller instead of checkpointing every iteration. *)
+let static_trip (fn_table : (string, cfg_func) Hashtbl.t) (cfg : cfg_func)
+  : int option =
+  if cfg.is_template || not (For_lift.is_synthetic_name cfg.fname) then None
+  else
+    match detect_shape cfg with
+    | None -> None
+    | Some _ ->
+        (match resolve_lo_hi fn_table cfg.fname with
+         | Some (lo, hi) -> Some (max 0 (hi - lo))
+         | None -> None)
