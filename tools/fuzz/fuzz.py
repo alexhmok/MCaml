@@ -69,6 +69,9 @@ CONFIGS = {
     # mid-function, at every call depth.
     "unwind_cuts": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60",
                     "MCAML_TICK_BUDGET": "6"},
+    # ... and a budget where loop copies (K) and constant-trip loops
+    # without checkpoints engage while pauses stay frequent.
+    "unwind_mid": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "2000"},
 }
 # Byte-identity checks against the default build (compiled, not run).
 IDENTITY = {

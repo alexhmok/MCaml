@@ -203,11 +203,26 @@ def run_algo(start, step, cap=500):
     sim.run_function(w, "__globals_init")
     sim.run_function(w, "graph_spawn")
     w.viz.clear()  # keep per-algorithm viz assertions clean of spawn noise
+    w.scheduled.clear()
     sim.run_function(w, start)
-    ticks = 0
-    while w.scores.get("$graph_done", 0) != 1:
+    ticks = 0                       # step calls (one logical step each)
+    while True:
+        # MCAML_YIELD_UNWIND=1: a step longer than the tick budget pauses;
+        # the server's scheduler runs __resume (flat or rt/__resume) until
+        # it finishes, and only then is the next step called (a call while
+        # paused is refused).
+        resumes = 0
+        while any(f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled):
+            todo, w.scheduled = w.scheduled, []
+            for f in dict.fromkeys(todo):
+                sim.run_function(w, f)
+            resumes += 1
+            assert resumes < 100000, f"{start}: a step never finished"
+        if w.scores.get("$graph_done", 0) == 1:
+            break
         ticks += 1
         assert ticks <= cap, f"{start}: never finished in {cap} steps"
+        w.scheduled.clear()
         sim.run_function(w, step)
     return w, ticks
 

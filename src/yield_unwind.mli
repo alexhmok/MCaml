@@ -3,6 +3,7 @@
 val enabled : unit -> bool
 val runtime_names : string list
 val checkpoints :
+  ?static_trips:(string * int) list ->
   guarded:(string * int) list ->
   (string * string list) list -> (string * string list) list
 val rewrite :
