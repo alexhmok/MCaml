@@ -190,7 +190,7 @@ def main() -> int:
             # once), so only pin the stops, a resume and the result.
             ok &= expect_in_order("ticks", out, [
                 "Breakpoint 1, sum_to", "Breakpoint 1, sum_to", "n = 3",
-                "scheduled mcaml:__resume",
+                "scheduled mcaml:", "__resume",   # rt/__resume when nested
                 "[program exited] sum_to returned $ret = 10"])
         else:
             ok &= expect_in_order("ticks", out, [
@@ -202,12 +202,28 @@ def main() -> int:
         # lands on line 46's last command (driver's copy of sum_to's
         # result), read from the build: its slot depends on the calling
         # convention (MCAML_NO_CALL_WINDOWS=1 vs slot windows).
-        at47 = next(i for i, l in enumerate(drv)
+        # Under MCAML_YIELD_UNWIND=1 driver's lines after its first call
+        # to a loop live in its segments (driver__s<N>), in chain order.
+        files_ta = layout.files(ta)
+        logical = list(drv)
+        for flat in sorted((f for f in files_ta if re.fullmatch(r"driver__s\d+", f)),
+                           key=lambda f: int(f.rsplit("s", 1)[1])):
+            with open(os.path.join(ta, files_ta[flat] + ".mcfunction")) as f:
+                logical += f.read().splitlines()
+        at47 = next(i for i, l in enumerate(logical)
                     if l.startswith("# ") and l.endswith("test_all.mcaml:47"))
-        ret_copy = [l for l in drv[:at47] if not l.startswith("#")][-1]
+        ret_copy = [l for l in logical[:at47] if not l.startswith("#")
+                    and not l.startswith("return run function mcaml:driver")][-1]
         out = drive(ta, ["driver", "5"], [
             "break 35", "run", "c", "print n", "rc", "bt", "print n",
             "rs", "rs", "rsi", "rn", "rn", "c", "print n", "quit"])
+        # stepi names the physical file. Under MCAML_YIELD_UNWIND=1 the
+        # lines after driver's call to a loop live in its segment
+        # (driver__s0, or driver/s0 when nested): same frame, other file.
+        rsi_line = "driver: " + ret_copy
+        if os.environ.get("MCAML_YIELD_UNWIND") == "1":
+            m = re.search(r"\(mdb\) rsi\n(driver(?:__s|/s)\d+): ", out)
+            rsi_line = rsi_line.replace("driver", m.group(1) if m else "driver__s?", 1)
         ok &= expect_in_order("reverse step/next/continue/stepi", out, [
             "(mdb) print n", "n = 4",
             "(mdb) rc", "Breakpoint 1, fib at test_all.mcaml:35",
@@ -215,7 +231,7 @@ def main() -> int:
             "n = 5",
             "(mdb) rs", "fib at test_all.mcaml:32",
             "(mdb) rs", "driver at test_all.mcaml:47",
-            "(mdb) rsi", "driver: " + ret_copy,
+            "(mdb) rsi", rsi_line,
             "(mdb) rn", "driver at test_all.mcaml:46",
             "(mdb) rn", "No more reverse-execution history",
             # Forward again from the replayed position.
