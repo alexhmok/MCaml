@@ -38,6 +38,8 @@ SUITES = [
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
     (["scripts/tests/regression_licm_arrays.mcaml"], "build_licm", "tools/sim_check_licm_arrays.py"),
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
+    (["scripts/tests/test_mutual_tail.mcaml"], "build_mutual_tail", "tools/sim_check_mutual_tail.py"),
+    (["scripts/tests/test_mutual_tail_heap.mcaml"], "build_mutual_tail_heap", "tools/sim_check_mutual_tail.py"),
     (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
 ]
 
