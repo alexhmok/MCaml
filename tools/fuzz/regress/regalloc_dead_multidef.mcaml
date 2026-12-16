@@ -1,0 +1,21 @@
+(* Fuzzer finding (tools/fuzz): regalloc gave a vreg the interval
+   [first def, last use], ignoring later defs. A discarded `match` result
+   whose arms allocate is written in several blocks but never read, so its
+   writes in later arms landed in a slot already reused, here the guard
+   cond of those same arms: the allocation's
+   `r := objpool_next` overwrote the cond and the rest of the arm (and the
+   sibling arm) ran under the wrong guard, desyncing the object pool.
+   Wrong in every build except MCAML_NO_M3A=1 / MCAML_O0=1. *)
+
+type t1 = C2 | C3 of bool * int | C4 | C5 of int
+type t6 = C7 | C8 of t6 * int | C9
+type 'a op = No | So of 'a
+val g10 = [| 0; 0; 0; 0; 0 |]
+val g11 = [| 0; 0; 0; 0; 0 |]
+fun f22(): int =
+  (let r24 = No in ((match r24 with | No -> (g11[0] := 0) | So(_) -> ()); (g11[g11[0]] := 1); 5))
+fun f40(): bool =
+  (let r42 = 0 in ((let v45 = (match C4 with | C4 -> (if (0 >= 3) then C7 else C9) | C5(m49) -> (let v50 = [| [| 0; 0 |]; [| r42; 0 |]; [| (m49 % 5); 0 |] |] in ((g10[(r42 % 5)] := 1); C7)) | C2 -> C9 | _ -> C8(C9, 0)) in 0) < f22()))
+fun main59(p0: int, p1: int, p2: int): int =
+  (let r60 = f40() in ((let v68 = f40() in ()); g11[0] * 10 + g11[1]))
+(* expect: main59(0, 0, 0) ret=10 say= *)

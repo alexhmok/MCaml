@@ -6,6 +6,7 @@ macro substitution, tick_guard return, and frame-stack save/restore.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
@@ -25,17 +26,32 @@ TRACE = None
 
 
 class _ReturnFromFunction(Exception):
-    def __init__(self, value: int = 0):
-        self.value = value
+    """`return …` ends the function. [result] becomes World.fn_result:
+    (success, value), or None for a `return run function …` whose call
+    could not start (measured: the caller's `store` then fires nothing)."""
+
+    def __init__(self, result: tuple | None = (True, 0)):
+        self.result = result
 
 
 class _CommandFailed(Exception):
     """A command that THROWS in vanilla (`/=` or `%=` by zero, a failing
-    terminal `execute if`, `scoreboard players get` on an unset score). Its
-    `execute store` callback receives (success=false, result=0) and the
-    function goes on with the next line. Semantics follow the decompiled
-    26.3 server (verify/README.md, "Validation against the decompiled
-    server")."""
+    terminal `execute if`, `scoreboard players get` on an unset score,
+    `data get` of a path that selects nothing, `kill` of no entity, …).
+    Its `execute store` callback receives (success=false, result=0) and
+    the function goes on with the next line. Semantics follow the
+    decompiled 26.3 server (verify/README.md, "Validation against the
+    decompiled server") and measurements on it
+    (verify/tests/sim_semantics/)."""
+
+
+class _CallFailed(_CommandFailed):
+    """A `function` call that cannot start: the function does not exist
+    (vanilla resolves the name when the command runs), `with storage` names a path
+    that is not exactly one compound, the compound lacks a key one of the
+    callee's `$(key)` holes uses, or a macro function is called without
+    `with`. Nothing of the callee runs and its invocation costs nothing
+    against maxCommandChainLength (measured on the 26.3 server)."""
 
 
 # Result of an `execute` chain whose INTERMEDIATE condition failed: vanilla's
@@ -83,8 +99,9 @@ class _ChainLimit(Exception):
 # have no side effects, so dropping mid-line leaves the world as it was
 # after the last complete command. The sim raises _ChainLimit BEFORE the
 # first command that does not fit; World.chain_count is then the limit.
-# Not modelled: entity selectors (`execute as/at @e…` fork once per
-# entity; the sim charges such a line like a plain command).
+# A forking `execute as/at …` chain (see "execute chains with forks"
+# below) charges each subcommand once and each terminal run 1; a call
+# that cannot start (missing function, missing macro arguments) costs 0.
 #
 # The default limit is what tools/pack_datapack.py's init.mcfunction sets
 # at load (10,000,000); vanilla's own default is 65536.
@@ -106,8 +123,27 @@ _VIZ_COMMANDS = ("setblock ", "fill ", "summon ", "kill ", "particle ",
                  "tellraw ")
 
 
+class Entity:
+    """A simulated entity: what selectors, `execute as/at`, `summon`,
+    `kill` and `tag` see. The sim has no other entity state (no NBT,
+    motion, health, passengers, rotation, dimension, scores)."""
+    __slots__ = ("type", "tags", "pos", "name")
+
+    def __init__(self, type: str = "minecraft:marker", tags=(),
+                 pos=(0.0, 0.0, 0.0), name: str | None = None):
+        self.type = type if ":" in type else "minecraft:" + type
+        self.tags: list[str] = list(tags)
+        self.pos = tuple(float(c) for c in pos)
+        self.name = name
+
+    def __repr__(self):
+        return (f"Entity({self.type!r}, tags={self.tags!r}, pos={self.pos!r}"
+                + (f", name={self.name!r}" if self.name else "") + ")")
+
+
 class World:
-    def __init__(self, chain_limit: int | None | str = "default"):
+    def __init__(self, chain_limit: int | None | str = "default",
+                 entities=None):
         # Commands allowed per top-level run (None = unlimited).
         self.chain_limit: int | None = (
             _default_chain_limit() if chain_limit == "default" else chain_limit)
@@ -129,6 +165,29 @@ class World:
         # The sim does not run them (schedule is a no-op); drivers that
         # emulate ticks (sim/debug.py) may.
         self.scheduled: list[str] = []
+        # Entities in the world, in vanilla's `@e` iteration order (spawn
+        # order). Empty by default, like the headless test server's flat
+        # world with mob spawning off: `execute as @e…` then runs nothing.
+        # `summon` appends, `kill` removes; tests may preload any set.
+        self.entities: list[Entity] = list(entities or ())
+        # Execution context of the running command: the executing entity
+        # (`@s`; None for the server/console source a top-level run, a
+        # load tag or `schedule` uses) and the position (`~ ~ ~`, origin
+        # of `distance=`/`sort=nearest`). `execute as/at/positioned…`
+        # rebind them per fork; function calls inherit them.
+        self.executor: Entity | None = None
+        self.position: tuple = (0.0, 0.0, 0.0)
+        # Result of the function call that returned last: None if it ran
+        # off its end (an `execute store … run function` then stores
+        # nothing), else (success, value) from `return <n>` / `return
+        # fail` / `return run <cmd>`.
+        self.fn_result: tuple | None = None
+
+    def summon(self, type: str = "minecraft:marker", pos=(0.0, 0.0, 0.0),
+               tags=(), name: str | None = None) -> Entity:
+        e = Entity(type, tags, pos, name)
+        self.entities.append(e)
+        return e
 
 
 def load(name: str) -> list[str]:
@@ -164,81 +223,359 @@ def _floor_mod(a: int, b: int) -> int:
     return a - _floor_div(a, b) * b
 
 
+# --- NBT storage -----------------------------------------------------------
+# Values: int / float / str / list / dict (NBT's numeric types collapse to
+# int or float; no byte/short/long distinction). Paths follow vanilla's
+# NbtPathArgument (decompiled 26.3, measured on the server 2026-12-08:
+# verify/tests/sim_semantics/s_*):
+#   * a path is nodes `key`, `[n]` (negative counts from the end), `[]`
+#     (every element); other forms (`{…}` filters, quoted keys) are not
+#     modelled and match nothing;
+#   * READS (`data get`, `if data`, `with storage`, `set from`) never
+#     create anything; an out-of-range index or a missing key matches
+#     nothing, so `data get` FAILS (its `store` callback gets 0);
+#   * WRITES (`data modify … set`, `execute store … storage`) create
+#     missing compound children on the way (as the container the next
+#     node needs: `{}` before a key, `[]` before an index), but never
+#     list elements: a write to `arr[5]` of a 2-element list (or to
+#     `nope[0]`) changes nothing — though `nope: []` is left created.
+_KEY, _IDX, _ALL = 0, 1, 2
+_MISSING = object()
+_PATHS: dict = {}
+
+
 def _storage_root(world: World, sid: str) -> dict:
     if sid not in world.storage:
         world.storage[sid] = {}
     return world.storage[sid]
 
 
-_PATH_RE = re.compile(r'^(.+?)\[(-?\d+)\]$')
-_PATHS: dict[str, list] = {}
-
-
-def _path_parts(path: str) -> list:
-    parts = _PATHS.get(path)
-    if parts is None:
-        parts = []
-        for part in re.split(r'\.', path):
-            m = _PATH_RE.match(part)
-            parts.append((m.group(1), int(m.group(2))) if m else (part, None))
-        _PATHS[path] = parts
-    return parts
-
-
-def _resolve_path(root: dict, path: str, create: bool = True):
-    parts = _path_parts(path)
-    last = len(parts) - 1
-    obj = root
-    for i, (key, idx_s) in enumerate(parts):
-        if idx_s is not None:
-            if i < last:
-                lst = obj[key]
-                idx = idx_s if idx_s >= 0 else len(lst) + idx_s
-                obj = lst[idx]
+def _parse_path(path: str):
+    """NBT path -> tuple of (kind, arg) nodes, or None if unsupported."""
+    nodes = _PATHS.get(path, _MISSING)
+    if nodes is not _MISSING:
+        return nodes
+    out = []
+    i, n = 0, len(path)
+    want_key = True
+    ok = n > 0
+    while ok and i < n:
+        c = path[i]
+        if c == '[':
+            j = path.find(']', i)
+            if j < 0:
+                ok = False
+                break
+            inner = path[i + 1:j].strip()
+            if inner == '':
+                out.append((_ALL, None))
+            elif inner.lstrip('-').isdigit() and inner.count('-') <= 1 \
+                    and not inner.endswith('-'):
+                out.append((_IDX, int(inner)))
             else:
-                return obj, key, idx_s
+                ok = False
+                break
+            i = j + 1
+            want_key = False
+        elif c == '.':
+            if want_key:
+                ok = False
+                break
+            want_key = True
+            i += 1
         else:
-            if i < last:
-                if create and key not in obj:
-                    obj[key] = {}
-                obj = obj[key]
+            if not want_key:
+                ok = False
+                break
+            j = i
+            while j < n and path[j] not in '.[]{}"\' ':
+                j += 1
+            if j == i:
+                ok = False
+                break
+            out.append((_KEY, path[i:j]))
+            i = j
+            want_key = False
+    nodes = tuple(out) if ok and not want_key else None
+    _PATHS[path] = nodes
+    return nodes
+
+
+def _nbt_step(cur: list, kind: int, arg) -> list:
+    nxt = []
+    for t in cur:
+        if kind == _KEY:
+            if type(t) is dict and arg in t:
+                nxt.append(t[arg])
+        elif type(t) is list:
+            if kind == _IDX:
+                j = arg if arg >= 0 else len(t) + arg
+                if 0 <= j < len(t):
+                    nxt.append(t[j])
             else:
-                return obj, key, None
-    return root, path, None
+                nxt.extend(t)
+    return nxt
+
+
+def _nbt_match(root, nodes) -> list:
+    """Every value [nodes] selects in [root] (a read: creates nothing)."""
+    cur = [root]
+    for kind, arg in nodes:
+        cur = _nbt_step(cur, kind, arg)
+        if not cur:
+            break
+    return cur
+
+
+def _walk(t, nodes):
+    """The value a path without `[]` selects in [t], or _MISSING."""
+    for kind, arg in nodes:
+        if kind == _KEY:
+            if type(t) is not dict:
+                return _MISSING
+            t = t.get(arg, _MISSING)
+            if t is _MISSING:
+                return _MISSING
+        else:
+            if type(t) is not list:
+                return _MISSING
+            n = len(t)
+            j = arg if arg >= 0 else n + arg
+            if j < 0 or j >= n:
+                return _MISSING
+            t = t[j]
+    return t
+
+
+_GETTERS: dict = {}
+
+
+def _getter(path: str):
+    """fn(root) -> the single value [path] selects, or _MISSING (none,
+    several, or an unsupported path). Cached by path."""
+    g = _GETTERS.get(path)
+    if g is None:
+        nodes = _parse_path(path)
+        if nodes is None:
+            g = lambda root: _MISSING
+        elif all(k != _ALL for k, _ in nodes):
+            g = lambda root: _walk(root, nodes)
+        else:
+            def g(root):
+                m = _nbt_match(root, nodes)
+                return m[0] if len(m) == 1 else _MISSING
+        _GETTERS[path] = g
+    return g
+
+
+def _nbt_parents(root, nodes) -> list:
+    """Containers the LAST node of [nodes] applies to, creating missing
+    compound children on the way (vanilla getOrCreateParents)."""
+    cur = [root]
+    last = len(nodes) - 1
+    for i in range(last):
+        kind, arg = nodes[i]
+        if kind == _KEY:
+            nxt = []
+            for t in cur:
+                if type(t) is dict:
+                    v = t.get(arg, _MISSING)
+                    if v is _MISSING:
+                        v = {} if nodes[i + 1][0] == _KEY else []
+                        t[arg] = v
+                    nxt.append(v)
+            cur = nxt
+        else:
+            cur = _nbt_step(cur, kind, arg)
+        if not cur:
+            break
+    return cur
+
+
+def _nbt_same(a, b) -> bool:
+    return type(a) is type(b) and a == b
+
+
+def _nbt_copy(v):
+    if type(v) is list:
+        return [_nbt_copy(x) for x in v]
+    if type(v) is dict:
+        return {k: _nbt_copy(x) for k, x in v.items()}
+    return v
+
+
+def _nbt_set1(root, nodes, value) -> int:
+    """_nbt_set for a path without `[]` (one place at most)."""
+    t = root
+    last = len(nodes) - 1
+    for i in range(last):
+        kind, arg = nodes[i]
+        if kind == _KEY:
+            if type(t) is not dict:
+                return 0
+            v = t.get(arg, _MISSING)
+            if v is _MISSING:
+                v = t[arg] = {} if nodes[i + 1][0] == _KEY else []
+            t = v
+        else:
+            if type(t) is not list:
+                return 0
+            n = len(t)
+            j = arg if arg >= 0 else n + arg
+            if j < 0 or j >= n:
+                return 0
+            t = t[j]
+    kind, arg = nodes[last]
+    if kind == _KEY:
+        if type(t) is not dict or _nbt_same(t.get(arg, _MISSING), value):
+            return 0
+        t[arg] = value
+        return 1
+    if type(t) is not list:
+        return 0
+    n = len(t)
+    j = arg if arg >= 0 else n + arg
+    if j < 0 or j >= n or _nbt_same(t[j], value):
+        return 0
+    t[j] = value
+    return 1
+
+
+def _setter(nodes):
+    """The set function for [nodes]: _nbt_set1 unless it has `[]`."""
+    return _nbt_set1 if all(k != _ALL for k, _ in nodes) else _nbt_set
+
+
+def _nbt_set(root, nodes, value) -> int:
+    """Write [value] at every place [nodes] selects; the number of values
+    that changed (vanilla `data modify … set` fails when it is 0)."""
+    kind, arg = nodes[-1]
+    if len(nodes) == 1 and kind == _KEY:          # the common `x set …`
+        if type(root) is dict and not _nbt_same(root.get(arg, _MISSING),
+                                                value):
+            root[arg] = value
+            return 1
+        return 0
+    n = 0
+    for p in _nbt_parents(root, nodes):
+        if kind == _KEY:
+            if type(p) is dict and not _nbt_same(p.get(arg, _MISSING), value):
+                p[arg] = _nbt_copy(value) if n else value
+                n += 1
+        elif type(p) is list:
+            if kind == _IDX:
+                j = arg if arg >= 0 else len(p) + arg
+                idxs = (j,) if 0 <= j < len(p) else ()
+            else:
+                idxs = range(len(p))
+            for j in idxs:
+                if not _nbt_same(p[j], value):
+                    p[j] = _nbt_copy(value) if n else value
+                    n += 1
+    return n
+
+
+def _nbt_append(root, nodes, new) -> int:
+    """`data modify … append value`: the target (created as `[]` when a
+    missing compound child) must be a list; the number appended to."""
+    kind, arg = nodes[-1]
+    targets = []
+    for p in _nbt_parents(root, nodes):
+        if kind == _KEY:
+            if type(p) is dict:
+                t = p.get(arg, _MISSING)
+                if t is _MISSING:
+                    t = p[arg] = []
+                targets.append(t)
+        else:
+            targets.extend(_nbt_step([p], kind, arg))
+    n = 0
+    for t in targets:
+        if type(t) is list:
+            t.append(new())
+            n += 1
+    return n
+
+
+def _nbt_remove(root, nodes) -> int:
+    kind, arg = nodes[-1]
+    n = 0
+    for p in _nbt_match(root, nodes[:-1]):
+        if kind == _KEY:
+            if type(p) is dict and arg in p:
+                del p[arg]
+                n += 1
+        elif type(p) is list:
+            if kind == _IDX:
+                j = arg if arg >= 0 else len(p) + arg
+                if 0 <= j < len(p):
+                    p.pop(j)
+                    n += 1
+            else:
+                n += len(p)
+                p.clear()
+    return n
+
+
+_INT_MIN, _INT_MAX = -2**31, 2**31 - 1
+
+
+def _d2i(d: float) -> int:
+    """Java `(int)` of a double: truncate toward zero, saturate, NaN -> 0."""
+    if d != d:
+        return 0
+    if d >= _INT_MAX:
+        return _INT_MAX
+    if d <= _INT_MIN:
+        return _INT_MIN
+    return int(d)
+
+
+def _floor_sat(d: float) -> int:
+    """Mth.floor: (int) Math.floor(d), saturating."""
+    if d != d:
+        return 0
+    if d >= _INT_MAX:
+        return _INT_MAX
+    if d <= _INT_MIN:
+        return _INT_MIN
+    return int(d // 1)
+
+
+def _single(world: World, sid: str, path: str):
+    """The one value [path] selects (vanilla getSingleTag), else
+    _MISSING (no match, more than one, or an unsupported path)."""
+    return _getter(path)(_storage_root(world, sid))
 
 
 def storage_get(world: World, sid: str, path: str):
-    root = _storage_root(world, sid)
-    obj, key, idx = _resolve_path(root, path)
-    if idx is not None:
-        lst = obj[key]
-        real_idx = idx if idx >= 0 else len(lst) + idx
-        return lst[real_idx]
-    return obj.get(key)
+    """The value at [path] (None when it selects nothing or several)."""
+    v = _single(world, sid, path)
+    return None if v is _MISSING else v
 
 
 def storage_set_value(world: World, sid: str, path: str, value) -> None:
-    root = _storage_root(world, sid)
-    obj, key, idx = _resolve_path(root, path)
-    if idx is not None:
-        lst = obj[key]
-        real_idx = idx if idx >= 0 else len(lst) + idx
-        lst[real_idx] = value
-    else:
-        obj[key] = value
+    nodes = _parse_path(path)
+    if nodes is not None:
+        _nbt_set(_storage_root(world, sid), nodes, value)
 
 
 def storage_set_scalar(world: World, sid: str, path: str, value: int) -> None:
     storage_set_value(world, sid, path, value)
 
 
+_NUM_RE = re.compile(r'([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([bBsSlLfFdD]?)$')
+
+
 def _parse_nbt_value(s: str):
     s = s.strip()
     if s.startswith('['):
         inner = s[1:-1].strip()
+        if inner[:2] in ('I;', 'B;', 'L;'):      # typed arrays
+            inner = inner[2:].strip()
         if not inner:
             return []
-        return [_parse_nbt_value(x.strip()) for x in inner.split(',')]
+        return [_parse_nbt_value(x) for x in _split_nbt_compound(inner)]
     if s.startswith('{'):
         result = {}
         inner = s[1:-1].strip()
@@ -246,20 +583,39 @@ def _parse_nbt_value(s: str):
             return result
         for pair in _split_nbt_compound(inner):
             k, v = pair.split(':', 1)
-            result[k.strip()] = _parse_nbt_value(v.strip())
+            k = k.strip()
+            if len(k) >= 2 and k[0] == k[-1] and k[0] in '"\'':
+                k = k[1:-1]
+            result[k] = _parse_nbt_value(v.strip())
         return result
-    try:
-        return int(s)
-    except ValueError:
-        return s
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in '"\'':
+        return s[1:-1]
+    m = _NUM_RE.match(s)
+    if m:
+        num, suf = m.group(1), m.group(2).lower()
+        if suf in ('f', 'd') or not re.fullmatch(r'[+-]?\d+', num):
+            return float(num)
+        return int(num)
+    if s in ('true', 'false'):
+        return 1 if s == 'true' else 0
+    return s
 
 
 def _split_nbt_compound(s: str) -> list[str]:
+    """Split on top-level commas (outside brackets, braces and quotes)."""
     parts = []
     depth = 0
+    quote = None
     current = []
     for ch in s:
-        if ch in ('{', '['):
+        if quote:
+            current.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in '"\'':
+            quote = ch
+            current.append(ch)
+        elif ch in ('{', '['):
             depth += 1
             current.append(ch)
         elif ch in ('}', ']'):
@@ -272,22 +628,71 @@ def _split_nbt_compound(s: str) -> list[str]:
             current.append(ch)
     if current:
         parts.append(''.join(current))
-    return parts
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _data_count(world: World, sid: str, path: str) -> int:
+    """How many values `if data storage SID PATH` finds."""
+    nodes = _parse_path(path)
+    if nodes is None:
+        return 0
+    root = _storage_root(world, sid)
+    if all(k != _ALL for k, _ in nodes):
+        return 0 if _walk(root, nodes) is _MISSING else 1
+    return len(_nbt_match(root, nodes))
 
 
 def _check_data_exists(world: World, sid: str, path: str) -> bool:
-    try:
-        root = _storage_root(world, sid)
-        obj, key, idx = _resolve_path(root, path)
-        if idx is not None:
-            lst = obj.get(key)
-            if lst is None:
-                return False
-            real_idx = idx if idx >= 0 else len(lst) + idx
-            return 0 <= real_idx < len(lst)
-        return key in obj
-    except (KeyError, IndexError, TypeError):
-        return False
+    return _data_count(world, sid, path) > 0
+
+
+_NBT_STORE_TYPES = {
+    'int': _d2i,
+    'byte': lambda d: ((_d2i(d) + 128) & 0xFF) - 128,
+    'short': lambda d: ((_d2i(d) + 32768) & 0xFFFF) - 32768,
+    'long': lambda d: 0 if d != d else max(-2**63, min(2**63 - 1, int(d))),
+    'float': float,
+    'double': float,
+}
+
+
+def _store_storage(world: World, sid: str, path: str, typ: str, scale: float,
+                   v: int) -> None:
+    """`execute store result|success storage SID PATH TYPE SCALE`: writes
+    (TYPE) (v * scale); a path that selects nothing writes nothing."""
+    _storer(sid, path, typ, scale)(world, v)
+
+
+_STORERS: dict = {}
+
+
+def _storer(sid: str, path: str, typ: str, scale):
+    """fn(world, v) for a `store … storage` target. Cached."""
+    key = (sid, path, typ, scale)
+    f = _STORERS.get(key)
+    if f is None:
+        cast = _NBT_STORE_TYPES.get(typ)
+        nodes = _parse_path(path)
+        if cast is None or nodes is None:
+            f = lambda world, v: None
+        elif typ == 'int' and scale == 1 and type(scale) is int:
+            put = _setter(nodes)
+
+            def f(world, v):
+                root = world.storage.get(sid)
+                if root is None:
+                    root = world.storage[sid] = {}
+                put(root, nodes, v)
+        else:
+            put = _setter(nodes)
+
+            def f(world, v):
+                d = v * scale
+                val = (d if typ == 'int' and type(d) is int
+                       and _INT_MIN <= d <= _INT_MAX else cast(float(d)))
+                put(_storage_root(world, sid), nodes, val)
+        _STORERS[key] = f
+    return f
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +708,23 @@ def _check_data_exists(world: World, sid: str, path: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def _op_return0(world, depth, macros):
-    raise _ReturnFromFunction(0)
+    raise _ReturnFromFunction((True, 0))
+
+
+def _op_return_fail(world, depth, macros):
+    raise _ReturnFromFunction((False, 0))
+
+
+def _call_result(world):
+    """What a finished `function` call reports to an `execute store`: the
+    callee's `return` value, failure for `return fail`, and nothing at
+    all (_NOT_FIRED) when it ran off its end (measured on the server)."""
+    res = world.fn_result
+    if res is None:
+        return _NOT_FIRED
+    if res[0]:
+        return res[1]
+    raise _CommandFailed()
 
 
 def _noop(world, depth, macros):
@@ -322,21 +743,38 @@ _RE_FUNC = re.compile(r'function mcaml:(\S+)$')
 _RE_DSET = re.compile(r'data modify storage (\S+) (.+?) set value (.+)$')
 _RE_DAPPEND = re.compile(r'data modify storage (\S+) (.+?) append value (.+)$')
 _RE_DREMOVE = re.compile(r'data remove storage (\S+) (.+)$')
-_RE_DGET = re.compile(r'data get storage (\S+) (.+?) (-?\d+)$')
+_RE_DGET = re.compile(r'data get storage (\S+) (\S+)(?: (-?[\d.]+))?$')
+_RE_DFROM = re.compile(
+    r'data modify storage (\S+) (\S+) (set|append) from storage (\S+) (\S+)$')
+_RE_RETURN_N = re.compile(r'return (-?\d+)$')
+_RE_TAG = re.compile(r'tag (.+) (add|remove) (\S+)$')
 
 
 def _nbt_factory(text: str):
     """Fresh value per execution for mutable NBT (lists/compounds are
     mutated in place later, e.g. `append`); constants are shared."""
     v = _parse_nbt_value(text)
+    if type(v) is dict and not v:
+        return dict
+    if type(v) is list and not v:
+        return list
     if isinstance(v, (list, dict)):
-        return lambda: _parse_nbt_value(text)
+        return lambda: _nbt_copy(v)
     return lambda: v
 
 
 def _compile_plain(cmd: str):
     if cmd == 'return 0':
         return _op_return0
+    if cmd == 'return fail':
+        return _op_return_fail
+    m = _RE_RETURN_N.match(cmd)
+    if m:
+        res = (True, int(m.group(1)))
+
+        def op(world, depth, macros):
+            raise _ReturnFromFunction(res)
+        return op
 
     # return run <command> — execute the command, then return from the
     # current function (MC 1.20.5+). MCaml emits this for every TTail
@@ -348,11 +786,19 @@ def _compile_plain(cmd: str):
         def op(world, depth, macros):
             # ReturnFromCommandCustomModifier discards the frame BEFORE the
             # inner command runs: the function returns even if it fails.
+            # Its result is the inner command's (measured on the server):
+            # a value, failure (the command threw, a gate let nothing
+            # through, or the called function ran off its end), or —
+            # for a call that could not start — no result at all.
             try:
-                inner(world, depth, macros)
+                r = inner(world, depth, macros)
+            except _CallFailed:
+                raise _ReturnFromFunction(None)
             except _CommandFailed:
-                pass
-            raise _ReturnFromFunction(0)
+                raise _ReturnFromFunction((False, 0))
+            if r is _NOT_FIRED:
+                raise _ReturnFromFunction((False, 0))
+            raise _ReturnFromFunction((True, 0 if r is None else r))
         return op
 
     if cmd.startswith('say '):
@@ -360,6 +806,7 @@ def _compile_plain(cmd: str):
 
         def op(world, depth, macros):
             world.say.append(text)
+            return 1
         return op
 
     # schedule — no-op in sim (recorded for tick-emulating drivers)
@@ -457,10 +904,14 @@ def _compile_plain(cmd: str):
         fname, sid, path = m.group(1), m.group(2), m.group(3)
 
         def op(world, depth, macros):
-            macro_data = storage_get(world, sid, path)
-            if not isinstance(macro_data, dict):
-                macro_data = {}
+            # FunctionCommand: the path must select exactly one compound
+            # holding every `$(key)` the callee uses; otherwise the call
+            # fails before the callee starts (and costs nothing).
+            macro_data = _single(world, sid, path)
+            if type(macro_data) is not dict:
+                raise _CallFailed()
             run_function(world, fname, depth + 1, macros=macro_data)
+            return _call_result(world)
         return op
 
     m = _RE_FUNC.match(cmd)
@@ -469,53 +920,95 @@ def _compile_plain(cmd: str):
 
         def op(world, depth, macros):
             run_function(world, fname, depth + 1)
+            return _call_result(world)
         return op
 
     m = _RE_DSET.match(cmd)
     if m:
         sid, path, new = m.group(1), m.group(2), _nbt_factory(m.group(3))
 
+        nodes = _parse_path(path)
+        put = _setter(nodes) if nodes is not None else None
+
         def op(world, depth, macros):
-            storage_set_value(world, sid, path, new())
+            # The number of values changed; none ("Nothing changed", an
+            # index past the end, an unsupported path) fails.
+            n = (put(_storage_root(world, sid), nodes, new())
+                 if nodes is not None else 0)
+            if not n:
+                raise _CommandFailed()
+            return n
         return op
 
     m = _RE_DAPPEND.match(cmd)
     if m:
         sid, path, new = m.group(1), m.group(2), _nbt_factory(m.group(3))
+        nodes = _parse_path(path)
 
         def op(world, depth, macros):
+            n = (_nbt_append(_storage_root(world, sid), nodes, new)
+                 if nodes is not None else 0)
+            if not n:
+                raise _CommandFailed()      # not a list
+            return n
+        return op
+
+    m = _RE_DFROM.match(cmd)
+    if m:
+        sid, path, how, ssid, spath = m.groups()
+        nodes = _parse_path(path)
+
+        def op(world, depth, macros):
+            v = _single(world, ssid, spath)
+            if v is _MISSING or nodes is None:
+                raise _CommandFailed()      # no source value
             root = _storage_root(world, sid)
-            obj, key, idx = _resolve_path(root, path)
-            if key not in obj:
-                obj[key] = []
-            obj[key].append(new())
+            n = (_nbt_set(root, nodes, _nbt_copy(v)) if how == 'set'
+                 else _nbt_append(root, nodes, lambda: _nbt_copy(v)))
+            if not n:
+                raise _CommandFailed()
+            return n
         return op
 
     m = _RE_DREMOVE.match(cmd)
     if m:
         sid, path = m.group(1), m.group(2)
+        nodes = _parse_path(path)
 
         def op(world, depth, macros):
-            root = _storage_root(world, sid)
-            obj, key, idx = _resolve_path(root, path)
-            if idx is not None:
-                lst = obj[key]
-                real_idx = idx if idx >= 0 else len(lst) + idx
-                lst.pop(real_idx)
-            else:
-                obj.pop(key, None)
+            n = (_nbt_remove(_storage_root(world, sid), nodes)
+                 if nodes is not None else 0)
+            if not n:
+                raise _CommandFailed()      # nothing removed
+            return n
         return op
 
     m = _RE_DGET.match(cmd)
     if m:
-        sid, path, scale = m.group(1), m.group(2), int(m.group(3))
+        sid, path = m.group(1), m.group(2)
+        scale = m.group(3)
+        scale = None if scale is None else _num(scale)
+
+        get = _getter(path)
 
         def op(world, depth, macros):
-            val = storage_get(world, sid, path)
-            if val is None:
-                return 0
-            return int(val) * scale
+            v = get(_storage_root(world, sid))
+            t = type(v)
+            if t is int:
+                if scale == 1:
+                    return v if _INT_MIN <= v <= _INT_MAX else \
+                        _floor_sat(float(v))
+                return _floor_sat(v * scale if scale is not None else v)
+            if t is float:
+                return _floor_sat(v * scale if scale is not None else v)
+            if v is _MISSING or scale is not None:
+                raise _CommandFailed()
+            return len(v)
         return op
+
+    ent = _compile_entity_command(cmd)
+    if ent is not None:
+        return ent
 
     for _p in _VIZ_COMMANDS:
         if cmd.startswith(_p):
@@ -526,6 +1019,13 @@ def _compile_plain(cmd: str):
     return _noop
 
 
+def _num(text: str):
+    try:
+        return int(text)
+    except ValueError:
+        return float(text)
+
+
 def _apply_macros(line: str, macros: dict | None) -> str:
     if line.startswith('$'):
         line = line[1:]
@@ -533,14 +1033,6 @@ def _apply_macros(line: str, macros: dict | None) -> str:
         for k, v in macros.items():
             line = line.replace(f'$({k})', str(v))
     return line
-
-
-def _store_value(world: World, store_mode: str, store_target: tuple, val: int) -> None:
-    if store_target[0] == 'score':
-        world.scores[store_target[1]] = val
-    elif store_target[0] == 'storage':
-        _, sid, path, scale = store_target
-        storage_set_scalar(world, sid, path, val * scale)
 
 
 # --- conditions ---
@@ -557,6 +1049,9 @@ _CMP = {'=': lambda a, b: a == b, '<': lambda a, b: a < b,
 _CONDS: dict = {}
 # pred -> (score name, N) for `score X o matches N` predicates.
 _MATCHES_EQ: dict = {}
+# pred -> fn(world) -> int: the result of a passing terminal `if` that
+# counts (`if data`: the number of matching values) instead of giving 1.
+_COND_COUNT: dict = {}
 
 
 def _never(world):
@@ -614,6 +1109,8 @@ def _compile_cond(cond: str):
         if m:
             sid, path = m.group(1), m.group(2)
             c = lambda world: _check_data_exists(world, sid, path)
+            # `store result … if data …` stores the number of matches.
+            _COND_COUNT[c] = lambda world: _data_count(world, sid, path)
     _CONDS[cond] = c
     return c
 
@@ -626,11 +1123,273 @@ def _eval_condition(world: World, cond_str: str) -> bool:
     return _compile_cond(cond_str)(world)
 
 
+# --- entities: selectors and the entity commands ---------------------------
+# Model (measured on the 26.3 server, 2026-12-08; cases in
+# verify/tests/sim_semantics/): a selector picks entities from
+# World.entities in list (= spawn) order. Supported: `@e @s @p @a @r @n`
+# and a bare player name, with arguments type= (incl. `!`, with or without
+# `minecraft:`), tag= (repeatable, `!`, empty = no tags), name=, limit=,
+# sort=nearest|furthest|arbitrary|random, distance=, x= y= z=.
+# Approximations: `@r` and sort=random take list order (the sim stays
+# deterministic); `^` local coordinates are treated as `~`. Anything else
+# (other arguments, `#` type tags, selectors as score holders) is not
+# modelled: a command using it keeps the sim's old behaviour (a no-op;
+# for kill/tellraw/summon a logged viz line).
+_SEL_DEFAULTS = {          # base -> (players only, default sort, limit)
+    'e': (False, 'arbitrary', None), 'a': (True, 'arbitrary', None),
+    'p': (True, 'nearest', 1), 'r': (True, 'random', 1),
+    'n': (False, 'nearest', 1), 's': (False, 'arbitrary', None),
+}
+_SELECTORS: dict = {}
+
+
+def _parse_range(text: str):
+    """`a..b` / `a..` / `..b` / `a` -> (lo, hi) of floats (None = open)."""
+    try:
+        if '..' in text:
+            lo, hi = text.split('..', 1)
+            return (float(lo) if lo else None, float(hi) if hi else None)
+        v = float(text)
+        return (v, v)
+    except ValueError:
+        return None
+
+
+def _compile_selector(text: str):
+    """Selector text -> fn(world) -> [Entity] (in vanilla's order), or
+    None when it uses something the sim does not model."""
+    if text in _SELECTORS:
+        return _SELECTORS[text]
+    fn = None
+    if text.startswith('@'):
+        fn = _compile_selector_at(text)
+    elif re.fullmatch(r'[A-Za-z0-9_]{1,16}', text):
+        name = text
+
+        def fn(world):
+            return [e for e in world.entities
+                    if e.type == 'minecraft:player' and e.name == name]
+    _SELECTORS[text] = fn
+    return fn
+
+
+def _compile_selector_at(text: str):
+    m = re.fullmatch(r'@([eaprns])(?:\[(.*)\])?', text, re.S)
+    if not m:
+        return None
+    base = m.group(1)
+    players, sort, limit = _SEL_DEFAULTS[base]
+    tests = []                       # predicates on an Entity
+    dist = None
+    origin = [None, None, None]
+    for arg in _split_nbt_compound(m.group(2) or ''):
+        if '=' not in arg:
+            return None
+        k, v = (x.strip() for x in arg.split('=', 1))
+        neg = v.startswith('!')
+        val = v[1:] if neg else v
+        if k == 'type':
+            if val.startswith('#') or not val:
+                return None
+            t = val if ':' in val else 'minecraft:' + val
+            tests.append((lambda t, neg: lambda e: (e.type == t) != neg)(t, neg))
+        elif k == 'tag':
+            if val == '':
+                tests.append((lambda neg: lambda e: bool(e.tags) == neg)(neg))
+            else:
+                tests.append((lambda t, neg: lambda e: (t in e.tags) != neg)(val, neg))
+        elif k == 'name':
+            nm = val.strip('"\'')
+            tests.append((lambda n, neg: lambda e: (e.name == n) != neg)(nm, neg))
+        elif k == 'limit' and not neg:
+            try:
+                limit = int(val)
+            except ValueError:
+                return None
+            if limit < 1:
+                return None
+        elif k == 'sort' and not neg and val in ('nearest', 'furthest',
+                                                  'arbitrary', 'random'):
+            sort = val
+        elif k == 'distance' and not neg:
+            dist = _parse_range(val)
+            if dist is None:
+                return None
+        elif k in ('x', 'y', 'z') and not neg:
+            try:
+                origin['xyz'.index(k)] = float(val)
+            except ValueError:
+                return None
+        else:
+            return None
+    if base == 's':
+        limit = None
+    lo2 = None if dist is None or dist[0] is None else dist[0] ** 2
+    hi2 = None if dist is None or dist[1] is None else dist[1] ** 2
+    ox, oy, oz = origin
+
+    def select(world):
+        px, py, pz = world.position
+        o = (px if ox is None else ox, py if oy is None else oy,
+             pz if oz is None else oz)
+        if base == 's':
+            cands = [world.executor] if world.executor is not None else []
+        else:
+            cands = world.entities
+        out = []
+        for e in cands:
+            if players and e.type != 'minecraft:player':
+                continue
+            if not all(t(e) for t in tests):
+                continue
+            if dist is not None:
+                d2 = sum((a - b) ** 2 for a, b in zip(e.pos, o))
+                if (lo2 is not None and d2 < lo2) or \
+                        (hi2 is not None and d2 > hi2):
+                    continue
+            out.append(e)
+        if sort in ('nearest', 'furthest') and len(out) > 1:
+            out.sort(key=lambda e: sum((a - b) ** 2 for a, b in zip(e.pos, o)),
+                     reverse=(sort == 'furthest'))
+        return out if limit is None else out[:limit]
+    return select
+
+
+def _compile_coords(toks: list[str]):
+    """Three coordinate tokens -> fn(pos) -> pos, or None. As vanilla's
+    Vec3Argument (summon, positioned): an absolute INTEGER x or z means
+    the block's centre (+0.5)."""
+    if len(toks) != 3:
+        return None
+    parts = []
+    for axis, t in enumerate(toks):
+        if t[:1] in ('~', '^'):
+            try:
+                off = float(t[1:]) if len(t) > 1 else 0.0
+            except ValueError:
+                return None
+            parts.append((True, off))
+        else:
+            try:
+                v = float(t)
+            except ValueError:
+                return None
+            if axis != 1 and re.fullmatch(r'-?\d+', t):
+                v += 0.5
+            parts.append((False, v))
+    return lambda pos: tuple(p + v if rel else v
+                             for (rel, v), p in zip(parts, pos))
+
+
+def _summon_tags(nbt: str) -> list[str]:
+    m = re.search(r'\bTags\s*:\s*\[([^\]]*)\]', nbt)
+    if not m:
+        return []
+    return [t.strip().strip('"\'') for t in m.group(1).split(',') if t.strip()]
+
+
+def _compile_entity_command(cmd: str):
+    """summon / kill / tellraw / tag over the entity model, or None."""
+    if cmd.startswith('summon '):
+        toks = cmd.split(' ', 5)
+        etype = toks[1]
+        coords = _compile_coords(toks[2:5]) if len(toks) >= 5 else (
+            (lambda pos: pos) if len(toks) == 2 else None)
+        if coords is None:
+            return None
+        tags = _summon_tags(toks[5]) if len(toks) > 5 else []
+
+        def op(world, depth, macros):
+            world.viz.append(cmd)
+            world.summon(etype, coords(world.position), tags)
+            return 1
+        return op
+    if cmd.startswith('kill '):
+        sel = _compile_selector(cmd[5:].strip())
+        if sel is None:
+            return None
+
+        def op(world, depth, macros):
+            world.viz.append(cmd)
+            hit = sel(world)
+            if not hit:
+                raise _CommandFailed()      # "No entity was found"
+            ids = {id(e) for e in hit}
+            world.entities[:] = [e for e in world.entities if id(e) not in ids]
+            return len(hit)
+        return op
+    if cmd.startswith('tellraw '):
+        target = _token(cmd, 8)
+        if target is None:
+            return None
+        sel = _compile_selector(target[0])
+        if sel is None:
+            return None
+
+        def op(world, depth, macros):
+            world.viz.append(cmd)
+            n = sum(1 for e in sel(world) if e.type == 'minecraft:player')
+            if not n:
+                raise _CommandFailed()      # "No player was found"
+            return n
+        return op
+    m = _RE_TAG.match(cmd)
+    if m:
+        sel = _compile_selector(m.group(1))
+        if sel is None:
+            return None
+        add, name = m.group(2) == 'add', m.group(3)
+
+        def op(world, depth, macros):
+            n = 0
+            for e in sel(world):
+                if (name in e.tags) != add:
+                    (e.tags.append if add else e.tags.remove)(name)
+                    n += 1
+            if not n:
+                raise _CommandFailed()
+            return n
+        return op
+    return None
+
+
+def _token(s: str, i: int):
+    """(token, index after it) of the space-separated token at s[i:],
+    keeping [...], {...} and quoted text together; None at the end."""
+    n = len(s)
+    while i < n and s[i] == ' ':
+        i += 1
+    if i >= n:
+        return None
+    j = i
+    depth = 0
+    quote = None
+    while j < n:
+        c = s[j]
+        if quote:
+            if c == '\\':
+                j += 1
+            elif c == quote:
+                quote = None
+        elif c in '"\'':
+            quote = c
+        elif c in '[{':
+            depth += 1
+        elif c in ']}':
+            depth -= 1
+        elif c == ' ' and depth <= 0:
+            break
+        j += 1
+    return s[i:j], j
+
+
 # --- execute chains ---
 
 _RE_X_STORE_RS = re.compile(r'store result score (\S+) (\S+) (.+)$')
 _RE_X_STORE_SS = re.compile(r'store success score (\S+) (\S+) (.+)$')
-_RE_X_STORE_RST = re.compile(r'store result storage (\S+) (.+?) int (-?\d+) (.+)$')
+_RE_X_STORE_RST = re.compile(
+    r'store (result|success) storage (\S+) (\S+) '
+    r'(byte|short|int|long|float|double) (-?[\d.]+) (.+)$')
 _RE_X_IF_M = re.compile(r'if (score \S+ \S+ matches \S+)( .+)?$')
 _RE_X_UNLESS_M = re.compile(r'unless (score \S+ \S+ matches \S+)( .+)?$')
 _RE_X_IF_CMP = re.compile(r'if (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
@@ -660,9 +1419,10 @@ def _compile_execute(rest: str):
     if store_mode is None:
         m = _RE_X_STORE_RST.match(rest)
         if m:
-            store_mode = 'result'
-            store_target = ('storage', m.group(1), m.group(2), int(m.group(3)))
-            rest = m.group(4)
+            store_mode = m.group(1)
+            store_target = ('storage', m.group(2), m.group(3), m.group(4),
+                            _num(m.group(5)))
+            rest = m.group(6)
 
     # Condition chain + terminal command (same scan as the original
     # interpreter, done once).
@@ -759,9 +1519,10 @@ def _compile_execute(rest: str):
         def store(world, v):
             world.scores[target] = v
     else:
-        def store(world, v):
-            _store_value(world, store_mode, store_target, v)
+        store = _storer(*store_target[1:])
     success_mode = store_mode == 'success'
+    last_count = (_COND_COUNT.get(last[1]) if terminal and last[0]
+                  else None)
 
     def op(world, depth, macros):
         for want, pred in gates:
@@ -771,12 +1532,19 @@ def _compile_execute(rest: str):
             if last[1](world) is not last[0]:
                 store(world, 0)
                 raise _CommandFailed()
-            r = 1
+            r = last_count(world) if last_count is not None else 1
         else:
             try:
                 r = inner(world, depth, macros)
             except _CommandFailed:
                 store(world, 0)
+                raise
+            except _ReturnFromFunction as ret:
+                # `… run return <n>` / `run return run …`: the store sees
+                # the returned value before the function returns.
+                if ret.result is not None:
+                    ok, v = ret.result
+                    store(world, (1 if success_mode else v) if ok else 0)
                 raise
             if r is _NOT_FIRED:
                 return _NOT_FIRED
@@ -787,12 +1555,370 @@ def _compile_execute(rest: str):
     return op
 
 
+# --- execute chains with forks (as/at/positioned/…, if entity) -------------
+# Vanilla (1.20.3+ BuildContexts, measured on the 26.3 server 2026-12-08,
+# verify/tests/sim_semantics/e_*): every subcommand maps the current list
+# of sources (executor, position) to a new list — `as`/`at`/`positioned
+# as`/`rotated as`/`facing entity` fork once per selected entity (none:
+# the chain stops, no store fires), `if/unless` filter, `summon` creates
+# one entity per source, `on <relation>` finds nothing (no relations are
+# modelled). The terminal command then runs once per surviving source,
+# with `@s`/`~` bound to it; every `store` of the chain fires for each
+# run (the last one wins); a failing run stores 0 and the next source
+# still runs. `return run` (anywhere in the chain) returns from the
+# function after the FIRST run. Command quota: each subcommand costs 1
+# once (not per source), each terminal run costs 1 (`function` and
+# `return <n>` as elsewhere). Chains without such subcommands keep the
+# single-source fast path (_compile_execute).
+_GENERAL: dict = {}
+# Cheap pre-filter: a line without one of these words cannot fork.
+_GENERAL_HINT = re.compile(
+    r' (?:as|at|positioned|rotated|facing|in|align|anchored|on|summon|'
+    r'entity) |(?<!execute) store (?:result|success) ')
+_CTX_WORDS = frozenset(('as', 'at', 'positioned', 'rotated', 'facing', 'in',
+                        'align', 'anchored', 'on', 'summon'))
+
+
+def _general(text: str):
+    """(op, stages) for a line whose execute chain forks or uses `if
+    entity`, else None. Cached by text."""
+    g = _GENERAL.get(text, _MISSING)
+    if g is _MISSING:
+        g = (_parse_general(text) if _GENERAL_HINT.search(text) else None)
+        _GENERAL[text] = g
+    return g
+
+
+def _fork_stage(sel, how):
+    def st(world, src):
+        ents = sel(world)
+        if how == 'as':
+            return [(e, src[1]) for e in ents]
+        if how == 'at':
+            return [(src[0], e.pos) for e in ents]
+        return [src for _ in ents]          # rotated as / facing entity
+    return st
+
+
+def _parse_general(text: str):
+    retrun = False
+    # `return run` before the first subcommand is reached unconditionally:
+    # the function returns even when no source reaches the terminal.
+    retrun_outer = text.startswith('return run ')
+    general = False
+    stores = []
+    stages = []          # fn(world, src) -> [src]
+    conds = []           # parallel to stages: cond tuple or None
+    nsub = 0
+    i = 0
+    term = None
+    while True:
+        if text.startswith('return run ', i):
+            retrun = True
+            i += 11
+            continue
+        if not text.startswith('execute ', i):
+            term = text[i:]
+            break
+        i += 8
+        ran = False
+        seg = 0             # subcommands so far in this `execute`
+        while True:
+            t = _token(text, i)
+            if t is None:
+                break
+            w, i = t
+            if w == 'run':
+                i += 1
+                ran = True
+                break
+            nsub += 1
+            seg += 1
+            if w == 'store' and seg > 1:
+                # A store after another subcommand (or a second store):
+                # the single-source fast path only parses a leading one.
+                general = True
+            if w in _CTX_WORDS:
+                general = True
+            if w in ('as', 'at'):
+                t = _token(text, i)
+                sel = t and _compile_selector(t[0])
+                if sel is None:
+                    return None
+                i = t[1]
+                stages.append(_fork_stage(sel, w))
+                conds.append(None)
+            elif w in ('positioned', 'rotated', 'facing'):
+                t = _token(text, i)
+                if t is None:
+                    return None
+                sub = t[0]
+                if (w, sub) in (('positioned', 'as'), ('rotated', 'as'),
+                                ('facing', 'entity')):
+                    t = _token(text, t[1])
+                    sel = t and _compile_selector(t[0])
+                    if sel is None:
+                        return None
+                    i = t[1]
+                    if w == 'facing':
+                        t = _token(text, i)      # eyes | feet
+                        if t is None:
+                            return None
+                        i = t[1]
+                    stages.append(_fork_stage(
+                        sel, 'at' if w == 'positioned' else 'rot'))
+                    conds.append(None)
+                    continue
+                n = 2 if w == 'rotated' else 3
+                toks = []
+                for _ in range(n):
+                    t = _token(text, i)
+                    if t is None:
+                        return None
+                    toks.append(t[0])
+                    i = t[1]
+                if w == 'positioned':
+                    f = _compile_coords(toks)
+                    if f is None:
+                        return None
+                    stages.append(lambda world, src, f=f:
+                                  [(src[0], f(src[1]))])
+                    conds.append(None)
+            elif w in ('in', 'anchored'):
+                t = _token(text, i)
+                if t is None:
+                    return None
+                i = t[1]
+            elif w == 'align':
+                t = _token(text, i)
+                if t is None:
+                    return None
+                axes = t[0]
+                i = t[1]
+                stages.append(lambda world, src, axes=axes: [(src[0], tuple(
+                    float(math.floor(c)) if a in axes else c
+                    for a, c in zip('xyz', src[1])))])
+                conds.append(None)
+            elif w == 'on':
+                t = _token(text, i)
+                if t is None:
+                    return None
+                i = t[1]
+                stages.append(lambda world, src: [])
+                conds.append(None)
+            elif w == 'summon':
+                t = _token(text, i)
+                if t is None:
+                    return None
+                etype = t[0]
+                i = t[1]
+                stages.append(lambda world, src, et=etype:
+                              [(world.summon(et, src[1]), src[1])])
+                conds.append(None)
+            elif w in ('if', 'unless'):
+                want = w == 'if'
+                t = _token(text, i)
+                if t is None:
+                    return None
+                kind, i = t
+                if kind == 'entity':
+                    general = True
+                    t = _token(text, i)
+                    sel = t and _compile_selector(t[0])
+                    if sel is None:
+                        return None
+                    i = t[1]
+                    count = (lambda sel: lambda world: len(sel(world)))(sel)
+                elif kind == 'score':
+                    toks = []
+                    for _ in range(3):
+                        t = _token(text, i)
+                        if t is None:
+                            return None
+                        toks.append(t[0])
+                        i = t[1]
+                    for _ in range(1 if toks[2] == 'matches' else 2):
+                        t = _token(text, i)
+                        if t is None:
+                            return None
+                        toks.append(t[0])
+                        i = t[1]
+                    if toks[0].startswith('@') or \
+                            (len(toks) == 5 and toks[3].startswith('@')):
+                        return None
+                    pred = _compile_cond('score ' + ' '.join(toks))
+                    if pred is _never:
+                        return None
+                    count = (lambda p: lambda world: 1 if p(world) else 0)(pred)
+                elif kind == 'data':
+                    toks = []
+                    for _ in range(3):
+                        t = _token(text, i)
+                        if t is None:
+                            return None
+                        toks.append(t[0])
+                        i = t[1]
+                    if toks[0] != 'storage':
+                        return None
+                    count = (lambda sid, p: lambda world:
+                             _data_count(world, sid, p))(toks[1], toks[2])
+                else:
+                    return None
+                cond = (want, count)
+                stages.append((lambda want, count: lambda world, src:
+                               [src] if (count(world) > 0) is want else [])
+                              (want, count))
+                conds.append(cond)
+            elif w == 'store':
+                t = _token(text, i)
+                if t is None or t[0] not in ('result', 'success'):
+                    return None
+                success = t[0] == 'success'
+                t = _token(text, t[1])
+                if t is None:
+                    return None
+                if t[0] == 'score':
+                    t1 = _token(text, t[1])
+                    t2 = t1 and _token(text, t1[1])
+                    if t2 is None or t1[0].startswith('@'):
+                        return None
+                    i = t2[1]
+                    holder = t1[0]
+                    stores.append((success, (lambda h: lambda world, v:
+                                             world.scores.__setitem__(h, v))(holder)))
+                elif t[0] == 'storage':
+                    toks = []
+                    j = t[1]
+                    for _ in range(4):
+                        t = _token(text, j)
+                        if t is None:
+                            return None
+                        toks.append(t[0])
+                        j = t[1]
+                    i = j
+                    sid, path, typ, scale = toks
+                    if typ not in _NBT_STORE_TYPES:
+                        return None
+                    try:
+                        sc = _num(scale)
+                    except ValueError:
+                        return None
+                    stores.append((success, (lambda sid, path, typ, sc:
+                                             lambda world, v: _store_storage(
+                                                 world, sid, path, typ, sc, v))(
+                                                     sid, path, typ, sc)))
+                else:
+                    return None
+            else:
+                return None
+        if not ran:
+            term = None
+            break
+    if not general:
+        return None
+    # Terminal: a command, or (no `run`) the chain's last condition.
+    term_cond = None
+    if term is None:
+        if not conds or conds[-1] is None:
+            return None
+        term_cond = conds[-1]
+        stages.pop()
+        conds.pop()
+        nsub -= 1
+        term_op = None
+        free = False
+        is_call = False
+    else:
+        if not term or term.startswith('execute '):
+            return None
+        term_op = _compile_dispatch(term)
+        is_call = term.startswith('function ')
+        free = bool(_RE_RET_VAL.match(term))
+    line = text
+    stages_t = tuple(stages)
+
+    def run_one(world, depth, macros):
+        if not is_call:
+            limit = world.chain_limit
+            if limit is not None and world.chain_count >= limit:
+                _overrun(world, line)
+            if not free:
+                world.chain_count += 1
+        if term_cond is not None:
+            n = term_cond[1](world)
+            if (n > 0) is not term_cond[0]:
+                raise _CommandFailed()
+            return n if term_cond[0] else 1
+        return term_op(world, depth, macros)
+
+    def op(world, depth, macros):
+        saved = (world.executor, world.position)
+        try:
+            srcs = [saved]
+            for st in stages_t:
+                nxt = []
+                for src in srcs:
+                    world.executor, world.position = src
+                    nxt.extend(st(world, src))
+                srcs = nxt
+                if not srcs:
+                    break
+            result = _NOT_FIRED
+            failed = False
+            for src in srcs:
+                world.executor, world.position = src
+                try:
+                    r = run_one(world, depth, macros)
+                except _ReturnFromFunction as ret:
+                    if ret.result is not None:
+                        ok, v = ret.result
+                        for s_ok, store in stores:
+                            store(world, (1 if s_ok else v) if ok else 0)
+                    raise
+                except _CallFailed:
+                    if retrun:
+                        raise _ReturnFromFunction(None)
+                    for _s, store in stores:
+                        store(world, 0)
+                    failed, result = True, _NOT_FIRED
+                    continue
+                except _CommandFailed:
+                    if retrun:
+                        raise _ReturnFromFunction((False, 0))
+                    for _s, store in stores:
+                        store(world, 0)
+                    failed, result = True, _NOT_FIRED
+                    continue
+                failed = False
+                if r is _NOT_FIRED:
+                    if retrun:
+                        raise _ReturnFromFunction((False, 0))
+                    result = r
+                    continue
+                if r is None:
+                    r = 0
+                for s_ok, store in stores:
+                    store(world, 1 if s_ok else r)
+                result = r
+                if retrun:
+                    raise _ReturnFromFunction((True, r))
+            if retrun_outer:
+                # Nothing reached the terminal: like a failed gate.
+                raise _ReturnFromFunction((False, 0))
+            if failed:
+                raise _CommandFailed()
+            return result
+        finally:
+            world.executor, world.position = saved
+    return op, nsub
+
+
 # --- command quota (maxCommandChainLength) shape of a line ---
 
 # Terminal kinds: costs 1 / a function call (the callee charges 1) /
 # `return <n>` (free) / `return run <cmd>` (costs 1; ends the function).
 _T_CMD, _T_CALL, _T_RET, _T_RETRUN = 0, 1, 2, 3
-_RE_RET_VAL = re.compile(r'return -?\d+$')
+_RE_RET_VAL = re.compile(r'return (?:-?\d+|fail)$')
 _X_STORES = (_RE_X_STORE_RS, _RE_X_STORE_SS, _RE_X_STORE_RST)
 _X_CONDS = ((_RE_X_IF_M, True), (_RE_X_UNLESS_M, False),
             (_RE_X_IF_CMP, True), (_RE_X_UNLESS_CMP, False),
@@ -809,6 +1935,12 @@ def _cost_shape(text: str) -> tuple:
     shape = _SHAPES.get(text)
     if shape is not None:
         return shape
+    if text.startswith(('execute ', 'return run ')):
+        g = _general(text)
+        if g is not None:
+            shape = (g[1], _T_CALL, ())
+            _SHAPES[text] = shape
+            return shape
     orig = text
     stages = 0
     gates: list = []
@@ -910,16 +2042,24 @@ def _run_costed(world: World, line: str, op, stages: int, kind: int,
             _overrun(world, line)
         world.chain_count += stages
     if kind == _T_CALL:
-        return op(world, depth, macros)   # the callee charges its call
+        # The callee charges its call (a forking chain, shaped as a call,
+        # charges each terminal run itself).
+        return op(world, depth, macros)
     if limit is not None and world.chain_count >= limit \
             and _gates_pass(world, gates):
         _overrun(world, line)
     if kind == _T_RET:
         return op(world, depth, macros)
+    # `return run execute if A run …` returns even when A fails, but its
+    # terminal was not reached and costs nothing (measured).
+    reached = kind != _T_RETRUN or _gates_pass(world, gates)
     try:
         r = op(world, depth, macros)
-    except (_CommandFailed, _ReturnFromFunction):
+    except _CommandFailed:
         world.chain_count += 1
+        raise
+    except _ReturnFromFunction:
+        world.chain_count += reached
         raise
     if r is not _NOT_FIRED:
         world.chain_count += 1
@@ -944,7 +2084,10 @@ def _compile_dispatch(text: str):
     command. Cached by text."""
     op = _OPS.get(text)
     if op is None:
-        op = (_compile_execute(text[8:]) if text.startswith('execute ')
+        g = (_general(text) if text.startswith(('execute ', 'return run '))
+             else None)
+        op = (g[0] if g is not None
+              else _compile_execute(text[8:]) if text.startswith('execute ')
               else _compile_plain(text))
         _OPS[text] = op
     return op
@@ -985,6 +2128,20 @@ _MARKER_RE = re.compile(r'#\s*(.+):(\d+)$')
 _FUNCS: dict[str, tuple] = {}
 # (DIR, name) -> entries already validated during the current top-level run.
 _FRESH: dict[tuple, list] = {}
+_MACRO_KEY_RE = re.compile(r'\$\(([A-Za-z0-9_]+)\)')
+
+
+class _Entries(list):
+    """A function's compiled lines, plus what calling it needs: whether
+    it has macro (`$`) lines (then it must be called `with` arguments)
+    and the `$(key)` names they use (each must be in the arguments)."""
+    __slots__ = ("has_macro", "keys", "invalid", "check", "name")
+
+
+class _MissingFunction(_CallFailed):
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.name = name
 
 
 def _function(name: str, fresh_ok: bool = True) -> list:
@@ -992,7 +2149,10 @@ def _function(name: str, fresh_ok: bool = True) -> list:
     if hit is not None:
         return hit
     path = os.path.join(DIR, f"{name}.mcfunction")
-    st = os.stat(path)
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        raise _MissingFunction(name) from None
     key = (st.st_mtime_ns, st.st_size)
     hit = _FUNCS.get(path)
     if hit is not None and hit[0] == key:
@@ -1000,8 +2160,9 @@ def _function(name: str, fresh_ok: bool = True) -> list:
         return hit[1]
     with open(path) as f:
         raw = f.read().splitlines()
-    entries = []
+    entries = _Entries()
     pending = None
+    keys = set()
     for l in raw:
         l = l.strip()
         if not l:
@@ -1012,11 +2173,18 @@ def _function(name: str, fresh_ok: bool = True) -> list:
                 pending = (m.group(1), int(m.group(2)))
             continue
         is_macro = l.startswith('$')
+        if is_macro:
+            keys.update(_MACRO_KEY_RE.findall(l))
         # Static op: the line as run without macros (`$` dropped).
         op = _compile_dispatch(l[1:] if is_macro else l)
         entries.append((l, pending, op, is_macro)
                        + _cost_shape(l[1:] if is_macro else l))
         pending = None
+    entries.has_macro = any(e[3] for e in entries)
+    entries.keys = tuple(sorted(keys))
+    entries.invalid = any(not e[3] and _unparsable(e[0]) for e in entries)
+    entries.check = entries.has_macro or entries.invalid
+    entries.name = name
     _FUNCS[path] = (key, entries)
     _FRESH[(DIR, name)] = entries
     return entries
@@ -1032,6 +2200,7 @@ def _run_traced(world: World, name: str, depth: int,
                 macros: dict | None) -> None:
     tr = TRACE
     entries = _function(name)
+    _check_args(entries, macros)
     _charge_call(world, name)
     tr.enter(world, name, depth)
     try:
@@ -1050,13 +2219,53 @@ def _run_traced(world: World, name: str, depth: int,
                     op(world, depth, macros)
             except _CommandFailed:
                 pass                # vanilla logs the error, runs on
-    except _ReturnFromFunction:
-        pass
+        world.fn_result = None
+    except _ReturnFromFunction as r:
+        world.fn_result = r.result
     except _ChainLimit as e:
         e.stack.append(name)
         raise
     finally:
         tr.exit(world, name, depth)
+
+
+def _check_args(entries, macros) -> None:
+    """A macro function needs `with` arguments holding every `$(key)` it
+    uses, and every line must still parse once they are substituted;
+    otherwise the call fails before it starts (costs nothing). A file
+    with a line vanilla cannot parse fails to load: calling it is like
+    calling a missing function."""
+    if entries.invalid:
+        raise _MissingFunction(entries.name)
+    if entries.has_macro:
+        if macros is None:
+            raise _CallFailed()
+        for k in entries.keys:
+            if k not in macros:
+                raise _CallFailed()
+        for e in entries:
+            if e[3] and _unparsable(_apply_macros(e[0], macros)):
+                raise _CallFailed()
+
+
+_RE_AMOUNT = re.compile(r'scoreboard players (add|remove|set) \S+ \S+ (\S+)$')
+
+
+def _unparsable(text: str) -> bool:
+    """A few load-time rules vanilla enforces that MCaml-emitted text
+    could break (measured: `add`/`remove` amounts must be 0..2^31-1,
+    `set` values int32). Checks the command a line ends in."""
+    j = text.rfind(' run ')
+    cmd = text[j + 5:] if j >= 0 else text
+    m = _RE_AMOUNT.match(cmd)
+    if m:
+        try:
+            v = int(m.group(2))
+        except ValueError:
+            return True
+        lo = _INT_MIN if m.group(1) == 'set' else 0
+        return not lo <= v <= _INT_MAX
+    return False
 
 
 def _count(world: World, line: str) -> None:
@@ -1075,8 +2284,19 @@ def run_function(world: World, name: str, depth: int = 0,
         _FRESH.clear()
         world.chain_count = 0
         world.chain_overrun = False
+        world.fn_result = None
         try:
             _run_body(world, name, depth, macros)
+        except _MissingFunction as e:
+            if e.name == name and not os.path.exists(
+                    os.path.join(DIR, f"{name}.mcfunction")):
+                # a harness typo: keep it loud
+                raise FileNotFoundError(
+                    f"no function {name} in {DIR}") from None
+        except _CallFailed:
+            # `/function` of a macro function without (all) its arguments
+            # fails before it starts: nothing runs, nothing is charged.
+            pass
         except _ChainLimit as e:
             stack = list(reversed(e.stack)) or [name]   # outermost first
             world.chain_aborts.append(
@@ -1096,6 +2316,8 @@ def _run_body(world: World, name: str, depth: int,
         _run_traced(world, name, depth, macros)
         return
     entries = _function(name)
+    if entries.check:
+        _check_args(entries, macros)
     limit = world.chain_limit
     _charge_call(world, name)
     try:
@@ -1105,7 +2327,8 @@ def _run_body(world: World, name: str, depth: int,
                 op = _compile_line(line)
             try:
                 if kind == _T_CALL:
-                    # The callee charges its invocation.
+                    # The callee charges its invocation (a forking chain
+                    # is shaped as a call: it charges its terminal runs).
                     if stages:
                         c = world.chain_count + stages
                         if limit is not None and c > limit:
@@ -1141,8 +2364,10 @@ def _run_body(world: World, name: str, depth: int,
                 op(world, depth, macros)
             except _CommandFailed:
                 pass                # vanilla logs the error, runs on
-    except _ReturnFromFunction:
+    except _ReturnFromFunction as r:
+        world.fn_result = r.result
         return
     except _ChainLimit as e:
         e.stack.append(name)
         raise
+    world.fn_result = None

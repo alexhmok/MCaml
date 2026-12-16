@@ -1,0 +1,24 @@
+(* Fuzzer finding (tools/fuzz): an array literal whose element is a
+   local closure's call result (directly or via a let) was rejected with
+   "Array elements must all be int or all be arrays of int with matching
+   length": the result's type was still an unresolved type variable when
+   the literal was checked, and the check compared resolved types only. *)
+
+fun direct(p0: int, p1: int, p2: int): int =
+  let h = (fun (z: int) -> z + 1) in
+  let a = [| h(p0); 0 |] in
+  a[0]
+(* expect: direct(4, 0, 0) ret=5 say= *)
+
+fun via_let(p0: int, p1: int, p2: int): int =
+  let h = (fun (z: int) -> z * 3) in
+  let x = h(p0) in
+  let a = [| 1; x |] in
+  a[1] + a[0]
+(* expect: via_let(4, 0, 0) ret=13 say= *)
+
+fun nil_binder(p0: int, p1: int, p2: int): int =
+  match [] with
+  | h :: t -> (let a = [| h |] in a[0])
+  | [] -> 7
+(* expect: nil_binder(0, 0, 0) ret=7 say= *)

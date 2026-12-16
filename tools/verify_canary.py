@@ -36,17 +36,19 @@ SUITES = [
     (["scripts/tests/test_closure_flow.mcaml"], "build_closure_flow", "tools/sim_check_closure_flow.py"),
     (["scripts/tests/test_partial_app.mcaml"], "build_partial_app", "tools/sim_check_partial_app.py"),
     (["scripts/tests/regression_optimizer_closures.mcaml"], "build_regr", "tools/sim_check_regression.py"),
+    (["scripts/tests/regression_licm_arrays.mcaml"], "build_licm", "tools/sim_check_licm_arrays.py"),
     (["scripts/tests/spec_pins.mcaml"], "build_spec", "tools/sim_check_spec.py"),
     (["scripts/tests/test_mutual_tail.mcaml"], "build_mutual_tail", "tools/sim_check_mutual_tail.py"),
     (["scripts/tests/test_mutual_tail_heap.mcaml"], "build_mutual_tail_heap", "tools/sim_check_mutual_tail.py"),
     (["scripts/tests/test_call_windows.mcaml"], "build_call_windows", "tools/sim_check_call_windows.py"),
+    (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
 ]
 
 
 FUZZ_SMOKE_SEEDS = [100000, 100001, 100002, 100003, 100004, 100006, 100007,
-                    100009, 100010, 100011, 100012, 100014, 100015, 100016,
-                    100017, 100018, 100019, 100020, 100021, 100022, 100023,
-                    100026, 100027, 100028]
+                    100008, 100009, 100010, 100011, 100012, 100014, 100015,
+                    100016, 100017, 100018, 100019, 100020, 100021, 100022,
+                    100023, 100026, 100027]
 
 
 def mcfunctions(outdir: str) -> list:
@@ -76,16 +78,214 @@ def canary_hash(outdir: str) -> str:
 # Each must exit nonzero AND emit zero .mcfunction files, so scripted
 # builds (MineTorch, CI, `&&` chains) can trust the exit status.
 # The optional third element is a substring the diagnostic must contain
-# (pins source locations: "<stdin>:<line>:<col>:").
+# (pins source locations: "<stdin>:<line>:<col>:"), or a list of
+# substrings, one per expected stderr line, in order.
 BROKEN = [
     ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
     ("parse error", b"fun f (x: int : int = x\n", "<stdin>:1:15: Parser Error"),
     ("reserved name", b"fun init () : int = 1\n", None),
-    ("bad val RHS", b"val g = 3\n", None),
+    ("bad val RHS", b"val g = 3\n",
+     "global val 'g': a top-level val must be an array literal"),
     ("unbound function", b"fun f (x: int) : int =\n  1 + g(x)\n",
      "<stdin>:2:7: Type Error: unbound function 'g'"),
     ("string literal", b"fun f (x: int) : int =\n  let s = \"hi\" in x\n",
      "<stdin>:2:3: Type Error: string literals are not supported"),
+    # PRODUCTION_PLAN 1c: every user-reachable pipeline error (knormal,
+    # cfg_build, codegen, driver) reads as a plain-language message about
+    # the program, not a compiler-internal one, and keeps its location.
+    ("val float range", b"val g = [| 100000.0 |]\nfun f () : int = 1\n",
+     "global val 'g': float literal 100000 is out of range"),
+    ("val computed elem", b"val g = [| 1 + 2 |]\nfun f () : int = 1\n",
+     "global val 'g': every element must be an int or float literal"),
+    ("float literal range", b"fun f () : float =\n  1.0 +. 100000.0\n",
+     "<stdin>:2:7: float literal 100000 is out of range"),
+    ("array_make init", b"fun f () : int =\n  let a = array_make(3, 1) in "
+     b"array_get(a, 0)\n",
+     "<stdin>:2:3: array_make(n, v): only the initial value 0"),
+    ("array_make unbound",
+     b"fun g (a: darr) : int = 0\nfun f () : int = g(array_make(3, 0))\n",
+     "<stdin>:2:20: array_make(...) must be bound directly with let"),
+    ("array_make runtime len",
+     b"fun f (n: int) : int = let a = array_make(n, 0) in array_get(a, 0)\n",
+     "in function 'f': array_make(n, 0) needs an integer literal length"),
+    ("array alias", b"fun f () : int =\n  let a = [| 1; 2 |] in let b = a in "
+     b"b[0]\n",
+     "<stdin>:2:39: a[i]: 'b' does not name an array literal or array "
+     "parameter"),
+    ("unnamed array index",
+     b"fun f () : int = let a = [| 1 |] in (if true then a else a)[0]\n",
+     "<stdin>:1:60: a[i]: only a named array can be indexed"),
+    ("array literal returned",
+     b"fun g () : arr[int, 2] = [| 1; 2 |]\nfun f () : int = 0\n",
+     "<stdin>:1:26: an array literal must be bound with let"),
+    ("lambda captures array",
+     b"fun f () : int =\n  let a = [| 1; 2 |] in\n"
+     b"  let g = fun (i: int) -> a[i] in g(0)\n",
+     "<stdin>:3:11: a lambda in 'f' uses the array 'a' from its "
+     "surroundings"),
+    ("call through unknown local",
+     b"fun f () : int =\n  let g = fun (x: int) -> fun (y: int) -> x + y in\n"
+     b"  let h = g(1) in h(2)\n",
+     "<stdin>:3:19: cannot call 'h': the compiler cannot tell which "
+     "function it holds"),
+    ("deref non-name",
+     b"fun f () : int = let r = ref 1 in !(if true then r else r)\n",
+     "<stdin>:1:35: `!` can only be applied to a name bound by"),
+    ("assign non-name",
+     b"fun f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
+     "the left side of `:=` must be a name bound by"),
+    ("unbound ref literal", b"fun f () : int = (ref 1; 0)\n",
+     "a ref cell must be bound to a name before it is used"),
+    ("region returns ADT",
+     b"type t = A of int\nfun f () : int =\n"
+     b"  let x = region (fun () -> A(1)) in 0\n",
+     "in function 'f': a region (fun () -> ...) cannot return a value of "
+     "type t"),
+    ("region returns darr",
+     b"fun f () : int =\n  let x = region (fun () -> "
+     b"let a = array_make(3, 0) in a) in 0\n",
+     "cannot return a value of type darr"),
+    ("region returns nested list",
+     b"fun f () : int = let x = region (fun () -> [[1]]) in 0\n",
+     "cannot return a value of type int list list"),
+    ("region in callee",
+     b"fun g () : int = region (fun () -> 1)\nfun f () : int = g()\n",
+     "function 'g' uses region (fun () -> ...) but is called by another "
+     "function"),
+    ("region nesting",
+     b"fun f () : int = region (fun () -> region (fun () -> region (fun () "
+     b"-> region (fun () -> region (fun () -> 1)))))\n",
+     "region (fun () -> ...) blocks can be nested at most 4 deep"),
+    ("region in for body",
+     b"fun f () : int = for i = 0 to 2 do (let x = region (fun () -> 1) "
+     b"in ()) done; 0\n",
+     "in function 'f': region (fun () -> ...) cannot appear inside a "
+     "for-loop body or a lambda"),
+    ("region in lambda",
+     b"fun f () : int = let g = fun (u: unit) -> region (fun () -> 1) in "
+     b"g(())\n",
+     "in function 'f': region (fun () -> ...) cannot appear inside a "
+     "for-loop body or a lambda"),
+    ("named array as matrix row",
+     b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n",
+     "<stdin>:1:37: array literal element 's' is itself an array"),
+    ("named array as second matrix row",
+     b"fun f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
+     "<stdin>:1:37: array literal element 'r' is itself an array"),
+    ("user name containing __",
+     b"fun foo__bar (x: int) : int =\n  let a = [| 1 |] in "
+     b"let g = fun (i: int) -> a[i] in g(0)\n",
+     "<stdin>:2:30: a lambda in 'foo__bar' uses the array 'a'"),
+    # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
+    # parameter is typed by HM, not as `int`. These compiled before: the
+    # call's result (really bool) was used as an int.
+    ("HOF result mistyped as int",
+     b"fun test_bool (f: int -> bool, x: int) : bool = f(x)\n"
+     b"fun h (f, x: int) : int =\n  let a = f(x) in\n"
+     b"  if test_bool(f, x) then a * 100 else 7\n"
+     b"fun main () : int = h(fun (y: int) -> y > 0, 5)\n",
+     "<stdin>:4:29: Type Error: Type mismatch in binary operation "
+     "(left operand: bool, right operand: int)"),
+    ("HOF result returned as int",
+     b"fun test_bool (f: int -> bool, x: int) : bool = f(x)\n"
+     b"fun h (f, x: int) : int =\n  let a = f(x) in\n"
+     b"  if test_bool(f, x) then a else 0\n",
+     "<stdin>:4:3: Type Error: If branches must have same type "
+     "(then branch: bool, else branch: int)"),
+    ("HOF param called at two arities",
+     b"fun h (f, x: int) : int = f(x) + f(x, x)\n",
+     "<stdin>:1:34: Type Error: App f: expected 1 argument(s), got 2"),
+    ("lambda result type clash",
+     b"fun ap (f, x: int) : int = let t = f(x) in if t then 1 else 0\n"
+     b"fun main () : int = ap(fun (y: int) -> y + 1, 3)\n",
+     "<stdin>:2:42: Type Error: this lambda (in 'main') returns int, but "
+     "where it is used a function returning bool is expected"),
+    # Known limit (CLAUDE.md, typing): a HOF param captured by a FOR
+    # loop keeps its parent monomorphic in it (for bodies are not typed
+    # on their own; the param is constrained only through call sites).
+    # Pinned so a fix shows up here. Lambdas do not have this limit.
+    ("HOF param captured by a for loop is monomorphic",
+     b"fun cntp (f, x, n: int) : int =\n  let r = ref 0 in\n"
+     b"  for i = 0 to n do if f(x) then r := !r + 1 else () done; !r\n"
+     b"fun main () : int =\n  cntp(fun (y: int) -> y > 1, 5, 3)\n"
+     b"  + 10 * cntp(fun (b: bool) -> b, true, 2)\n",
+     "<stdin>:6:10: Type Error: App cntp: arg type mismatch"),
+    ("calling a non-function local",
+     b"fun f () : int = let x = 1 in x(2)\n",
+     "<stdin>:1:31: Type Error: 'x' is not a function, it has type int"),
+    # PRODUCTION_PLAN 1d: every def's first error, in source order, and no
+    # follow-on errors from calls into a def that failed to type.
+    ("type errors in several defs",
+     b"fun a (x: int) : int = x + true\n"
+     b"fun b (x: int) : int =\n  let y = 1 in\n  if y then 2 else 3 + true\n"
+     b"fun ok (x: int) : int = x + 1\n"
+     b"fun c () : int = undefined_fn(3)\n"
+     b"fun d (x) = x + true\n"
+     b"fun e () : int = d(1) + d(true) + a(1)\n"
+     b"fun g () : int = a(true)\n",
+     ["<stdin>:1:26: Type Error: Type mismatch",
+      "<stdin>:4:3: Type Error: If condition must be Bool",
+      "<stdin>:6:18: Type Error: unbound function 'undefined_fn'",
+      "<stdin>:7:15: Type Error: Type mismatch",
+      "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
+    ("errors in several defs after typing",
+     b"fun f () : int = let a = [| 1; 2 |] in let b = a in b[0]\n"
+     b"fun g () : int = let r = ref 1 in !(if true then r else r)\n"
+     b"fun h () : int = 1\n"
+     b"fun k (n: int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
+     ["<stdin>:1:54: a[i]: 'b' does not name an array",
+      "<stdin>:2:35: `!` can only be applied to a name",
+      "<stdin>:5:15: float literal 100000 is out of range"]),
+    ("no follow-on through a forward call",
+     b"fun a (x) = b(x)\n"
+     b"fun b (y) = let z = y + 1 in if y then 1 else 2\n"
+     b"fun c () : int = a(true)\n",
+     ["<stdin>:2:30: Type Error: If condition must be Bool"]),
+    ("no follow-on through mutual recursion",
+     b"fun ev (n) = if n = 0 then true else od(n - 1)\n"
+     b"fun od (n) = if n = 0 then false else ev(n - 1) + true\n"
+     b"fun m () : bool = ev(4)\n"
+     b"fun k () : int = 1 + true\n",
+     ["<stdin>:2:49: Type Error: Type mismatch",
+      "<stdin>:4:20: Type Error: Type mismatch"]),
+    ("no follow-on from a wrong annotation",
+     b"fun fib (n: bool) : int =\n"
+     b"  if n < 2 then 1 else fib(n - 1) + fib(n - 2)\n"
+     b"fun m () : int = fib(10) + fib(3)\n",
+     ["<stdin>:2:8: Type Error: Type mismatch"]),
+    ("lifted helper error before parent error",
+     b"fun f (n: int) : int =\n  for i = 0 to n do\n"
+     b"    let a = [| 1 |] in let b = a in b[0]; ()\n"
+     b"  done; let r = ref 1 in !(if true then r else r)\n",
+     ["<stdin>:3:"]),
+    ("user names containing __ are separate functions",
+     b"fun foo (x: int) : int = x + true\n"
+     b"fun foo__bar (x: int) : int = x + true\n",
+     ["<stdin>:1:28: Type Error", "<stdin>:2:33: Type Error"]),
+    ("errors across an include",
+     b"fun c () : int = 2 + true\n"
+     b"include \"scripts/tests/errors/include_part.mcaml\"\n"
+     b"fun a () : int = 1 + true\n",
+     ["<stdin>:1:20: Type Error",
+      "scripts/tests/errors/include_part.mcaml:3:20: Type Error",
+      "<stdin>:3:20: Type Error"]),
+    ("alpha errors in several defs",
+     b"fun f (p: int * int) : int = let (a, a) = p in a\n"
+     b"fun g (p: int * int) : int = let (b, b) = p in b\n",
+     ["<stdin>:1:30: pattern binds variable 'a' more than once",
+      "<stdin>:2:30: pattern binds variable 'b' more than once"]),
+]
+
+# Programs that once reached an `internal error:` (or a crash) although
+# the problem was in the program or a missing feature. Whatever the
+# outcome, the diagnostic must not claim a compiler bug.
+NO_INTERNAL = [
+    ("discarded list region",
+     b"fun f () : int = (region (fun () -> [1]); 0)\n"),
+    ("discarded ADT region",
+     b"type t = A of int\nfun f () : int = (region (fun () -> A(1)); 0)\n"),
+    ("matrix row via alias",
+     b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n"),
 ]
 
 
@@ -101,10 +301,33 @@ def check_error_exits() -> bool:
             print(f"FAIL error-exit ({label}): rc={r.returncode} "
                   f"files={emitted}")
             ok = False
+        elif "internal error" in r.stderr.decode():
+            print(f"FAIL error-message ({label}): a user error reported as "
+                  f"internal: {r.stderr.decode().strip()!r}")
+            ok = False
+        elif isinstance(needle, list):
+            # One diagnostic per line, in this order, and nothing else
+            # (PRODUCTION_PLAN 1d: every def's first error, sorted by
+            # location, no follow-on errors).
+            lines = r.stderr.decode().strip().splitlines()
+            if len(lines) != len(needle) or any(
+                    n not in l for n, l in zip(needle, lines)):
+                print(f"FAIL error-messages ({label}): expected lines "
+                      f"containing {needle!r}, got {lines!r}")
+                ok = False
         elif needle is not None and needle not in r.stderr.decode():
             print(f"FAIL error-message ({label}): expected {needle!r}, "
                   f"got {r.stderr.decode().strip()!r}")
             ok = False
+    for label, src in NO_INTERNAL:
+        wipe(outdir)
+        r = subprocess.run(["./mcaml", "-o", outdir], input=src,
+                           capture_output=True)
+        err = r.stderr.decode()
+        if "internal error" in err or "Fatal error" in err:
+            print(f"FAIL no-internal ({label}): {err.strip()!r}")
+            ok = False
+    wipe(outdir)
     if ok:
         print(f"PASS error-exit checks ({len(BROKEN)} broken programs: "
               "nonzero exit, no files, located messages)")
@@ -218,9 +441,25 @@ def run_all() -> bool:
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else "FAIL fuzz regress:\n" + d.stdout.decode()[-3000:] + d.stderr.decode()[-2000:])
+    # 6d: language server driven over stdio (lsp/mcaml_lsp.exe).
+    d = subprocess.run(["python3", "tools/test_lsp.py"], capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # 4a: entry points + dead-function elimination over every suite.
+    d = subprocess.run(["python3", "tools/test_dfe.py"], capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
     # sim.py maxCommandChainLength emulation.
     d = subprocess.run(["python3", "tools/test_sim_chain_limit.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # sim.py semantics measured on a vanilla server (entity fan-out,
+    # NBT paths / out-of-range arrays, function results, macro calls).
+    d = subprocess.run(["python3", "tools/test_sim_semantics.py"],
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])

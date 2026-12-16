@@ -1,0 +1,36 @@
+(* Fuzzer finding (tools/fuzz): closure_spec's specialized clone read a
+   captured value straight out of its param_<k> slot at the IApply site,
+   so any call the clone made first (here a for-loop helper, or the
+   previous application of the same closure) overwrote the capture.
+   Every build but MCAML_O0=1 got these wrong. *)
+
+fun say_once(): int = (cmd! "say wrong_branch"; 0)
+
+(* the for-loop helper call clobbers param_0 before f(3) reads it *)
+fun after_loop(f: int -> int): int =
+  (for i = 0 to 0 do () done);
+  if f(3) <= -1 then 1 else say_once()
+
+fun capture_param(p0: int, p1: int, p2: int): int =
+  after_loop(fun (y: int) -> p1)
+(* expect: capture_param(4, -2, 9) ret=1 say= *)
+
+(* the first application of a partial-application closure clobbers the
+   supplied argument the second one reads *)
+fun twice(g: (int, int) -> int): int = g(0, 1) + g(1, 0)
+fun add3(a: int, b: int, c: int): int = a * 100 + b * 10 + c
+
+fun capture_pa(p0: int, p1: int, p2: int): int =
+  twice(add3(p0))
+(* expect: capture_pa(7, 0, 0) ret=1411 say= *)
+
+(* lambda capturing a for-loop variable, applied after a loop *)
+fun probe(f: int -> int): int =
+  (for i = 2 to 8 do () done);
+  if f(0) = 0 then 0 else (cmd! "say nz"; 1)
+
+fun capture_loopvar(p0: int, p1: int, p2: int): int =
+  let n = ref 0 in
+  for i = 0 to 4 do n := !n + probe(fun (y: int) -> i) done;
+  !n
+(* expect: capture_loopvar(0, 0, 0) ret=3 say=nz,nz,nz *)

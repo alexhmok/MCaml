@@ -48,9 +48,21 @@ this file tracks the larger program of work.
   alpha/knormal/codegen/closure_layout read like compiler internals
   ("match lowering: no refutable column"). Sweep the user-reachable ones
   into plain-language messages; mark truly-internal ones `internal error:`.
+  _Done (branch `lane/1c-messages`): every user-reachable `failwith` is
+  pinned by a broken program in `tools/verify_canary.py` BROKEN; the
+  canary also fails if any of them reports `internal error`._
 - **1d. One error per run.** No error recovery: typing stops at the first
   error. Collecting per-function errors (type each def independently,
   report all) is cheap and helps the LSP (6d).
+  _Done (branch `lane/1d-multi-errors`): alpha, typing and knormal/CFG
+  lowering each run on every def and report, per user function, its
+  earliest error by position among the def and the helpers lifted out
+  of it, sorted by location (exit 2, no files). A def that fails to type
+  is rolled back (undo trail) and gets a scheme keeping only its fully
+  written annotations (or none, when the body types without them), and
+  for_lift's typing oracle no longer keeps bindings, so callers report
+  no follow-on errors. Whole-program phases (parse, for_lift,
+  build_sigs, codegen) still stop at the first error._
 - **1e. Warnings.** No warning channel at all (unused bindings, unused
   match arms beyond redundancy errors, shadowing). Add once 1d exists.
 
@@ -62,6 +74,11 @@ this file tracks the larger program of work.
   infer the arrow (unify the callee's tvar with `TFun(fresh…, fresh)`)
   and drop the fallback; knormal's closure_env must then learn TFun from
   the zonked param type.
+  _Done (branch `lane/2a-hof-inference`): no knormal change was needed
+  (normalize_fun already seeds closure_env from TFun params). Finding:
+  the fallback silently accepted ill-typed programs, e.g. a bool result
+  of an unannotated HOF param used as an int; now a type error.
+  `scripts/tests/test_hof_inference.mcaml` is a canary suite._
 - **2b. `$ret` cross-tick hazard.** Documented (README tick-hazard
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
@@ -76,9 +93,12 @@ this file tracks the larger program of work.
   bfs freeze at 65536 explained; old model: 6001). `#` lines cost
   nothing (debug-info builds count the same). int32 wrap of `+= -= *=`,
   `MIN_INT / -1 = MIN_INT`, `MIN_INT % -1 = 0` confirmed; sim.py and
-  const_fold agree (`verify/tests/int32_wrap.mcaml`). Open: entity
-  selector forks are not modelled; a game-client spot check of the
-  model is optional.
+  const_fold agree (`verify/tests/int32_wrap.mcaml`). Entity
+  selector forks are now modelled (fix/sim-divergences: per-source
+  fan-out, stores and chain costs measured on the server, together with
+  out-of-range NBT paths, function results and failed calls;
+  `tools/test_sim_semantics.py`). A game-client spot check of the model
+  is optional.
 
 ## 3. Runtime model
 
@@ -103,7 +123,7 @@ this file tracks the larger program of work.
 
 ## 4. Scale and modularity
 
-- **4a. Entry points + dead-function elimination.** Add an explicit entry
+- **4a. Entry points + dead-function elimination.** DONE (`src/dfe.ml`; `-e f`, `MCAML_ENTRIES=f,g`, `pub fun`). Add an explicit entry
   set (`pub fun` marker or `MCAML_ENTRIES=f,g`); remove unreachable
   functions; then dead-val elimination runs on the survivors. Closes the
   MineTorch LUT bloat (`lib/math.mcaml` ~1024 LUT entries in
@@ -163,6 +183,13 @@ this file tracks the larger program of work.
   `linol`) running lex→parse→alpha→typing per edit: diagnostics (from
   the located errors; better with 1d), hover types (typing tables),
   go-to-definition (alpha binder → Loc). Plug into `tools/vscode-mcaml`.
+  *Done (lane/6d-lsp):* `lsp/mcaml_lsp.exe` (yojson, hand-rolled
+  JSON-RPC); diagnostics cover the front end through knormal/cfg_build;
+  `tools/test_lsp.py` in verify_canary. Open: hover for `let`s inside
+  `for` bodies (for-helpers are not typed), multi-error diagnostics
+  once 1d lands, errors from the whole-program passes (inline /
+  closure_spec / monomorphize / closure_layout — internal-error
+  invariants plus `MCAML_STRICT_HOT`) are not reported.
 - **6e. REPL.** DONE (sim backend: `tools/repl.py`, tested by
   `tools/test_repl.py`; RCON backend still open). Accumulate defs, wrap each expression in a temp entry
   function, recompile, run in sim, print `$ret`. Later the same loop over

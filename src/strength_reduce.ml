@@ -336,18 +336,25 @@ let classify (cfg : cfg_func) (basics : basic_iv list)
                    defining_blk = blk } :: !derived
     end
   in
+  (* Reserved slots are never loop-invariant scalars: $ret is written
+     by every call (an ICall does not list it as a def, so a lone
+     `$ret := 0` exit write looked like a single constant def and a
+     call result `d := $ret` inside the loop was classified Inv and
+     materialized as that 0), $ref_* by any ref assignment, param_N by
+     every call's argument setup. *)
+  let classifiable d = not (Cfg.is_reserved d) in
   let step_instr blk_label instr =
     match instr with
     | IConst (d, _) ->
-        if not (Hashtbl.mem cls d) && not (multi_def d) then
+        if classifiable d && not (Hashtbl.mem cls d) && not (multi_def d) then
           Hashtbl.replace cls d Inv
     | ICopy (d, s) ->
-        if not (Hashtbl.mem cls d) && not (multi_def d) then
+        if classifiable d && not (Hashtbl.mem cls d) && not (multi_def d) then
           (match Hashtbl.find_opt cls s with
            | Some c -> Hashtbl.replace cls d c
            | None -> ())
     | IBinOp (d, op, x, y) ->
-        if not (Hashtbl.mem cls d) && not (multi_def d) then begin
+        if classifiable d && not (Hashtbl.mem cls d) && not (multi_def d) then begin
           let cx = Hashtbl.find_opt cls x in
           let cy = Hashtbl.find_opt cls y in
           let result : cls option =
@@ -475,6 +482,7 @@ type rewrite_state = {
   defs        : (vreg, instr) Hashtbl.t;
   param_of    : (vreg, int) Hashtbl.t;   (* lv -> N for ICopy(lv, "param_N") in entry *)
   emitted     : (vreg, vreg) Hashtbl.t;  (* memoize materialize results *)
+  stable      : (vreg, vreg) Hashtbl.t;  (* param_N -> its preheader $ref_ copy *)
   mutable pre : instr list;              (* preheader instrs accumulated, reversed *)
 }
 
@@ -557,7 +565,7 @@ let mk_state (cfg : cfg_func) : rewrite_state =
     | _ -> ()
   ) header.instrs;
   { defs; param_of;
-    emitted = Hashtbl.create 16; pre = [] }
+    emitted = Hashtbl.create 16; stable = Hashtbl.create 4; pre = [] }
 
 let no_sr = Cfg.pass_disabled "MCAML_NO_SR"
 
@@ -607,7 +615,20 @@ let useful_deriveds_of (cfg : cfg_func) (deriveds : derived_iv list)
   ) deriveds
 
 (* Materialize stride; None means stride=1, emitted as a
-   fresh IConst so the multiply has a real operand. *)
+   fresh IConst so the multiply has a real operand.
+
+   The stride is also the operand of the per-iteration latch increment
+   [carrier += stride], which runs inside the loop body. It must
+   therefore name a slot that survives the body: a raw [param_N] does
+   NOT — any non-tail call earlier in the body writes [param_N] for its
+   callee (and the latch itself rewrites [param_N] for the next
+   iteration), so [carrier += param_N] would add the callee's argument
+   instead of the stride. A stride that materializes to a raw param is
+   copied once into a [$ref_sr_t<n>] temp in the preheader (where
+   [param_N] still holds this invocation's argument) and the latch reads
+   the temp. Every other materialized value is already a [$ref_] temp;
+   [base] and the init's [param_<iv>] read are preheader-only, so they
+   may read [param_N] directly. *)
 let materialize_stride (st : rewrite_state) (d : derived_iv)
   : vreg option =
   match d.stride_vreg with
@@ -615,7 +636,17 @@ let materialize_stride (st : rewrite_state) (d : derived_iv)
       let t = fresh_tmp st in
       st.pre <- IConst (t, 1) :: st.pre;
       Some t
-  | Some v -> materialize st v
+  | Some v ->
+      (match materialize st v with
+       | Some r when param_slot_of r <> None ->
+           (match Hashtbl.find_opt st.stable r with
+            | Some t -> Some t
+            | None ->
+                let t = fresh_tmp st in
+                st.pre <- ICopy (t, r) :: st.pre;
+                Hashtbl.add st.stable r t;
+                Some t)
+       | other -> other)
 
 let materialize_base (st : rewrite_state) (d : derived_iv)
   : [ `NoBase | `Have of vreg | `Fail ] =
@@ -681,8 +712,51 @@ let append_latch_increments (cfg : cfg_func)
     end
   ) bi.latches
 
-let run (cfg : cfg_func) : bool =
+(* Can this function be re-entered while one of its own invocations is
+   still live, i.e. does it contain a non-tail call or closure
+   application whose callee can (transitively) call it again? Carriers
+   and preheader temps are global [$ref_sr_*] scoreboard slots that the
+   non-tail call's frame save ([$r0..]) does not cover, so a nested
+   invocation's wrapper would re-initialise them and the outer loop
+   would resume with the inner loop's carrier. Closure applications are
+   treated as reaching anything. Without a function table every call
+   counts as re-entrant (conservative). *)
+let may_reenter ?fn_table (cfg : cfg_func) : bool =
+  let seen = Hashtbl.create 16 in
+  let rec reaches f =
+    f = cfg.fname
+    || (not (Hashtbl.mem seen f) && begin
+          Hashtbl.add seen f ();
+          match fn_table with
+          | None -> true
+          | Some t ->
+              (match Hashtbl.find_opt t f with
+               | None -> false
+               | Some g -> body_calls_back g)
+        end)
+  and body_calls_back (g : cfg_func) =
+    Array.exists (fun (b : block) ->
+      List.exists (function
+        | ICall (_, h, _) -> reaches h
+        | IApply _ -> true
+        | _ -> false) b.instrs
+      (* A self TTail never leaves [g], but Mutual_tail (3a) turns a
+         tail-position call to another function into [TTail (h, _)], and
+         Phase 3 often reaches [g] before this function: that jump
+         reaches [h] just like a call would. *)
+      || (match b.term with
+          | TTail (h, _) when h <> g.fname -> reaches h
+          | _ -> false)) g.blocks
+  in
+  Array.exists (fun (b : block) ->
+    List.exists (function
+      | ICall (_, h, _) -> reaches h
+      | IApply _ -> true
+      | _ -> false) b.instrs) cfg.blocks
+
+let run ?fn_table (cfg : cfg_func) : bool =
   if no_sr || cfg.is_template then false
+  else if may_reenter ?fn_table cfg then false
   else
     let table = analyze cfg in
     if table.deriveds = [] then false

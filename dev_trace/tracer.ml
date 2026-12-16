@@ -234,7 +234,7 @@ let loop_pass_instrumented (name : string) fn_table
     if changed then
       dump_cfg (Printf.sprintf "%s after %s" name pname) cfg
   in
-  step "licm" (Licm.run cfg);
+  step "licm" (Licm.run ~fn_table cfg);
   step "strength_reduce" (Strength_reduce.run cfg);
   step "unroll" (Unroll.run fn_table cfg);
   step "sroa" (Sroa.run ~fn_table cfg)

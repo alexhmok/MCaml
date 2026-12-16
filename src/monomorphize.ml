@@ -75,7 +75,7 @@ let specialize_cfg
       try Hashtbl.find aid_map idx
       with Not_found ->
         failwith (Printf.sprintf
-          "monomorphize: unfilled sentinel %s in clone %s" a new_fname)
+          "internal error: monomorphize: unfilled sentinel %s in clone %s" a new_fname)
     else a
   in
   let rewrite_param_vreg (v : vreg) : vreg =
@@ -98,7 +98,7 @@ let specialize_cfg
          | Some new_idx -> Printf.sprintf "param_%d" new_idx
          | None ->
              failwith (Printf.sprintf
-               "monomorphize: stray %s in %s (array param)" v new_fname))
+               "internal error: monomorphize: stray %s in %s (array param)" v new_fname))
     | None -> v
   in
   let orig_fname = cfg.fname in
@@ -153,7 +153,9 @@ let specialize_cfg
    Returns the rewritten instruction. *)
 
 let mangle_name (fname : string) (aids : string list) : string =
-  fname ^ "__" ^ (String.concat "_" aids)
+  let n = fname ^ "__" ^ (String.concat "_" aids) in
+  Srcloc.register_derived ~derived:n ~from:fname Srcloc.Clone;
+  n
 
 (* Extract the mapping param_index -> concrete aid (for array params only)
    from the call arguments. Also returns the subset of args that are
@@ -168,12 +170,12 @@ let extract_maps
     | Ast.TArrStatic _ | Ast.TMat _ ->
         if not (is_pseudo_arr arg) then
           failwith (Printf.sprintf
-            "monomorphize: callee expects array at param %d, got %s" idx arg);
+            "internal error: monomorphize: callee expects array at param %d, got %s" idx arg);
         ((idx, aid_of_pseudo arg) :: amap, scalars)
     | _ ->
         if is_pseudo_arr arg then
           failwith (Printf.sprintf
-            "monomorphize: pseudo array arg at scalar param %d" idx);
+            "internal error: monomorphize: pseudo array arg at scalar param %d" idx);
         (amap, arg :: scalars)
   ) ([], []) paired
   |> fun (a, s) -> (List.rev a, List.rev s)
