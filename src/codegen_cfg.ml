@@ -74,6 +74,9 @@ type state = {
     (* does a call to this callee (transitively) reach this function?
        Supplied by codegen.ml from the whole-program fn_table. *)
     (* counter for [<fname>__arm<N>] files minted by [outline_arms] *)
+  clobbers            : string option -> string -> bool;
+    (* 3b call windows: can a call to [Some f] / a closure application
+       [None] write this slot? Slots it cannot write need no save. *)
   emitted_macros   : (aid, unit) Hashtbl.t;
   emitted_setters  : (aid, unit) Hashtbl.t;
   (* Phase A: per-pool shared-macro-helper usage. Set the first time a
@@ -203,29 +206,56 @@ let is_reserved_slot (s : string) : bool =
   String.starts_with ~prefix:"$apply_arg_" s
 
 (* Compute the slots that must be saved across an ICall at position [i] in
-   block [b]. Equals [live_after(b, i) \ {dest_of_call} \ reserved_slots].
+   block [b]. Equals [live_after(b, i) \ {dest_of_call} \ reserved_slots],
+   minus the slots the call target cannot write ([st.clobbers], 3b call
+   windows; everything by default).
    The dest is excluded because the call's $ret value will overwrite it
    immediately after the helper returns; saving the old value is wasted
    work. Reserved slots are excluded because their semantics is managed
    elsewhere. The result is sorted alphabetically so the helper file's
    field-name assignments are deterministic across runs. *)
 let slots_live_across_call
-    (st : state) (b : block) (i : int) (d_opt : vreg option) : string list =
+    ?(all = false) (st : state) (b : block) (i : int) (d_opt : vreg option)
+    (target : string option) : string list =
   let live_after = st.liveness.Liveness.per_instr.(b.label).(i) in
   let live = match d_opt with
     | Some d -> Liveness.VSet.remove d live_after
     | None -> live_after
   in
   Liveness.VSet.fold
-    (fun s acc -> if is_reserved_slot s then acc else s :: acc)
+    (fun s acc ->
+       if is_reserved_slot s || (not all && not (st.clobbers target s)) then acc
+       else s :: acc)
     live []
   |> List.sort compare
+
+(* 3b: a call that needed a save/restore helper before slot windows but
+   needs no save now. If it is guarded it still goes through a frameless
+   [_callN] helper holding just the dispatch (param sets + call), as the
+   frame helper did. Under the measured chain model (sim.py, 2c) every
+   line of a guarded run pays its execute subcommands even when the
+   guard fails, so inlining n param sets + the call would charge
+   (n+1)*g on a skipped branch and about (n+1)*(g+1) on a taken one, vs
+   g and g+n+2 for the helper (g = guard subcommands). Unguarded calls
+   are inlined. *)
+let frameless_helper (st : state) (prefix : (vreg * polarity) list)
+    (b : block) (i : int) (d_opt : vreg option) (target : string option) : bool =
+  prefix <> [] && slots_live_across_call ~all:true st b i d_opt target <> []
 
 (* Lower a single instruction to zero or more guarded commands and append
    them to [st.main_cmds]. [prefix] is the guard-chain prefix for the
    containing block. [b] and [i] are the containing block and the
    instruction's index within it; needed only for ICall to look up the
    live-across set. *)
+(* A region's result must be copied out of its arena; only primitives
+   and int lists have a copy walker. *)
+let region_ret_msg (st : state) (ty : string) : string =
+  Printf.sprintf
+    "in function '%s': a region (fun () -> ...) cannot return a value \
+     of type %s — only int, bool, unit and int list results can leave a \
+     region; reduce the result to one of those inside the region"
+    (Srcloc.user_fun st.cfg.fname) ty
+
 let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : int) (instr : instr) : unit =
   match instr with
   | IConst (d, k) ->
@@ -245,8 +275,12 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
   | IBinOp (d, op, a, b') ->
       push_cmds st prefix (cmd_score_binop d op a b')
   | ICall (d_opt, f, args) ->
-      let slots = slots_live_across_call st b i d_opt in
-      if slots = [] then
+      let slots = slots_live_across_call st b i d_opt (Some f) in
+      if slots = [] && frameless_helper st prefix b i d_opt (Some f) then begin
+        let helper = fresh_helper_name st in
+        add_helper st helper (cmd_tail_jump f args);
+        push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
+      end else if slots = [] then
         (* Direct call: no slots live across the call (either because nothing
            is live downstream or because the only thing live IS the call's
            dest, which we don't need to save). Emit param sets + function
@@ -286,8 +320,11 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       push_cmds st prefix (cmd_heap_set p base idx v)
   | IHeapAlloc _ ->
       failwith
-        "codegen_cfg: runtime-n Array.make (IHeapAlloc vreg-form) not \
-         yet implemented — use Array.make(<int-literal>, 0)"
+        (Printf.sprintf
+           "in function '%s': array_make(n, 0) needs an integer literal \
+            length for now (a length computed at run time is not \
+            supported yet) — write e.g. array_make(8, 0)"
+           (Srcloc.user_fun st.cfg.fname))
   | IClosureMake (d, fname, caps) ->
       let code = Closure_layout.code_of st.closure_layout fname in
       push_cmds st prefix (cmd_closure_make d code caps)
@@ -303,8 +340,12 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
          back-edge silently clobbered the carried closure handle on the
          second iteration (a real bug found and fixed while adding F5's
          escaping-shape test coverage, not a hypothetical). *)
-      let slots = slots_live_across_call st b i d_opt in
-      if slots = [] then
+      let slots = slots_live_across_call st b i d_opt None in
+      if slots = [] && frameless_helper st prefix b i d_opt None then begin
+        let helper = fresh_helper_name st in
+        add_helper st helper (cmd_apply cl args);
+        push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
+      end else if slots = [] then
         push_cmds st prefix (cmd_apply cl args)
       else begin
         let helper = fresh_helper_name st in
@@ -339,12 +380,14 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       (match ret_typ with
        | Ast.TInt | Ast.TBool | Ast.TUnit ->
            push_cmds st prefix (cmd_region_exit_primitive k)
+       | _ when ret = None ->
+           (* The region's value is discarded (`region (...); e`):
+              nothing leaves the arena, so any result type exits like
+              a primitive one. *)
+           push_cmds st prefix (cmd_region_exit_primitive k)
        | Ast.TList Ast.TInt ->
            (match ret with
-            | None ->
-                failwith
-                  "codegen_cfg: TList region exit has no return vreg \
-                   (cfg_build invariant violated)"
+            | None -> assert false  (* handled above *)
             | Some r ->
                 st.emit_region_walker_list <- true;
                 (* Walker body calls cons_head / cons_tail to read
@@ -354,30 +397,14 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
                 st.emit_cons_tail <- true;
                 push_cmds st prefix (cmd_region_exit_list_int k r))
        | Ast.TArrDyn _ ->
-           failwith
-             "codegen_cfg: TArrDyn region returns are not supported in \
-              v1 — wrap the array-producing expression with an int-\
-              returning reducer or flag to extend the walker set"
-       | Ast.TAdt (name, _) ->
+           failwith (region_ret_msg st "darr")
+       | Ast.TAdt _ ->
            (* Phase D / D5 settled decision: no generic tag-preserving
               deep-copy walker yet. Same v1 posture as TArrDyn. *)
-           failwith
-             (Printf.sprintf
-                "codegen_cfg: region returns of ADT values (type %s) \
-                 are not supported in v1 — reduce to a primitive \
-                 inside the region or flag to extend the walker set"
-                name)
+           failwith (region_ret_msg st (Typing_unify.string_of_typ ret_typ))
        | _ ->
            failwith
-             (Printf.sprintf
-                "codegen_cfg: region return type %s has no v1 walker"
-                (match ret_typ with
-                 | Ast.TList _ -> "TList <nested>"
-                 | Ast.TArrStatic _ -> "TArrStatic"
-                 | Ast.TMat _ -> "TMat"
-                 | Ast.TRef _ -> "TRef"
-                 | Ast.TTuple _ -> "TTuple"
-                 | _ -> "<unknown>")))
+             (region_ret_msg st (Typing_unify.string_of_typ ret_typ)))
 
 (* Lower a terminator. Only [TTail] produces commands; the others are
    structural and get emitted as nothing.
@@ -644,7 +671,8 @@ let assemble_output (st : state) (cfg : cfg_func) : (string * string list) list 
   end
 
 let emit ?(closure_layout = Closure_layout.empty)
-    ?(recursive_call = fun _ -> false) (cfg : cfg_func)
+    ?(recursive_call = fun _ -> false)
+    ?(clobbers = fun _ _ -> true) (cfg : cfg_func)
     : (string * string list) list =
   let liveness = Liveness.analyze cfg in
   let st = {
@@ -655,6 +683,7 @@ let emit ?(closure_layout = Closure_layout.empty)
     helper_ctr  = 0;
     arm_ctr     = 0;
     recursive_call;
+    clobbers;
     emitted_macros = Hashtbl.create 8;
     emitted_setters = Hashtbl.create 8;
     heap_get_pools = [];

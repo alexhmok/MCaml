@@ -24,6 +24,7 @@ MCAML = os.path.join(REPO, "mcaml")
 DEBUG = os.path.join(REPO, "sim", "debug.py")
 TEST_ALL = "scripts/tests/test_all.mcaml"
 NESTED_REF = "scripts/tests/test_nested_ref.mcaml"
+CALL_WINDOWS = "scripts/tests/test_call_windows.mcaml"
 
 
 def compile_(src, outdir, **env):
@@ -99,7 +100,7 @@ def main() -> int:
             "step", "step", "bt", "print n", "finish", "next", "quit"])
         ok &= expect_in_order("break/step/finish", out, [
             "Breakpoint 1, driver at test_all.mcaml:47",
-            "s = 15  ($r1)", "seed = 5  ($r0)",
+            "s = 15  ($r", "seed = 5  ($r",
             "(mdb) print s", "s = 15",
             "fib at test_all.mcaml:32", "fib at test_all.mcaml:35",
             "#0  fib at test_all.mcaml:35", "#1  driver at test_all.mcaml:47",
@@ -188,7 +189,13 @@ def main() -> int:
             "Breakpoint 1, sum_to", "n = 3",
             "[program exited] sum_to returned $ret = 10"])
 
-        # Reverse execution (deterministic replay).
+        # Reverse execution (deterministic replay). From line 47, rsi
+        # lands on line 46's last command (driver's copy of sum_to's
+        # result), read from the build: its slot depends on the calling
+        # convention (MCAML_NO_CALL_WINDOWS=1 vs slot windows).
+        at47 = next(i for i, l in enumerate(drv)
+                    if l.startswith("# ") and l.endswith("test_all.mcaml:47"))
+        ret_copy = [l for l in drv[:at47] if not l.startswith("#")][-1]
         out = drive(ta, ["driver", "5"], [
             "break 35", "run", "c", "print n", "rc", "bt", "print n",
             "rs", "rs", "rsi", "rn", "rn", "c", "print n", "quit"])
@@ -199,7 +206,7 @@ def main() -> int:
             "n = 5",
             "(mdb) rs", "fib at test_all.mcaml:32",
             "(mdb) rs", "driver at test_all.mcaml:47",
-            "(mdb) rsi", "driver: scoreboard players operation $r1 vars = $ret vars",
+            "(mdb) rsi", "driver: " + ret_copy,
             "(mdb) rn", "driver at test_all.mcaml:46",
             "(mdb) rn", "No more reverse-execution history",
             # Forward again from the replayed position.
@@ -236,6 +243,26 @@ def main() -> int:
         ok &= expect_in_order("refs", out, [
             "!r = 0", "!s = 3", "!r = 3",
             "[program exited] nested_sum returned $ret = 9"])
+
+        # 3b slot windows: a guarded non-recursive call goes through a
+        # frameless _callN helper (no mcaml:stk frame). The caller's
+        # variables keep their live scores (not "<not preserved>"), and
+        # frames further out still index mcaml:stk correctly although
+        # the frameless helpers in between pushed nothing. Only variables
+        # live across the call are pinned (dead ones legitimately print
+        # <not preserved across call> where a frame helper skipped them).
+        cw = os.path.join(work, "cw")
+        compile_(CALL_WINDOWS, cw)
+        out = drive(cw, ["guarded_test"], [
+            "break countup", "run", "up", "info locals", "quit"])
+        ok &= expect_in_order("frameless helper caller", out, [
+            "#1  guarded at test_call_windows.mcaml:", "k = 28"])
+        out = drive(cw, ["walk_test"], [
+            "break mix", "run", "c", "c", "up", "info locals", "up",
+            "info locals", "up", "info locals", "quit"])
+        ok &= expect_in_order("frames across frameless helpers", out, [
+            "#1  walk", "n = 18",
+            "#2  walk", "m = 46", "#3  walk", "m = 39"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("PASS debugger scripted sessions" if ok else "FAIL debugger")

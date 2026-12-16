@@ -133,7 +133,10 @@ type terminator =
   | TRet
   | TJump   of label
   | TBranch of vreg * label * label * label  (* cond, then, else, join *)
-  | TTail   of string * vreg list            (* self tail call, new params *)
+  | TTail   of string * vreg list            (* tail call, new params: a self
+                                                loop until Phase 3; Mutual_tail
+                                                adds tail calls to OTHER
+                                                functions after optimize *)
   | TUnreachable                             (* defensive: unreachable block *)
 
 type block = {

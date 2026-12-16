@@ -59,9 +59,27 @@ let check_parent_counts_arm_bodies () =
   Alcotest.(check (list string)) "commands preserved in order"
     [ "say a"; dispatch "main__arm0"; "say b"; "say c" ] rejoined
 
+(* 3b: a call's argument staging (param_N := …) and the call itself
+   stay in one chunk. Budget 4 cuts after 3 commands, which would land
+   between the two param sets; the cut moves before them instead. *)
+let check_staging_stays_with_call () =
+  let p0 = "scoreboard players operation param_0 vars = $r1 vars" in
+  let p1 = "scoreboard players operation param_1 vars = $r2 vars" in
+  let body = [ "say a"; "say b"; p0; p1; "function mcaml:g"; "say c" ] in
+  Unix.putenv "MCAML_NO_CALL_WINDOWS" "";   (* the windows-on behaviour *)
+  let out = with_budget 4 (fun () -> Tick_split.run [ ("main", body) ]) in
+  let main = List.assoc "main" out in
+  Alcotest.(check (list string)) "cut before the staging"
+    [ "say a"; "say b"; "schedule function mcaml:main__cont1 1t" ] main;
+  Alcotest.(check (list string)) "staging + call together"
+    [ p0; p1; "function mcaml:g" ]
+    (List.filteri (fun i _ -> i < 3) (List.assoc "main__cont1" out))
+
 let suite =
   [ ("tick_split arms", [
       Alcotest.test_case "arm file never split" `Quick check_arm_file_never_split;
       Alcotest.test_case "parent counts arm bodies" `Quick
         check_parent_counts_arm_bodies;
+      Alcotest.test_case "call staging stays with its call" `Quick
+        check_staging_stays_with_call;
     ]) ]

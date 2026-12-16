@@ -155,7 +155,8 @@ def main() -> int:
                   and not f.startswith(fn + "_call")
                   and not f.startswith(fn + "__for")
                   and not f.startswith(fn + "__arm")  # MCAML_OUTLINE_ARMS
-                  and f != fn + "__body.mcfunction"]  # LICM preheader split
+                  and f != fn + "__body.mcfunction"  # LICM preheader split
+                  and f != fn + "__yield.mcfunction"]  # tick_guard yield path
         if clones:
             print(f"FAIL: polymorphic {fn} has unexpected clones: {clones}")
             ok = False
