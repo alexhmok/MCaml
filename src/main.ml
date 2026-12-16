@@ -1009,6 +1009,16 @@ let () =
             ~user_refs:(Dfe.user_cmd_refs fn_table) l kept;
           kept
     in
+    (* 4a: a live function can still end up with no file of its own:
+       P2's post-optimize inliner may splice it into every caller, and
+       the file sweep then drops it. debuginfo.json lists exactly the
+       functions whose file survived. *)
+    let debuginfo_keep =
+      Option.map (fun _ ->
+        let names = Hashtbl.create 64 in
+        List.iter (fun (f, _) -> Hashtbl.replace names f ()) final_files;
+        fun f -> Hashtbl.mem names f) live
+    in
     let final_files =
       if Srcloc.debug_info then
         List.map (fun (f, cmds) -> (f, Debuginfo.tidy_markers cmds)) final_files
@@ -1020,8 +1030,7 @@ let () =
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)
     if Srcloc.debug_info then
-      Debuginfo.write
-        ?keep:(Option.map (fun l f -> Hashtbl.mem l f) live) out_dir
+      Debuginfo.write ?keep:debuginfo_keep out_dir
   with
   | Lexer.SyntaxError m ->
       Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2
