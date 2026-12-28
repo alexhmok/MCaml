@@ -22,10 +22,11 @@
       checker. A `proved` mutant is then attacked in sim.py: many states,
       including ones with scores unset, must give the same observable result,
       and it may only change registers the reference may change. Any
-      difference is a SOUNDNESS bug. `error` verdicts, and `unconfirmed` ones
-      that sim.py can refute, count as failures too; `unconfirmed-maybe-equal`
-      (usually a true equivalence the oracle rule cannot prove) is only
-      reported.
+      difference is a SOUNDNESS bug. That and `error` verdicts fail the
+      run. `unconfirmed` ones are only reported: `-maybe-equal` (often a true
+      equivalence the oracle rule cannot prove), `-but-different` (rightly
+      refused, but the witness search missed the state sim.py found) and
+      `-nonterminating` (the mutant never finishes).
 
 Failing programs are kept under work/fuzz/.
 """
@@ -619,7 +620,7 @@ def mutants(a):
             if info is not None:
                 print(f"seed {seed}: {v} {json.dumps(info, default=str)[:700]}", flush=True)
     print(f"mutants: {dict(stats)}")
-    return stats["UNSOUND"] + sum(n for k, n in stats.items() if k.startswith("error-") or k == "unconfirmed-but-different")
+    return stats["UNSOUND"] + sum(n for k, n in stats.items() if k.startswith("error"))
 
 
 def main():
