@@ -114,6 +114,28 @@ let rec g env e =
       let (params', env') = rename_params env params in
       Lambda (params', g env' body)
   | Closure (fname, caps) -> Closure (fname, List.map (g env) caps)
+  | When (c, b) -> let c = g env c in When (c, g env b)
+  | LetFun (recursive, fs, e2) ->
+      let rec dup = function
+        | (n, _, _, _) :: rest ->
+            List.iter (fun (m, _, _, _) ->
+              if m = n then
+                Srcloc.at_name m (fun () ->
+                  failwith (Printf.sprintf
+                    "'%s' is defined twice in the same `let rec`" m))) rest;
+            dup rest
+        | [] -> () in
+      dup fs;
+      let names = List.map (fun (n, _, _, _) -> (n, new_name n)) fs in
+      let env' =
+        List.fold_left (fun m (n, n') -> M.add n n' m) env names in
+      let inner = if recursive then env' else env in
+      let fs =
+        List.map2 (fun (_, n') (_, ps, t, b) ->
+          let (ps', benv) = rename_params inner ps in
+          (n', ps', t, g benv b)) names fs in
+      LetFun (recursive, fs, g env' e2)
+  | Sugar _ -> failwith "internal error: surface syntax reached alpha"
   | Array elems -> Array (List.map (g env) elems)
   | Index1 (e, i) -> Index1 (g env e, g env i)
   | Index2 (e, i, j) -> Index2 (g env e, g env i, g env j)
@@ -157,17 +179,30 @@ let rec g env e =
       For (i', g env lo, g env hi, g env' body)
 
 and check_dup_binders p =
-  let rec binders p acc =
+  (* The alternatives of an or-pattern must bind the same names. *)
+  let rec check_or p =
     match p with
-    | PWild | PInt _ | PNil -> acc
-    | PVar x -> x :: acc
-    | PCtor (_, ps) | PTuple ps ->
-        List.fold_left (fun a q -> binders q a) acc ps
-    | PRecord fields ->
-        List.fold_left (fun a (_, q) -> binders q a) acc fields
-    | PCons (ph, pt) -> binders pt (binders ph acc)
+    | PWild | PInt _ | PNil | PVar _ -> ()
+    | PCtor (_, ps) | PTuple ps -> List.iter check_or ps
+    | PRecord fields -> List.iter (fun (_, q) -> check_or q) fields
+    | PCons (a, b) -> check_or a; check_or b
+    | PAs (q, _) -> check_or q
+    | POr ps ->
+        List.iter check_dup_binders ps;
+        let first = pattern_binders (List.hd ps) in
+        List.iter (fun q ->
+          let mine = pattern_binders q in
+          let missing xs ys = List.find_opt (fun x -> not (List.mem x ys)) xs in
+          match missing first mine, missing mine first with
+          | None, None -> ()
+          | Some x, _ | None, Some x ->
+              Srcloc.at_name x (fun () ->
+                failwith (Printf.sprintf
+                  "variable '%s' is bound on only one side of a `|` pattern" x)))
+          (List.tl ps)
   in
-  let names = List.sort compare (binders p []) in
+  check_or p;
+  let names = List.sort compare (List.rev (pattern_binders p)) in
   let rec dup = function
     | a :: b :: _ when a = b -> Some a
     | _ :: rest -> dup rest
@@ -205,6 +240,27 @@ and rename_pattern env p =
       let (ph', env') = rename_pattern env ph in
       let (pt', env'') = rename_pattern env' pt in
       (PCons (ph', pt'), env'')
+  | PAs (p, x) ->
+      let (p', env') = rename_pattern env p in
+      let x' = new_name x in
+      (PAs (p', x'), M.add x x' env')
+  | POr [] -> (p, env)
+  | POr (p :: ps) ->
+      (* Later alternatives reuse the first one's new names. *)
+      let (p', env') = rename_pattern env p in
+      let rec reuse q =
+        let use x = Srcloc.rename_use ~src:x (M.find x env') in
+        match q with
+        | PWild | PInt _ | PNil -> q
+        | PVar x -> PVar (use x)
+        | PCtor (c, ps) -> PCtor (c, List.map reuse ps)
+        | PTuple ps -> PTuple (List.map reuse ps)
+        | PRecord fs -> PRecord (List.map (fun (f, q) -> (f, reuse q)) fs)
+        | PCons (a, b) -> PCons (reuse a, reuse b)
+        | POr ps -> POr (List.map reuse ps)
+        | PAs (q, x) -> PAs (reuse q, use x)
+      in
+      (POr (p' :: List.map reuse ps), env')
 
 (* Rename a sub-pattern list left-to-right, threading the env. *)
 and rename_pattern_list env ps =
@@ -218,7 +274,7 @@ and rename_pattern_list env ps =
 (* Rename Definitions (Top Level) *)
 let h env d =
   match d with
-  | TypeDecl _ | RecordDecl _ -> d
+  | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> d
       (* Phase D: type declarations bind no runtime names; ctor-name
          validation (Capitalized, unique) happens at registration in
          typing.ml where the error messages have full context. *)

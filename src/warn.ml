@@ -72,25 +72,17 @@ let configure (opt : string) (c : config) (spec : string) : config =
 
 let ignored x = x = "" || x.[0] = '_'
 
-let rec pattern_binders (p : pattern) : string list =
-  match p with
-  | PWild | PInt _ | PNil -> []
-  | PVar x -> [x]
-  | PCtor (_, ps) | PTuple ps -> List.concat_map pattern_binders ps
-  | PRecord fs -> List.concat_map (fun (_, p) -> pattern_binders p) fs
-  | PCons (a, b) -> pattern_binders a @ pattern_binders b
-
 let check_names (program : program) : t list =
   let out = ref [] in
   let add kind x fmt =
     Printf.ksprintf (fun msg ->
       out := { kind; loc = Srcloc.loc_of_name x; msg } :: !out) fmt in
   (* [bind kind scope xs body]: names used in [body] apart from [xs]. *)
-  let rec bind kind scope xs body =
+  let rec bind ?(also = S.empty) kind scope xs body =
     List.iter (fun x ->
       if S.mem x scope && not (ignored x) then
         add Shadowing x "'%s' hides an earlier '%s'" x x) xs;
-    let used = go (S.union scope (S.of_list xs)) body in
+    let used = S.union also (go (S.union scope (S.of_list xs)) body) in
     List.iter (fun x ->
       if not (S.mem x used || ignored x) then
         match kind with
@@ -101,6 +93,10 @@ let check_names (program : program) : t list =
                      intended)" x x
         | None -> ()) xs;
     S.diff used (S.of_list xs)
+  and go_arms scope used arms =
+    List.fold_left (fun u (p, b) ->
+      S.union u (bind (Some Unused_variable) scope (pattern_binders p) b))
+      used arms
   (* The names [e] uses that it does not bind itself. *)
   and go scope e : S.t =
     match e with
@@ -114,10 +110,28 @@ let check_names (program : program) : t list =
         S.union u (bind None scope [i] b)
     | Lambda (ps, b) ->
         bind (Some Unused_parameter) scope (List.map fst ps) b
+    | LetFun (recursive, fs, b) ->
+        let names = List.map (fun (n, _, _, _) -> n) fs in
+        let inner =
+          if recursive then S.union scope (S.of_list names) else scope in
+        (* A local function used only by itself counts as unused. *)
+        let bodies =
+          List.map (fun (n, ps, _, b) ->
+            let u = bind (Some Unused_parameter) inner (List.map fst ps) b in
+            if recursive then S.remove n u else u) fs in
+        let ub =
+          bind (Some Unused_variable) scope names
+            ~also:(if recursive then List.fold_left S.union S.empty bodies
+                   else S.empty) b in
+        List.fold_left (fun acc u ->
+          S.union acc (if recursive then S.diff u (S.of_list names) else u))
+          ub bodies
+    | Sugar (Downto (i, hi, lo, b)) ->
+        let u = S.union (go scope hi) (go scope lo) in
+        S.union u (bind None scope [i] b)
+    | Sugar (Function arms) -> go_arms scope S.empty arms
     | Match (s, arms) ->
-        List.fold_left (fun u (p, b) ->
-          S.union u (bind (Some Unused_variable) scope (pattern_binders p) b))
-          (go scope s) arms
+        go_arms scope (go scope s) arms
     | App (f, es) ->
         List.fold_left (fun u a -> S.union u (go scope a)) (S.singleton f) es
     | e ->
@@ -127,7 +141,7 @@ let check_names (program : program) : t list =
     | Fun (_, ps, _, b) ->
         ignore (bind (Some Unused_parameter) S.empty (List.map fst ps) b)
     | Val (_, e) -> ignore (go S.empty e)
-    | TypeDecl _ | RecordDecl _ -> ()) program;
+    | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()) program;
   !out
 
 (* ---- definitions no entry reaches -------------------------------------- *)

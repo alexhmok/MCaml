@@ -103,6 +103,13 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   | Field (a, f) -> Field (rw m a, f)
   | Lambda (params, body) -> Lambda (params, rw m body)
   | Closure (f, caps) -> Closure (f, List.map (rw m) caps)
+  | When (g, b) -> When (rw m g, rw m b)
+  | LetFun (rc, fs, b) ->
+      (* Alpha made the names unique, so one table does for all scopes. *)
+      List.iter (fun (n, ps, _, _) ->
+        Hashtbl.replace m n (List.map snd ps)) fs;
+      LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, rw m b)) fs, rw m b)
+  | Sugar _ -> e
   | Loc (l, a) -> Srcloc.with_loc l (fun () -> Loc (l, rw m a))
 
 let run (program : def list) : def list =

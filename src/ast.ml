@@ -38,6 +38,10 @@ type pattern =
      names (one global field namespace). Like tuples: single-ctor
      complete signature, zero tag reads. *)
   | PRecord of (string * pattern) list (* { x = p; ... } *)
+  (* [p1 | p2 | ...] — at least two alternatives, never directly nested
+     (the parser flattens). Every alternative binds the same names. *)
+  | POr of pattern list
+  | PAs of pattern * string            (* p as x *)
 type binop = Add | Sub | Mult | Div | Mod
            | FAdd | FSub | FMult | FDiv   (* Q16.16 fixed-point +. -. *. /. — surface syntax only, minted directly by the parser from the dotted operators; FAdd/FSub are scalar-identical to Add/Sub at every pass below knormal (see codegen_helpers.ml's op_str) *)
            | Eq | Neq | Lt | Leq | Gt | Geq | And | Or
@@ -45,6 +49,9 @@ type binop = Add | Sub | Mult | Div | Mod
 (* Phase A: dynamic-heap pool tag. Lives in ast.ml (not cfg.ml) so that
    codegen_helpers — which is built before cfg.ml — can reference it. *)
 type heap_pool = PoolScratch | PoolPermheap
+
+(* Bitwise operators (surface only; desugar.ml lowers them). *)
+type bitop = Land | Lor | Lxor | Lsl | Lsr | Asr
 
 type expr =
   | Int of int
@@ -96,6 +103,18 @@ type expr =
      rejects constructing one (lowering to a real {tag:-2,...} cell lands
      in F3/F4/F5) — same posture Phase D's D1 used for Match before D5. *)
   | Closure of string * expr list
+  (* `when` guard. Only ever the direct body of a match arm
+     (`p when g -> b` is the arm [(p, When (g, b))]); a failed guard falls
+     through to the arms below. *)
+  | When of expr * expr
+  (* Local functions: `let g (x) = b in e` (false, one function) and
+     `let rec f (..) = .. and g (..) = .. in e` (true). for_lift.ml turns
+     each into a top-level helper taking its captures as leading
+     parameters, so a call is a direct call, not a closure call. *)
+  | LetFun of bool * local_fun list * expr
+  (* Surface forms desugar.ml rewrites away before alpha; only the
+     parser, the formatter and warn.ml ever see one. *)
+  | Sugar of sugar
   (* Source location of the wrapped expression (diagnostics only). The
      parser wraps compound expressions and cmd! commands (statement-
      like; nothing shape-matches a Command child) — never value atoms
@@ -107,11 +126,26 @@ type expr =
      is byte-identical. *)
   | Loc of Srcloc.t * expr
 
+(* name, params, return type, body *)
+and local_fun = string * (string * typ) list * typ * expr
+
+and sugar =
+  | IfThen of expr * expr                       (* if c then a *)
+  | While of expr * expr                        (* while c do b done *)
+  | Downto of string * expr * expr * expr       (* for i = hi downto lo do b done; both ends run *)
+  | Update of expr * (string * expr) list       (* { r with f = e; ... } *)
+  | Function of (pattern * expr) list           (* function p -> e | ... *)
+  | Append of expr * expr                       (* a @ b *)
+  | Bit of bitop * expr * expr
+  | Lnot of expr
+
 type def =
   | Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list (* Phase D: type t = A | B of int | ...; G4: param names in decl order, [] for non-parameterized decls (§13.11 decision 4) *)
   | RecordDecl of string * (string * typ) list (* D8: type t = { x : int; ... } — fields in decl order; no ctor_info entry *)
+  | TypeAlias of string * string list * typ  (* type t = int; expanded by desugar.ml *)
+  | TypeRec of def list                      (* type a = ... and b = ...: declarations that may mention each other *)
 
 type program = def list
 
@@ -158,6 +192,15 @@ let sub_exprs (e : expr) : expr list =
   | Lambda (_, a) -> [a]
   | Record fs -> List.map snd fs
   | Match (a, arms) -> a :: List.map snd arms
+  | When (g, b) -> [g; b]
+  | LetFun (_, fs, b) -> List.map (fun (_, _, _, b) -> b) fs @ [b]
+  | Sugar s ->
+      (match s with
+       | IfThen (a, b) | While (a, b) | Append (a, b) | Bit (_, a, b) -> [a; b]
+       | Downto (_, a, b, c) -> [a; b; c]
+       | Update (a, fs) -> a :: List.map snd fs
+       | Function arms -> List.map snd arms
+       | Lnot a -> [a])
 
 (* Every subexpression satisfying [p] with its location, preorder. *)
 let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
@@ -169,6 +212,40 @@ let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
         @ List.concat_map (go loc) (sub_exprs e)
   in
   go None e
+
+(* Names a pattern binds, in order; an or-pattern's first alternative
+   speaks for all (alpha checks that they agree). *)
+let rec pattern_binders (p : pattern) : string list =
+  match p with
+  | PWild | PInt _ | PNil -> []
+  | PVar x -> [x]
+  | PCtor (_, ps) | PTuple ps -> List.concat_map pattern_binders ps
+  | PRecord fs -> List.concat_map (fun (_, p) -> pattern_binders p) fs
+  | PCons (a, b) -> pattern_binders a @ pattern_binders b
+  | POr (p :: _) -> pattern_binders p
+  | POr [] -> []
+  | PAs (p, x) -> pattern_binders p @ [x]
+
+(* The or-free patterns [p] stands for, in matching order. *)
+let rec expand_or (p : pattern) : pattern list =
+  let rec all = function
+    | [] -> [[]]
+    | p :: ps ->
+        let rest = all ps in
+        List.concat_map (fun q -> List.map (fun r -> q :: r) rest) (expand_or p)
+  in
+  match p with
+  | PWild | PVar _ | PInt _ | PNil -> [p]
+  | PCtor (c, ps) -> List.map (fun ps -> PCtor (c, ps)) (all ps)
+  | PTuple ps -> List.map (fun ps -> PTuple ps) (all ps)
+  | PRecord fs ->
+      let names = List.map fst fs in
+      List.map (fun ps -> PRecord (List.combine names ps)) (all (List.map snd fs))
+  | PCons (a, b) ->
+      List.concat_map (fun a -> List.map (fun b -> PCons (a, b)) (expand_or b))
+        (expand_or a)
+  | POr ps -> List.concat_map expand_or ps
+  | PAs (p, x) -> List.map (fun p -> PAs (p, x)) (expand_or p)
 
 (* Remove every location wrapper, recursively (tests compare AST shapes). *)
 let rec strip_locs (e : expr) : expr =
@@ -199,9 +276,23 @@ let rec strip_locs (e : expr) : expr =
   | Field (a, f) -> Field (r a, f)
   | Lambda (ps, b) -> Lambda (ps, r b)
   | Closure (f, es) -> Closure (f, List.map r es)
+  | When (g, b) -> When (r g, r b)
+  | LetFun (rc, fs, b) ->
+      LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, r b)) fs, r b)
+  | Sugar s ->
+      Sugar
+        (match s with
+         | IfThen (a, b) -> IfThen (r a, r b)
+         | While (a, b) -> While (r a, r b)
+         | Append (a, b) -> Append (r a, r b)
+         | Bit (op, a, b) -> Bit (op, r a, r b)
+         | Downto (i, a, b, c) -> Downto (i, r a, r b, r c)
+         | Update (a, fs) -> Update (r a, List.map (fun (f, v) -> (f, r v)) fs)
+         | Function arms -> Function (List.map (fun (p, b) -> (p, r b)) arms)
+         | Lnot a -> Lnot (r a))
 
 let strip_locs_def (d : def) : def =
   match d with
   | Val (n, e) -> Val (n, strip_locs e)
   | Fun (n, ps, t, b) -> Fun (n, ps, t, strip_locs b)
-  | TypeDecl _ | RecordDecl _ -> d
+  | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> d

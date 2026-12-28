@@ -43,6 +43,7 @@ SUITES = [
     (["scripts/tests/test_mutual_tail_heap.mcaml"], "build_mutual_tail_heap", "tools/sim_check_mutual_tail.py"),
     (["scripts/tests/test_call_windows.mcaml"], "build_call_windows", "tools/sim_check_call_windows.py"),
     (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
+    (["scripts/tests/test_syntax.mcaml"], "build_syntax", "tools/sim_check_syntax.py"),
 ]
 
 
@@ -82,6 +83,42 @@ def canary_hash(outdir: str) -> str:
 # (pins source locations: "<stdin>:<line>:<col>:"), or a list of
 # substrings, one per expected stderr line, in order.
 BROKEN = [
+    # OCaml surface syntax (desugar.ml) and local functions.
+    ("guard not counted", b"fun f (x: int) : int =\n  match x with n when n > 0 -> 1\n",
+     "<stdin>:2:3: Type Error: match is not exhaustive"),
+    ("guard type", b"fun f (x: int) : int =\n  match x with n when n -> 1 | _ -> 2\n",
+     "<stdin>:2:23: Type Error: a `when` guard must be bool"),
+    ("or-pattern binders", b"fun f (p: int * int) : int =\n  match p with (0, y) | (1, _) -> y | _ -> 0\n",
+     "<stdin>:2:20: variable 'y' is bound on only one side"),
+    ("or-pattern types", b"type t = A of int | B of bool\n"
+     b"fun f (x: t) : int =\n  match x with A(n) | B(n) -> 1\n",
+     "<stdin>:3:25: Type Error: variable 'n' has different types"),
+    ("useless alternative", b"fun f (x: int) : int =\n  match x with 1 | 1 -> 1 | _ -> 2\n",
+     "<stdin>:2:3: Type Error: in match arm 1, the alternative 1 is unreachable"),
+    ("value from an else-less if", b"fun f (x: int) : int =\n  if x > 0 then 3; 1\n",
+     "<stdin>:2:3: Type Error: If branches must have same type"),
+    ("unknown field in update", b"type r = { a : int }\nfun f (x: r) : r =\n  { x with b = 1 }\n",
+     "<stdin>:3:3: Type Error: unknown record field b"),
+    ("cyclic alias", b"type a = b\ntype b = a\n",
+     "<stdin>:1:6: Type Error: type a is an alias of itself"),
+    ("alias of nothing", b"type a = nope\n",
+     "<stdin>:1:6: Type Error: type a: unknown type 'nope'"),
+    ("append operand", b"fun f (x: int) : list =\n  x @ [1]\n",
+     "<stdin>:2:3: Type Error: App @: arg type mismatch"),
+    ("local function arity", b"fun f (x: int) : int =\n  let g(a) = a in\n  g(x, 1)\n",
+     "<stdin>:3:3: Type Error: App g: expected 1 argument(s), got 2"),
+    ("local function argument", b"fun f (x: int) : int =\n  let g(a: bool) = 1 in\n  g(x)\n",
+     "<stdin>:3:5: Type Error: App g: arg type mismatch"),
+    ("local function result", b"fun f (x: int) : int =\n"
+     b"  let rec g(a: int): bool = a + x in\n  if g(x) then 1 else 2\n",
+     "<stdin>:2:31: Type Error: fun g: declared return type bool"),
+    ("local function defined twice", b"fun f (x: int) : int =\n  let rec a() = 1 and a() = 2 in a()\n",
+     "<stdin>:2:23: 'a' is defined twice"),
+    ("local function not recursive", b"fun f (x: int) : int =\n  let g(a) = g(a) in g(x)\n",
+     "<stdin>:2:14: Type Error: unbound function 'g'"),
+    ("local function and a static array", b"fun ap (g: int -> int) : int = g(1)\n"
+     b"fun f (x: int) : int =\n  let a = [| 1; 2 |] in\n  let g(i) = a[i] in ap(g)\n",
+     "lambdas cannot capture static arrays"),
     # 1a: a variable is reported where it is written, an argument or
     # condition of the wrong type at itself, not at the enclosing call.
     ("undefined variable", b"fun f (x: int) : int =\n  x + 2 * (3 + bb)\n",
@@ -188,12 +225,12 @@ BROKEN = [
      b"fun f () : int = for i = 0 to 2 do (let x = region (fun () -> 1) "
      b"in ()) done; 0\n",
      "in function 'f': region (fun () -> ...) cannot appear inside a "
-     "for-loop body or a lambda"),
+     "loop body, a lambda or a local function"),
     ("region in lambda",
      b"fun f () : int = let g = fun (u: unit) -> region (fun () -> 1) in "
      b"g(())\n",
      "in function 'f': region (fun () -> ...) cannot appear inside a "
-     "for-loop body or a lambda"),
+     "loop body, a lambda or a local function"),
     ("named array as matrix row",
      b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n",
      "<stdin>:1:48: array literal element 's' is itself an array"),
@@ -322,6 +359,20 @@ NO_INTERNAL = [
 WARN_LOOP = (b"fun loop (i: int, n: int, a: int) : int =\n"
              b"  if i > n then a else loop(i + 1, n, a + i)\n")
 WARNINGS = [
+    ("local functions and new patterns",
+     b"fun f (x: int) : int =\n  let rec g(a) = g(a) in\n  let h(b, c) = b in\n"
+     b"  match (x, h(1, 2)) with\n  | (1, y) | (y, 1) -> y\n  | (d, _) as e -> 1\n",
+     ["-w", "all"],
+     ["<stdin>:2:11: warning: 'g' is never used",
+      "<stdin>:3:12: warning: parameter 'c' is never used",
+      "<stdin>:6:6: warning: 'd' is never used",
+      "<stdin>:6:15: warning: 'e' is never used"]),
+    ("sugar uses its names",
+     b"fun f (x: int) : int =\n  let r = ref 0 in let n = 3 in let l = [1] in\n"
+     b"  while !r < x do r := !r + 1 done;\n  for i = n downto 0 do r := i done;\n"
+     b"  if x > 1 then r := len(l @ l);\n  !r lor x\n"
+     b"fun len (l: list) : int = match l with [] -> 0 | _ :: t -> 1 + len(t)\n",
+     ["-w", "all"], []),
     ("unused let and pattern names",
      b"fun f (x: int) : int =\n  let a = 1 in\n  let (b, _c) = (x, 2) in 3\n",
      [], ["<stdin>:2:7: warning: 'a' is never used",

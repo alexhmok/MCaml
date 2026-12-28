@@ -105,13 +105,19 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Field (e, f) -> Printf.sprintf "Field(%S,\n%s)" f (children [e])
   | Region (_, e) -> Printf.sprintf "Region(\n%s)" (children [e])
   | Coord _ -> "Coord(...)"
+  | When (g, b) -> Printf.sprintf "When(\n%s)" (children [g; b])
+  | LetFun (recursive, fs, b) ->
+      Printf.sprintf "LetFun(%s[%s],\n%s)" (if recursive then "rec " else "")
+        (String.concat "; " (List.map (fun (n, _, _, _) -> n) fs))
+        (children (List.map (fun (_, _, _, b) -> b) fs @ [b]))
+  | Sugar _ -> "Sugar(...)"   (* gone after stage 1b *)
   | Loc (_, e) -> s_expr ind e   (* locations are diagnostics-only; print through *)
 
 let s_params ps =
   String.concat "; "
     (List.map (fun (n, t) -> Printf.sprintf "(%S, %s)" n (s_typ t)) ps)
 
-let s_def (d : def) : string =
+let rec s_def (d : def) : string =
   match d with
   | Fun (name, params, ret, body) ->
       Printf.sprintf "Fun(%S,\n  params = [%s],\n  ret = %s,\n  body =\n    %s\n)"
@@ -119,6 +125,8 @@ let s_def (d : def) : string =
   | Val (n, e) -> Printf.sprintf "Val(%S,\n  %s)" n (s_expr 2 e)
   | TypeDecl (n, _, _) -> Printf.sprintf "TypeDecl(%S, ...)" n
   | RecordDecl (n, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
+  | TypeAlias (n, _, t) -> Printf.sprintf "TypeAlias(%S, %s)" n (s_typ t)
+  | TypeRec ds -> String.concat "\n" ("TypeRec" :: List.map s_def ds)
 
 let dump_program tag (prog : program) : unit =
   banner tag;
@@ -270,15 +278,13 @@ let () =
   dump_program "STAGE 1: raw AST (include-spliced, Parser.prog Lexer.read)"
     program;
 
+  let program = Desugar.run program in
+  dump_program "STAGE 1b: after Desugar.run (surface forms -> core)" program;
+
   let program = List.map (Alpha.h Alpha.M.empty) program in
   dump_program "STAGE 2: after Alpha.h (unique binders)" program;
 
-  List.iter (function
-    | TypeDecl (name, params, ctors) ->
-        Typing.register_type_decl name params ctors
-    | RecordDecl (name, fields) -> Typing.register_record_decl name fields
-    | _ -> ()
-  ) program;
+  Typing.register_types program;
 
   let program = Partial_app.run program in
   dump_program
@@ -312,7 +318,8 @@ let () =
   List.iter (function
     | Fun (name, params, ret, body)
       when not (For_lift.is_synthetic_name name) ->
-        Typing.type_fun_def name params ret body
+        Typing.type_fun_def ~extra_env:(For_lift.ref_captures_of name)
+          name params ret body
     | _ -> ()
   ) program;
   let program =
@@ -338,7 +345,7 @@ let () =
   let fn_order : string list ref = ref [] in
   List.iter (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ -> ()
+    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, params, _, body) ->
         banner (Printf.sprintf "STAGE 5 [%s]: knormal -> tco -> cfg_build"
                   name);

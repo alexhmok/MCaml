@@ -29,6 +29,7 @@ If you change a rule, change its test in the same commit.
 | `CF:name` | `scripts/tests/test_closure_flow.mcaml` | `tools/sim_check_closure_flow.py` |
 | `RG:name` | `scripts/tests/regression_optimizer_closures.mcaml` | `tools/sim_check_regression.py` |
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
+| `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
@@ -64,9 +65,10 @@ Diagnostics inside included text name the included file and line:
 `U:test_srcloc/"include line map"`.
 
 1.3. **Declaration order.**
-- A type declaration may only mention types declared before it (no
-  forward references between type declarations):
-  `P-rej:type_decl_no_forward_ref`.
+- A type declaration may only mention types declared before it
+  (`P-rej:type_decl_no_forward_ref`), itself, or the other types of its
+  `type … and …` group: `SX:t_mutual_types`, `SX:t_mutual_record`. An
+  alias (§4.9) may name a type declared later: `SX:t_alias_adt`.
 - A function may call a function defined later. The callee is then
   seen at its (monomorphic) inferred type, not its generalized scheme,
   so a polymorphic function used at two types must be declared before
@@ -122,9 +124,10 @@ not). There is no float unary minus on non-literals except `~-. e`
 2.5. **Identifiers** are `[A-Za-z_][A-Za-z0-9_]*`. A Capitalized
 identifier is a constructor; anything else is a variable or function
 name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
-type names are keywords: `let in if then else fun pub val cmd! ref for to
-do done int float bool unit sel pos arr mat list darr region type match
-with of true false`. `P-rej:keyword_not_identifier`
+type names are keywords: `let rec and in if then else fun function pub val
+cmd! ref for to downto while do done begin end int float bool unit sel
+pos arr mat list darr region type match with when as of land lor lxor
+lsl lsr asr lnot true false`. `P-rej:keyword_not_identifier`
 (`let pos = 1` is a parse error).
 
 2.6. **Type variables** are `'` followed by `[A-Za-z0-9_]*` (`'a`).
@@ -138,10 +141,14 @@ with of true false`. `P-rej:keyword_not_identifier`
 2.8. **Selector literals** `@a @e @p @r @s`, optionally followed by one
 `[…]` with no `]` inside. **Position literals** `<x, y, z>` whose parts
 are a number, `~`/`~n` (relative) or `^`/`^n` (local), each optionally
-negative. Both are inert values (§18). `P:sp19_sel_pos_inert`.
+negative. Both are inert values (§18). `P:sp19_sel_pos_inert`. `@`
+followed by anything else is the append operator (§13.5). `xs @tail`
+appends (a selector never runs into a longer word), but `xs @a` is a
+selector: write `xs @ a`. `SX:t_append`.
 
 2.9. **Operators and punctuation**: `+ - * / %` (int), `+. -. *. /.`
 (float), `~-.`, `= != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
+`@` (list append), `land lor lxor lsl lsr asr lnot` (bitwise, §7.5),
 `|>`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. There is no
 `<>` and no `==`; equality is `=`.
 
@@ -154,8 +161,10 @@ Derived from `src/parser.mly` (menhir, zero conflicts). Notation:
 program    ::= decl* EOF
 decl       ::= "val" ID "=" seq_expr
              | "pub"? "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
-             | "type" tparams? ID "=" "|"? ctor ("|" ctor)*
-             | "type" ID "=" "{" field_decl (";" field_decl)* "}"
+             | "type" tbind ("and" tbind)*
+tbind      ::= tparams? ID "=" "|"? ctor ("|" ctor)*
+             | tparams? ID "=" typ                      (alias)
+             | ID "=" "{" field_decl (";" field_decl)* "}"
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"
 ctor       ::= CTOR | CTOR "of" typ_atom ("*" typ_atom)*
 field_decl ::= ID ":" typ
@@ -177,23 +186,34 @@ seq_expr   ::= expr | expr ";" seq_expr
 expr       ::= INT | FLOAT | "true" | "false" | ID | SELECTOR | "(" ")"
              | "<" coord "," coord "," coord ">"
              | "cmd!" STRING
-             | expr binop expr | expr "::" expr | "-" expr | "~-." expr
+             | expr binop expr | expr bitop expr | "lnot" expr
+             | expr "@" expr | expr "::" expr | "-" expr | "~-." expr
              | "let" ID "=" seq_expr "in" seq_expr
              | "let" "(" pattern "," {pattern ","} ")" "=" seq_expr "in" seq_expr
-             | "if" expr "then" expr "else" expr
+             | "let" lfun "in" seq_expr
+             | "let" "rec" lfun ("and" lfun)* "in" seq_expr
+             | "if" expr "then" expr ("else" expr)?
              | ID "(" {expr ","}? ")"                 (call / ctor application)
              | expr "|>" ID | expr "|>" ID "(" {expr ","} ")"
-             | "(" seq_expr ")" | "(" expr "," {expr ","} ")"
+             | "(" seq_expr ")" | "begin" seq_expr? "end"
+             | "(" expr "," {expr ","} ")"
              | "{" ID "=" expr (";" ID "=" expr)* "}" | expr "." ID
+             | "{" ubase "with" ID "=" expr (";" ID "=" expr)* "}"
              | "ref" expr | "!" expr | expr ":=" expr
-             | "for" ID "=" expr "to" expr "do" seq_expr "done"
+             | "for" ID "=" expr ("to" | "downto") expr "do" seq_expr "done"
+             | "while" seq_expr "do" seq_expr "done"
              | "[|" {expr ";"}? "|]" | "[" "]" | "[" {expr ";"} "]"
              | expr "[" expr "]" | expr "[" expr "," expr "]"
              | "region" "(" "fun" "(" ")" "->" seq_expr ")"
              | "fun" "(" {param ","}? ")" "->" expr
              | "match" seq_expr "with" "|"? arm ("|" arm)*
-arm        ::= pattern "->" expr
-pattern    ::= apat ("::" pattern)?
+             | "function" "|"? arm ("|" arm)*
+lfun       ::= ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
+ubase      ::= ID | ID "(" {expr ","}? ")" | ubase "." ID | "!" ubase
+             | "(" seq_expr ")"
+arm        ::= pattern ("when" expr)? "->" expr
+pattern    ::= cpat ("|" cpat)* | pattern "as" ID
+cpat       ::= apat ("::" cpat)?
 apat       ::= INT | "-" INT | ID | CTOR "(" {pattern ","} ")" | "[" "]"
              | "(" pattern ")" | "(" pattern "," {pattern ","} ")"
              | "{" ID "=" pattern (";" ID "=" pattern)* "}"
@@ -201,16 +221,21 @@ apat       ::= INT | "-" INT | ID | CTOR "(" {pattern ","} ")" | "[" "]"
 
 3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
 < `|` < `|>` (right) < `let`/`if` bodies < `:=` (right) < `||` < `&&` <
-`= != < > <= >=` (left) < `::` (right) < `+ - +. -.` (left) <
-`* / % *. /.` (left) < prefix `! ref - ~-.` < postfix `[ ]` and `.`.
+`= != < > <= >=` (left) < `@` (right) < `::` (right) < `+ - +. -.`
+(left) < `* / % *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
+prefix `! ref - ~-. lnot` < postfix `[ ]` and `.`.
 `2 + 3 * 4 = 14`: `S:t01_arith_precedence`. Comparisons are left
 associative, so `a < b < c` compares a bool and is a type error
-(§5.4). *The remaining levels are unpinned.*
+(§5.4). The bitwise levels: `SX:t_bit_prec`; that the formatter's
+output re-parses to the same tree checks every level:
+`U:test_fmt/"random AST round trip"`.
 
-3.2. **`if` has no else-less form**, and its branches are `expr`, not
-`seq_expr`: write `if c then (a; b) else c`. `P-rej:if_requires_else`;
-the parenthesized form is used throughout `S`. A `;` after a complete
-`if … else e` sequences after the whole `if`. *Unpinned.*
+3.2. **`if c then a`** means `if c then a else ()`, so `a` must be
+`unit`: `P-rej:if_without_else_is_unit`. An `else` belongs to the
+nearest `if`. Branches are `expr`, not `seq_expr`: write
+`if c then (a; b) else c`, or `begin a; b end` — `begin`/`end` are
+parentheses. A `;` after an `if` sequences after the whole `if`.
+`SX:t_if`, `SX:t_begin`.
 
 3.3. **Calls** take a name: `ID(args)`. A call on any other expression
 (`(!r)(1)`, `f(1)(2)`) is a parse error; bind it with `let` first.
@@ -263,6 +288,16 @@ of other types (lists, closures) are created by `ref e` and inferred.
 record field names: two types may not declare the same constructor or
 field. `P-rej:ctor_global_namespace`,
 `P-rej:record_field_global_namespace`.
+
+4.9. **Aliases** `type t = int`, `type 'a pair = 'a * 'a` stand for
+their right side everywhere, before type checking; messages show the
+expanded type. `SX:t_alias`, `SX:t_alias_arr`; an alias may not lead
+back to itself (`C:cyclic alias`) or name an unknown type
+(`C:alias of nothing`).
+
+4.10. **`option`** (`None | Some of 'a`) is predefined. A program that
+declares its own `option`, `None` or `Some` gets only its own.
+`SX:t_option`.
 
 ## 5. Type inference
 
@@ -386,6 +421,15 @@ same rule holds with constant operands. `P:sp05_div_zero_runtime`,
 `P:sp08_mod_zero_const`; the sim side is `verify/tests/sim_regress`
 (see `verify/README.md`).
 
+7.5. **Bitwise operators** `land lor lxor lnot lsl lsr asr` work on the
+32-bit two's-complement value. A shift by 0 or less gives the left
+operand; `lsl` and `lsr` by 32 or more give 0, `asr` by 32 or more
+gives 0 or -1. Checked against Python over edge values and random
+operands by `tools/sim_check_syntax.py`. Minecraft has no bitwise
+commands: `lnot`, shifts by a constant and `land` with a constant
+2^k - 1 are one or a few arithmetic commands; anything else is a loop
+over the bits (up to 32 iterations).
+
 ## 8. Booleans
 
 8.1. `bool` is the integer 0 or 1; a function returning `bool` leaves 0
@@ -482,6 +526,15 @@ threaded through a tail-recursive loop across ticks). Elements are
 `int` in scope only in `body`; loops nest: `S:t21_nested_for`,
 `NR:nested_sum`.
 
+11.4. `for i = hi downto lo do body done` runs `i = hi, hi-1, …, lo`:
+**both** bounds are included, as in OCaml, unlike `to`. So
+`for i = n - 1 downto 0` visits what `for i = 0 to n` visits, backwards.
+Nothing runs if `hi < lo`. `hi` is evaluated first, each once.
+`SX:t_downto`, `SX:t_downto_dyn`.
+
+11.5. `while c do body done` tests `c` before every round.
+`SX:t_while`, `SX:t_while_nested`.
+
 ## 12. ADTs and pattern matching
 
 12.1. Constructors are applied like calls, `C(a, b)`; a nullary
@@ -512,6 +565,26 @@ an example of an unmatched value: `P-rej:adt_match_inexhaustive`,
 match on `int` therefore needs a variable or `_` arm
 (`D:d06_int_literal_arms`). Destructuring `let` uses the same check.
 
+12.5. **Guards.** `p when g -> e` is taken when `p` matches and `g`,
+which sees `p`'s variables, is true; otherwise matching goes on with
+the arms below. `g` runs only if `p` matched. A guarded arm does not
+count towards exhaustiveness. `SX:t_guard`, `SX:t_guard_fall`,
+`SX:t_guard_effects`, `C:guard not counted`, `C:guard type`.
+
+12.6. **Or-patterns** `p | q`, at any depth, match when either side
+does, left first. Both sides bind the same names at the same types
+(`C:or-pattern binders`, `C:or-pattern types`), and a side that can
+never match is an error (`C:useless alternative`). If the
+guard fails, matching goes on with the next arm, not with the arm's
+other alternatives (`SX:t_or_guard`).
+`SX:t_or_int`, `SX:t_or_ctor`, `SX:t_or_bind`.
+
+12.7. `p as x` also binds `x` to the whole value `p` matched; `as` binds
+looser than `|`. `SX:t_as`, `SX:t_as_whole`.
+
+12.8. `function p -> e | …` is `fun (x) -> match x with p -> e | …`.
+`SX:t_function`.
+
 ## 13. Tuples, records, lists, global values
 
 13.1. **Tuples** build and destructure: `D:d19_tuple_roundtrip` …
@@ -536,6 +609,15 @@ functions read and write it like a local array, and writes persist
 across calls. `S:t41_global_static_idx`, `S:t42_global_dyn_sum`,
 `S:t43_global_float`, `P:sp18_global_persists`,
 `P-abi:` global val check, `GR` (reads `__g_<name>` storage).
+
+13.5. **`a @ b`** appends two lists, copying `a`. It is not
+tail-recursive: stack depth grows with the length of `a`.
+`SX:t_append`, `SX:t_append_poly`.
+
+13.6. **`{ r with f = e; … }`** is a new record with the other fields
+taken from `r`, which is evaluated once, first. `r` may be a name, a
+call, a field or a `!`; parenthesize anything else. `SX:t_update`,
+`SX:t_update_nested`.
 
 ## 14. Functions, closures, partial application
 
@@ -566,6 +648,18 @@ parameters cannot be partially applied
 (`U:test_partial_app/"array-param target skipped"`). There is no
 implicit currying (§3.3).
 
+14.5. **Local functions.** `let g(x) = e in …` defines a function in an
+expression; `let rec g(x) = … and h(y) = … in …` one or more that may
+call themselves and each other. Without `rec`, `g` inside `e` means an
+outer `g`: `SX:t_local_shadow`, `C:local function not recursive`. They
+see the enclosing variables, as lambdas do, and static arrays too as
+long as they are only called, not used as values (`SX:t_captures`,
+`C:local function and a static array`). A call is a direct call and a
+self tail call a loop, exactly as for a top-level function
+(`SX:t_rec`, `SX:t_deep`); as a value (`f(g)`, `let h = g`) it is a
+closure (`SX:t_local_value`). One that uses no enclosing variable is
+polymorphic (`SX:t_local_poly`); any other has a single type.
+
 ## 15. Regions
 
 15.1. `region (fun () -> e)` evaluates `e` in an arena: list, tuple,
@@ -577,8 +671,8 @@ sequential regions), `ST:S1`, `ST:S2`, `ST2:U5` (three nested levels).
 
 15.2. Restrictions (each a compile error):
 - regions may appear only in public-entry functions (§19.5) — not in a
-  function another function calls, and therefore not in a `for` body
-  or lambda (both are lifted into helper functions):
+  function another function calls, and therefore not in a loop body,
+  lambda or local function (all are lifted into helper functions):
   `P-rej:region_public_entry_only`, `P-rej:region_in_for_body`;
 - at most 4 nested levels: `P-rej:region_nesting_limit`;
 - the result may not be an ADT, tuple, record, closure or a list of
@@ -764,8 +858,7 @@ Rules above that no test pins (candidates for future tests):
 
 - Function signatures naming later-declared types (§1.3).
 - Unterminated comments; integer literal range (§2.2, §2.3, D1).
-- Precedence levels beyond `+`/`*` (§3.1); `;` after `if` (§3.2);
-  `x |> f(a)` (§3.3); greedy nested `match`/lambda bodies (§3.4).
+- `x |> f(a)` (§3.3); greedy nested `match`/lambda bodies (§3.4).
 - The `int` fallback for unknown callees (§5.6) — deliberately, it is
   being removed.
 - Builtin arity diagnostics (§5.7).

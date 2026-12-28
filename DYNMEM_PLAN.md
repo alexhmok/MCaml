@@ -1775,8 +1775,8 @@ self-recursion with source-order generalization.
       convention as every prior Phase F/G harness).)
 
 ### Phase G — Remaining ML conveniences
-- [ ] G1. Mutual recursion: `fun f ... and g ...`
-- [ ] G2. Nested `let rec`
+- [x] G1. Mutual recursion: top-level functions see each other without `and`; local ones use `let rec f(..) = .. and g(..) = ..`, types `type .. and ..`
+- [x] G2. Nested `let rec` (for_lift.ml, "local functions")
 - [ ] G3. Modules / namespaces / qualified names (requires lexer fix to allow `.` in qualified names, or pick an alternative separator)
 - [x] G4. Parameterized user type decls (`type 'a option = None | Some of 'a`) — deferred from Phase E per §13.10 decision 4; needs a `'` lexer token (currently illegal char), decl syntax, and arity-checked TAdt application. The D8 record nil-story wants this eventually.
       (Decisions: §13.11, commit `201b09b`. Implementation: commit

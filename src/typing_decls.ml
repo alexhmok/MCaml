@@ -99,9 +99,11 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
          field in v1 — pass as a function argument, let-bind it, or \
          return it instead" decl cname))
 
-let register_type_decl (name : string) (params : string list)
-    (ctors : constructor list) : unit =
-  if Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name then
+(* [declared]: the name was entered by [register_types] already. *)
+let register_type_decl ?(declared = false) (name : string)
+    (params : string list) (ctors : constructor list) : unit =
+  if not declared
+     && (Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name) then
     raise (Error ("duplicate type declaration: " ^ name));
   if String.length name = 0
      || not ((name.[0] >= 'a' && name.[0] <= 'z') || name.[0] = '_') then
@@ -184,9 +186,10 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
          field in v1 — pass as a function argument, let-bind it, or \
          return it instead" decl fname))
 
-let register_record_decl (name : string) (fields : (string * typ) list)
+let register_record_decl ?(declared = false) (name : string) (fields : (string * typ) list)
     : unit =
-  if Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name then
+  if not declared
+     && (Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name) then
     raise (Error ("duplicate type declaration: " ^ name));
   if String.length name = 0
      || not ((name.[0] >= 'a' && name.[0] <= 'z') || name.[0] = '_') then
@@ -214,6 +217,35 @@ let register_record_decl (name : string) (fields : (string * typ) list)
     Hashtbl.replace record_fields fname (name, idx, ft)
   ) fields
 
+(* Register every type of [prog], in source order. A type must be
+   declared before it is used, except inside a `type .. and ..` group,
+   whose names are all entered first. *)
+let rec register_types (prog : program) : unit =
+  List.iter (register_decl ~declared:false) prog
+
+and register_decl ~declared = function
+  | TypeDecl (name, params, ctors) ->
+      Srcloc.at_name name (fun () ->
+        register_type_decl ~declared name params ctors)
+  | RecordDecl (name, fields) ->
+      Srcloc.at_name name (fun () ->
+        register_record_decl ~declared name fields)
+  | TypeRec ds ->
+      List.iter (fun d ->
+        let enter name add =
+          if Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name then
+            Srcloc.at_name name (fun () ->
+              raise (Error ("duplicate type declaration: " ^ name)));
+          add () in
+        match d with
+        | TypeDecl (n, ps, cs) ->
+            enter n (fun () -> Hashtbl.replace adt_decls n (ps, cs))
+        | RecordDecl (n, fs) ->
+            enter n (fun () -> Hashtbl.replace record_decls n fs)
+        | _ -> ()) ds;
+      List.iter (register_decl ~declared:true) ds
+  | Fun _ | Val _ | TypeAlias _ -> ()
+
 let build_sigs (prog : program) : unit =
   Hashtbl.clear fun_sigs;
   Hashtbl.clear fun_schemes;
@@ -227,7 +259,7 @@ let build_sigs (prog : program) : unit =
         List.iter (fun (_, t) -> check_typ_ok [] t) params;
         check_typ_ok [] ret;
         Hashtbl.replace fun_sigs name (List.map snd params, ret)
-    | Val _ | TypeDecl _ | RecordDecl _ -> ()
+    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
   ) prog
   ;
   sigs_complete := true
@@ -263,5 +295,5 @@ let register_ground_sigs (prog : program) : unit =
         let tys = List.map snd params in
         if List.for_all ground tys && ground ret then
           Hashtbl.replace fun_sigs name (tys, ret)
-    | Val _ | TypeDecl _ | RecordDecl _ -> ()
+    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
   ) prog

@@ -15,7 +15,7 @@ open Ast
 
 let compile_def_to_cfg (d : def) : Cfg.cfg_func option =
   match d with
-  | Val _ | TypeDecl _ | RecordDecl _ -> None
+  | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> None
   | Fun (name, params, _, body) ->
       (* Positions for the errors only the CFG passes can raise. A region
          is told apart by its result type, which is what is rejected; an

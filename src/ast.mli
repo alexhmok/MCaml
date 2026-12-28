@@ -26,6 +26,8 @@ type pattern =
   | PCons of pattern * pattern
   | PTuple of pattern list
   | PRecord of (string * pattern) list
+  | POr of pattern list
+  | PAs of pattern * string
 type binop =
     Add
   | Sub
@@ -45,6 +47,7 @@ type binop =
   | And
   | Or
 type heap_pool = PoolScratch | PoolPermheap
+type bitop = Land | Lor | Lxor | Lsl | Lsr | Asr
 type expr =
     Int of int
   | Float of float
@@ -78,6 +81,9 @@ type expr =
   | Field of expr * string
   | Lambda of (string * typ) list * expr
   | Closure of string * expr list
+  | When of expr * expr   (* only as the direct body of a match arm *)
+  | LetFun of bool * local_fun list * expr
+  | Sugar of sugar        (* gone after desugar.ml *)
   (* Source location of the wrapped expression (diagnostics only). The
      parser wraps compound expressions and cmd! commands (statement-
      like; nothing shape-matches a Command child) — never value atoms
@@ -88,11 +94,23 @@ type expr =
      yields the same program, and the canary gate checks the output
      is byte-identical. *)
   | Loc of Srcloc.t * expr
+and local_fun = string * (string * typ) list * typ * expr
+and sugar =
+    IfThen of expr * expr
+  | While of expr * expr
+  | Downto of string * expr * expr * expr
+  | Update of expr * (string * expr) list
+  | Function of (pattern * expr) list
+  | Append of expr * expr
+  | Bit of bitop * expr * expr
+  | Lnot of expr
 type def =
     Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list
   | RecordDecl of string * (string * typ) list
+  | TypeAlias of string * string list * typ
+  | TypeRec of def list
 type program = def list
 
 (* 4a: `pub fun` names with the location of their `pub` (reverse parse
@@ -114,6 +132,12 @@ val sub_exprs : expr -> expr list
 
 (* Every subexpression satisfying [p] with its location, preorder. *)
 val find_locs : (expr -> bool) -> expr -> (expr * Srcloc.t option) list
+
+(* Names a pattern binds, in order; an or-pattern counts once. *)
+val pattern_binders : pattern -> string list
+
+(* The or-free patterns a pattern stands for, in matching order. *)
+val expand_or : pattern -> pattern list
 
 (* Remove every location wrapper, recursively (tests compare AST shapes). *)
 val strip_locs : expr -> expr

@@ -20,13 +20,14 @@ tick and one that freezes the server.
 - Hindley–Milner type inference with `int`, `bool`, `unit`, `float`
   (Q16.16 fixed-point, backed by scoreboard ints), `sel` (entity
   selector), `pos` (position)
-- Algebraic data types, `match` with exhaustiveness/usefulness checking,
-  tuples, records, cons lists
-- First-class functions: lambdas, closures, and function-typed
-  parameters (uncurried, no partial application)
+- Algebraic data types (also mutually recursive), `match` with guards,
+  or-patterns and exhaustiveness/usefulness checking, tuples, records,
+  cons lists, `option`, type aliases
+- First-class functions: lambdas, local `let rec`, closures, and
+  function-typed parameters (uncurried; explicit partial application)
 - Arrays (`arr`), matrices (`mat`), dynamic arrays (`darr`), and `ref`
   cells
-- `for` loops, `if/else`, sequencing, tail-call optimization
+- `for` and `while` loops, `if/else`, sequencing, bitwise operators, tail-call optimization
   (self-recursive tail calls become in-place loops)
 - `cmd! "..."` — embed a raw Minecraft command anywhere
 - A generated standard math library (`lib/math.mcaml`): `exp`, `log`,
@@ -105,6 +106,23 @@ accumulator-style recursion is the idiomatic way to loop when `for`
 doesn't fit. Polymorphic functions compile once — a single uniform
 version, not per-type clones.
 
+```ocaml
+fun count_primes(n: int): int =
+  let rec prime(i, d) =              (* local, recursive; `and` for more *)
+    if d * d > i then true
+    else if i % d = 0 then false
+    else prime(i, d + 1) in
+  let count = ref 0 in
+  for i = n downto 2 do              (* downto includes BOTH ends *)
+    if prime(i, 2) then count := !count + 1    (* no else: unit *)
+  done;
+  while !count > 100 do begin count := !count / 2 end done;
+  !count land 63                     (* also lor lxor lnot lsl lsr asr *)
+```
+
+Local functions see the variables around them and cost the same as
+top-level ones when called directly.
+
 ### Types
 
 | Type | Values |
@@ -181,11 +199,16 @@ Type declarations can be parameterized: `type 'a box = Box of 'a`,
 `type ('a, 'b) either = Left of 'a | Right of 'b`. Application is
 postfix — `int box`, `int box box`, `(int * int) box` — with the
 parenthesized comma form for multi-argument types: `(int, bool) either`.
-Records cannot be parameterized yet.
+Records cannot be parameterized yet. `type score = int` is an alias,
+`type a = … and b = …` declares mutually recursive types, and
+`'a option` (`None | Some of 'a`) is predefined.
 
 Patterns nest (`Node(Leaf(a), _)`), support int literals, wildcards
-(`_`), and variable binders; the checker rejects non-exhaustive and
-redundant matches. Lists also have builtin accessors `head`, `tail`,
+(`_`), variable binders, alternatives (`1 | 2`), `p as x`, and guards
+(`x when x > 0 -> …`); `function p -> …` is a lambda that matches its
+argument. The checker rejects non-exhaustive and redundant matches.
+`{ p with x = 1 }` copies a record with some fields changed; `a @ b`
+appends lists (put a space after `@`: `@a` is a selector). Lists also have builtin accessors `head`, `tail`,
 `is_nil`, composable with the pipeline operator: `l |> head`.
 
 All heap values — lists, tuples, records, ADTs, closures — are

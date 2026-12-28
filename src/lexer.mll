@@ -79,8 +79,32 @@ rule read = parse
   | "match"  { MATCH }
   | "with"   { WITH }
   | "of"     { OF }
+  | "and"    { ANDKW }
+  | "rec"    { REC }
+  | "when"   { WHEN }
+  | "as"     { AS }
+  | "function" { FUNCTION }
+  | "while"  { WHILE }
+  | "downto" { DOWNTO }
+  | "begin"  { BEGIN }
+  | "end"    { END }
+  | "land"   { BITOP Ast.Land }
+  | "lor"    { BITOP Ast.Lor }
+  | "lxor"   { BITOP Ast.Lxor }
+  | "lsl"    { SHIFTOP Ast.Lsl }
+  | "lsr"    { SHIFTOP Ast.Lsr }
+  | "asr"    { SHIFTOP Ast.Asr }
+  | "lnot"   { LNOT }
   | "->"     { ARROW }
   | selector { SELECTOR (Lexing.lexeme lexbuf) }
+  (* `xs @append_me`: a selector never runs on into a word, so this is
+     list append; give back everything after the `@`. *)
+  | '@' ['a' 'e' 'p' 'r' 's'] ['a'-'z' 'A'-'Z' '0'-'9' '_']+
+             { let start = lexbuf.lex_start_p in
+               lexbuf.lex_curr_pos <- lexbuf.lex_start_pos + 1;
+               lexbuf.lex_curr_p <- { start with pos_cnum = start.pos_cnum + 1 };
+               AT }
+  | "@"      { AT }
   | "~"      { TILDE }
   | "^"      { CARET }
   | "|>"     { PIPE }

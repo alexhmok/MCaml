@@ -54,8 +54,8 @@ VALUES = [
 REJECTS = [
     ("comments_do_not_nest",
      "fun f(): int = (* a (* b *) c *) 1\n", "Parser Error"),
-    ("if_requires_else",
-     "fun f(): int = if true then 1\n", "Parser Error"),
+    ("if_without_else_is_unit",
+     "fun f(): int = if true then 1\n", "If branches must have same type"),
     ("bool_literal_pattern",
      "fun f(): int = match true with true -> 1 | false -> 0\n",
      "Parser Error"),
@@ -129,7 +129,7 @@ REJECTS = [
     ("region_in_for_body",
      "fun f(): int = let r = ref 0 in"
      " for i = 0 to 3 do r := !r + region (fun () -> 1) done; !r\n",
-     "cannot appear inside a for-loop body or a lambda"),
+     "cannot appear inside a loop body, a lambda or a local function"),
     ("region_list_walker_int_only",
      "fun f(): int = let l = region (fun () -> [true; false]) in"
      " if head(l) then 1 else 0\n",

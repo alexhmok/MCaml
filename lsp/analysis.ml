@@ -127,6 +127,21 @@ let rec zip_pat w (p : pattern) (q : pattern) =
   | PCtor (_, ps), PCtor (_, qs) | PTuple ps, PTuple qs
     when List.length ps = List.length qs -> List.iter2 (zip_pat w) ps qs
   | PCons (a, b), PCons (c, d) -> zip_pat w a c; zip_pat w b d
+  | PAs (p, x), PAs (q, y) -> zip_pat w p q; note w ~binder:true x y
+  | POr (p :: ps), POr (q :: qs) when List.length ps = List.length qs ->
+      zip_pat w p q;
+      (* later alternatives mention the first one's variables *)
+      let rec again p q =
+        match p, q with
+        | PVar x, PVar y -> note w ~binder:false x y
+        | PCtor (_, ps), PCtor (_, qs) | PTuple ps, PTuple qs
+        | POr ps, POr qs -> List.iter2 again ps qs
+        | PCons (a, b), PCons (c, d) -> again a c; again b d
+        | PRecord fs, PRecord gs ->
+            List.iter2 (fun (_, a) (_, b) -> again a b) fs gs
+        | PAs (p, x), PAs (q, y) -> again p q; note w ~binder:false x y
+        | _ -> () in
+      List.iter2 again ps qs
   | PRecord fs, PRecord gs when List.length fs = List.length gs ->
       List.iter2 (fun (_, a) (_, b) -> zip_pat w a b) fs gs
   | _ -> ()
@@ -141,6 +156,12 @@ let rec zip w (pre : expr) (post : expr) =
       note w ~binder:false f g; List.iter2 (zip w) xs ys
   | Lambda (ps, a), Lambda (qs, b) when List.length ps = List.length qs ->
       List.iter2 (fun (p, _) (q, _) -> note w ~binder:true p q) ps qs;
+      zip w a b
+  | LetFun (_, fs, a), LetFun (_, gs, b) when List.length fs = List.length gs ->
+      List.iter2 (fun (f, ps, _, a) (g, qs, _, b) ->
+        note w ~binder:true f g;
+        List.iter2 (fun (p, _) (q, _) -> note w ~binder:true p q) ps qs;
+        zip w a b) fs gs;
       zip w a b
   | For (i, a1, a2, a3), For (j, b1, b2, b3) ->
       note w ~binder:true i j; Hashtbl.replace w.for_vars j ();
@@ -221,6 +242,13 @@ let analyze ~(path : string) (text : string) : t =
         | Fun (_, params, _, _) ->
             List.iter (fun (p, t) -> Hashtbl.replace types p (show t)) params
         | _ -> ()) !final_program;
+      (* Local functions: their helper's type without the captures. *)
+      List.iter (fun (n, helper, caps) ->
+        match Hashtbl.find_opt Typing.fun_sigs helper with
+        | Some (ps, r) ->
+            Hashtbl.replace types n
+              (show (TFun (List.filteri (fun i _ -> i >= caps) ps, r)))
+        | None -> ()) (For_lift.local_functions ());
       (* Names no local binder claims: top-level functions and vals (of
          this document or an included one). *)
       List.iter (fun o ->
@@ -249,13 +277,10 @@ let analyze ~(path : string) (text : string) : t =
             failwith
               "mcaml: function name 'init' is reserved by the datapack packager"
         | _ -> ()) parsed;
-      let program = List.map (Alpha.h Alpha.M.empty) parsed in
-      List.iter2 (zip_def w toplevel) parsed program;
-      List.iter (function
-        | TypeDecl (name, params, ctors) ->
-            Typing.register_type_decl name params ctors
-        | RecordDecl (name, fields) -> Typing.register_record_decl name fields
-        | _ -> ()) program;
+      let core = Desugar.run parsed in
+      let program = List.map (Alpha.h Alpha.M.empty) core in
+      List.iter2 (zip_def w toplevel) core program;
+      Typing.register_types program;
       Typing.register_ground_sigs program;
       let program = Partial_app.run program in
       let program = For_lift.run program in

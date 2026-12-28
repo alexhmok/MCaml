@@ -1,4 +1,7 @@
 val resolve : Ast.typ -> Ast.typ
+
+(* Unbound variables of a type, added to the given list. *)
+val free_tvars : Ast.typ option ref list -> Ast.typ -> Ast.typ option ref list
 val fresh_tvar : unit -> Ast.typ
 val string_of_typ : Ast.typ -> string
 exception Unify_fail of Ast.typ * Ast.typ
@@ -18,6 +21,8 @@ val fun_schemes :
 val generalize_fun : string -> Ast.typ list -> Ast.typ -> unit
 val instantiate_fun :
   Ast.typ option ref list * Ast.typ list * Ast.typ -> Ast.typ list * Ast.typ
+(* Set a type variable, recorded on the undo trail. *)
+val set_tvar : Ast.typ option ref -> Ast.typ option -> unit
 val trailing : bool ref
 val trail : (Ast.typ option ref * Ast.typ option) list ref
 val undo_to : (Ast.typ option ref * Ast.typ option) list -> unit
