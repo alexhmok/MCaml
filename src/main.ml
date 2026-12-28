@@ -913,19 +913,6 @@ let resolve_entries ~user_funs ~top_file ~requested fn_table : string list =
   ) requested;
   requested
 
-(* The user function a file was generated for. The scheduler's own
-   continuations (`f__s2`, …) are not registered: try shorter prefixes. *)
-let rec source_function (file : string) : string option =
-  match Layout.owner file with
-  | Some f -> Some (Srcloc.user_fun f)
-  | None ->
-      let rec cut i =
-        if i <= 0 then None
-        else if file.[i] = '_' && file.[i - 1] = '_' then
-          source_function (String.sub file 0 (i - 1))
-        else cut (i - 1) in
-      cut (String.length file - 1)
-
 (* ---- driver ---- *)
 
 let () =
@@ -1136,8 +1123,8 @@ let () =
         let fs = Yield_unwind.rewrite ~public_targets ~public_entries final_files in
         Layout.register_shared
           (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
-        Warn.(report warn ~top_file
-                (check_executor ~owner:source_function parsed fs));
+        if Warn.(enabled warn Lost_executor) then
+          Warn.(report warn ~top_file (check_executor fs));
         fs
       end
     in

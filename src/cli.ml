@@ -7,7 +7,7 @@
                                 entry functions (4a; repeatable)
      --chain-limit N | --chain-limit=N
                                 command-chain limit of the target world
-     -w SPEC                    warnings to report (warn.ml; repeatable)
+     -w SPEC | -w=SPEC          warnings to report (warn.ml; repeatable)
      PATH                       input file (the last one wins)
 
    Any other argument starting with '-' is ignored, as before. An
@@ -64,6 +64,10 @@ let parse (args : string list) : t =
     | "-w" :: rest ->
         let v, rest = value "-w" rest in
         walk { acc with warnings = v :: acc.warnings } rest
+    | a :: rest when String.starts_with ~prefix:"-w=" a ->
+        walk { acc with warnings =
+                          String.sub a 3 (String.length a - 3) :: acc.warnings }
+          rest
     | "-o" :: rest ->
         let d, rest = value "-o" rest in
         walk { acc with out_dir = Some d } rest

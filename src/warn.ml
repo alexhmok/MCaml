@@ -6,7 +6,7 @@
    unless `-w error` is given. Which ones are on: `-w SPEC` (repeatable)
    or MCAML_WARN, a comma-separated list applied left to right of
 
-     none | all | error | NAME | no-NAME
+     none | all | error | no-error | NAME | no-NAME
 
    Names, with their default:
      unused-variable    on   a `let` or pattern name never used
@@ -54,6 +54,7 @@ let configure (opt : string) (c : config) (spec : string) : config =
        | "none" -> { c with on = [] }
        | "all" -> { c with on = List.map snd names }
        | "error" -> { c with fatal = true }
+       | "no-error" -> { c with fatal = false }
        | _ ->
            let off = String.starts_with ~prefix:"no-" w in
            let n = if off then String.sub w 3 (String.length w - 3) else w in
@@ -131,11 +132,6 @@ let check_names (program : program) : t list =
 
 (* ---- definitions no entry reaches -------------------------------------- *)
 
-let rec commands (e : expr) : string list =
-  match e with
-  | Command c -> [c]
-  | e -> List.concat_map commands (sub_exprs e)
-
 (* Every name mentioned, bound or not: over-approximates uses, so a
    local with a function's name can only hide a warning. *)
 let rec mentions (e : expr) : S.t =
@@ -174,57 +170,113 @@ let check_definitions ~(entries : string list) (program : program) : t list =
 
 (* ---- commands that lose their executor across a pause ------------------- *)
 
-(* What a command needs from whoever runs it: "@s", "~", … — [None] if
-   nothing. An `execute` that sets the executor (`as`, `on`) or position
-   (`at`, `positioned`) itself needs nothing of that kind afterwards. *)
-let needs_context (cmd : string) : string option =
+(* What a command takes from whoever runs it, and what it passes on.
+   [ctx] says whether the executor / position it starts with is one the
+   program chose (true) or the ambient one, lost across a pause. *)
+type ctx = { who : bool; where : bool }
+
+let ambient = { who = false; where = false }
+
+let scan_command (ctx : ctx) (cmd : string) : string option * ctx =
   let words =
     String.split_on_char ' ' cmd |> List.filter (fun w -> w <> "") in
+  let words = match words with
+    | w :: rest when w.[0] = '/' ->
+        String.sub w 1 (String.length w - 1) :: rest
+    | ws -> ws in
+  let word_char c =
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    || (c >= '0' && c <= '9') || c = '_' in
   let has sub w =
     let n = String.length sub in
     let rec at i = i + n <= String.length w
                    && (String.sub w i n = sub || at (i + 1)) in
     at 0 in
-  let starts w c = w <> "" && w.[0] = c in
-  let rec scan ~free_text ~who ~where = function
-    | [] -> None
-    | ("as" | "on") :: sel :: rest ->
-        (match need ~free_text ~who ~where sel with
-         | Some n -> Some n
-         | None -> scan ~free_text ~who:true ~where rest)
-    | ("at" | "positioned") :: sel :: rest ->
-        (match need ~free_text ~who ~where sel with
-         | Some n -> Some n
-         | None -> scan ~free_text ~who ~where:true rest)
-    | "run" :: rest -> command ~who ~where rest
+  (* [@s] as a selector, not inside a word like mail@some.org *)
+  let selects sel w =
+    let n = String.length sel and len = String.length w in
+    let rec at i =
+      i + n <= len
+      && ((String.sub w i n = sel
+           && (i = 0 || not (word_char w.[i - 1]))
+           && (i + n = len || not (word_char w.[i + n])))
+          || at (i + 1)) in
+    at 0 in
+  let relative w = w <> "" && (w.[0] = '~' || w.[0] = '^') in
+  let number w =
+    w <> "" && (relative w || w.[0] = '-' || w.[0] = '.'
+                || (w.[0] >= '0' && w.[0] <= '9')) in
+  let need ?(text = false) c w =
+    if (not c.who) && selects "@s" w then Some "@s"
+    else if c.where then None
+    else if (not text) && relative w then Some (String.make 1 w.[0])
+    else if selects "@p" w then Some "@p"
+    else if selects "@n" w then Some "@n"
+    else if has "@" w && not (has "[x=" w || has ",x=" w) then
+      List.find_opt (fun k -> has ("[" ^ k) w || has ("," ^ k) w)
+        ["distance="; "dx="; "dy="; "dz="; "sort=nearest"; "sort=furthest"]
+    else None in
+  let first c ws = List.find_map (need c) ws in
+  (* Commands that act on their executor or position without naming it. *)
+  let implicit c ws =
+    match ws with
+    | ("tp" | "teleport") :: args
+      when (not c.who)
+           && (match args with [_] -> true | a :: _ -> number a | [] -> false)
+      -> Some "its executor"
+    | (["kill"] | ["clear"] | ["spawnpoint"] | ["gamemode"; _])
+      when not c.who -> Some "its executor"
+    | "trigger" :: _ when not c.who -> Some "its executor"
+    | (["summon"; _] | ["particle"; _]) when not c.where ->
+        Some "its position"
+    | _ -> None in
+  let rec take n = function
+    | x :: tl when n > 0 -> let a, b = take (n - 1) tl in (x :: a, b)
+    | l -> ([], l) in
+  (* `execute` subcommands, up to `run`. *)
+  let rec sub c ws =
+    let args n rest after =
+      let a, rest = take n rest in
+      match first c a with
+      | Some n -> (Some n, c)
+      | None -> sub after rest in
+    match ws with
+    | [] -> (None, c)
+    | "run" :: rest -> command c rest
+    | "as" :: rest -> args 1 rest { c with who = true }
+    | "on" :: _ when not c.who -> (Some "its executor", c)
+    | "on" :: rest -> args 1 rest c
+    | "at" :: rest -> args 1 rest { c with where = true }
+    | "positioned" :: "as" :: rest -> args 1 rest { c with where = true }
+    | "positioned" :: "over" :: _ when not c.where -> (Some "its position", c)
+    | "positioned" :: "over" :: rest -> args 1 rest c
+    | "positioned" :: rest -> args 3 rest { c with where = true }
+    | "rotated" :: "as" :: rest -> args 1 rest c
+    | "rotated" :: rest -> args 2 rest c
+    | "facing" :: "entity" :: rest -> args 2 rest c
+    | "facing" :: rest -> args 3 rest c
+    | "summon" :: _ when not c.where -> (Some "its position", c)
+    | "summon" :: rest -> args 1 rest { who = true; where = true }
     | w :: rest ->
-        (match need ~free_text ~who ~where w with
-         | Some n -> Some n
-         | None -> scan ~free_text ~who ~where rest)
-  and need ~free_text ~who ~where w =
-    if (not who) && has "@s" w then Some "@s"
-    else if where then None
-    else if (not free_text) && starts w '~' then Some "~"
-    else if (not free_text) && starts w '^' then Some "^"
-    else if has "@p" w then Some "@p"
-    else if has "@n" w then Some "@n"
-    else if has "distance=" w then Some "distance="
-    else None
-  (* `as`/`at` are subcommands only inside `execute`. *)
-  and command ~who ~where = function
-    | "execute" :: rest -> scan ~free_text:false ~who ~where rest
+        (match need c w with
+         | Some n -> (Some n, c)
+         | None -> sub c rest)
+  and command c = function
+    | "execute" :: rest -> sub c rest
+    | "return" :: "run" :: rest -> command c rest
     | ws ->
-        let free_text = match ws with
+        let text = match ws with
           | ("say" | "me" | "tellraw" | "title" | "msg" | "tell" | "w") :: _ ->
               true
           | _ -> false in
-        List.find_map (need ~free_text ~who ~where) ws
+        ((match List.find_map (need ~text c) ws with
+          | Some n -> Some n
+          | None -> implicit c ws), c)
   in
-  let words = match words with
-    | w :: rest when starts w '/' ->
-        String.sub w 1 (String.length w - 1) :: rest
-    | ws -> ws in
-  command ~who:false ~where:false words
+  command ctx words
+
+let needs_context (cmd : string) : string option =
+  fst (scan_command ambient cmd)
 
 (* The names X of `{k:"X"` resume records in a line. *)
 let resume_targets (line : string) : string list =
@@ -240,58 +292,43 @@ let resume_targets (line : string) : string list =
   go 0 []
 
 (* [files] is the scheduler's final output, so this follows the real
-   checkpoints: whatever a resume record leads to runs after a pause.
-   [owner] maps a file to the user function it came from. A command is
-   matched by its text; of several identical ones in a function the last
-   is reported. *)
-let check_executor ~(owner : string -> string option)
-    (program : program) (files : (string * string list) list) : t list =
-  let sites =
-    List.concat_map (function
-      | Fun (f, _, _, b) ->
-          List.filter_map (fun c ->
-            Option.map (fun need -> (c, f, need)) (needs_context c))
-            (commands b)
-      | _ -> []) program in
-  if sites = [] then [] else begin
-    let table = Hashtbl.create 64 in
-    List.iter (fun (n, lines) -> Hashtbl.replace table n lines) files;
-    let seen = Hashtbl.create 64 in
-    let rec visit n =
-      match Hashtbl.find_opt table n with
-      | Some lines when not (Hashtbl.mem seen n) ->
-          Hashtbl.add seen n ();
-          List.iter (fun l -> List.iter visit (Dfe.refs_of_cmd l)) lines
-      | _ -> () in
-    List.iter (fun (_, lines) ->
-      List.iter (fun l -> List.iter visit (resume_targets l)) lines) files;
-    let hit = Hashtbl.create 8 in
-    List.iter (fun (file, lines) ->
-      if Hashtbl.mem seen file then
+   checkpoints: whatever a resume record leads to runs after a pause,
+   with the ambient context lost. A function called under `execute as …
+   at … run function` keeps the context that line gives it. A line is
+   traced to its `cmd!` by its string's position (Codegen_cfg.wrap_line),
+   so equal commands elsewhere are not confused with it. *)
+let check_executor (files : (string * string list) list) : t list =
+  let table = Hashtbl.create 64 in
+  List.iter (fun (n, lines) -> Hashtbl.replace table n lines) files;
+  let seen = Hashtbl.create 64 and hit = Hashtbl.create 8 in
+  let rec visit ctx n =
+    match Hashtbl.find_opt table n with
+    | Some lines when not (Hashtbl.mem seen (n, ctx)) ->
+        Hashtbl.add seen (n, ctx) ();
         List.iter (fun line ->
-          let same =
-            List.filter (fun (c, _, _) -> String.ends_with ~suffix:c line)
-              sites in
-          let same = match owner file with
-            | Some f when List.exists (fun (_, g, _) -> g = f) same ->
-                List.filter (fun (_, g, _) -> g = f) same
-            | _ -> same in
-          let last = Hashtbl.create 4 in
-          List.iter (fun (c, f, need) -> Hashtbl.replace last (c, f) (c, need))
-            same;
-          Hashtbl.iter (fun _ (c, need) ->
-            Hashtbl.replace hit (Srcloc.loc_of_name c) need) last) lines)
-      files;
-    Hashtbl.fold (fun loc need acc ->
-      { kind = Lost_executor; loc;
-        msg = Printf.sprintf
-          "this command uses %s, but it can run after a pause, and then the \
-           server runs it from the world spawn instead of the player who \
-           started the run; run it before the long part, or tag the player \
-           and select them by tag" need } :: acc) hit []
-  end
+          let ctx =
+            match Srcloc.loc_of_name line with
+            | None -> ctx          (* the compiler's own: only guards *)
+            | Some loc ->
+                let need, after = scan_command ctx line in
+                Option.iter (Hashtbl.replace hit loc) need;
+                after in
+          List.iter (visit ctx) (Dfe.refs_of_cmd line)) lines
+    | _ -> () in
+  List.iter (fun (_, lines) ->
+    List.iter (fun l -> List.iter (visit ambient) (resume_targets l)) lines)
+    files;
+  Hashtbl.fold (fun loc need acc ->
+    { kind = Lost_executor; loc = Some loc;
+      msg = Printf.sprintf
+        "this command uses %s, but it can run after a pause, and then the \
+         server runs it from the world spawn instead of the player who \
+         started the run; run it before the long part, or tag the player \
+         and select them by tag" need } :: acc) hit []
 
 (* ---- reporting ----------------------------------------------------------- *)
+
+let enabled (c : config) (k : kind) : bool = List.mem k c.on
 
 let select (c : config) ~(top_file : string) (ws : t list) : t list =
   List.filter (fun w ->
@@ -300,11 +337,9 @@ let select (c : config) ~(top_file : string) (ws : t list) : t list =
         | Some l -> l.Srcloc.file = top_file
         | None -> false)) ws
   |> List.sort_uniq (fun a b ->
-       match a.loc, b.loc with
-       | Some x, Some y ->
-           let c = Srcloc.compare x y in
-           if c <> 0 then c else compare a b
-       | _ -> compare a b)
+       (* all in one file, so line and column order them *)
+       let key w = Option.map (fun l -> Srcloc.(l.line, l.col)) w.loc in
+       compare (key a, a) (key b, b))
 
 let to_string (w : t) : string =
   Printf.sprintf "warning: %s [%s]" w.msg (name_of w.kind)
