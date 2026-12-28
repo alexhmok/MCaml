@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "costlier",
+  "note": "equivalent, but runs more commands"
+}

@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "unset fails the test but reads as 0 in `add`",
+  "cost": false
+}

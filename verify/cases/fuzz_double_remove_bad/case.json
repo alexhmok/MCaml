@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "a repeated removal; index j+1 against j+1+1 (used to stop mc_finish with an error)"
+}

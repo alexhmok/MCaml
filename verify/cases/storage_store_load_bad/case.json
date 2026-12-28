@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "forgets that the store fails on an empty list (the load then stores 0)"
+}

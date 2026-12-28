@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "the scheduled function differs, and it runs outside this check"
+}

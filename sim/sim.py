@@ -6,6 +6,7 @@ macro substitution, tick_guard return, and frame-stack save/restore.
 """
 from __future__ import annotations
 
+import copy
 import math
 import os
 import re
@@ -920,6 +921,10 @@ def _compile_plain(cmd: str):
             macro_data = _single(world, sid, path)
             if type(macro_data) is not dict:
                 raise _CallFailed()
+            # The arguments are substituted when the call starts: a write to
+            # the record inside the callee must not reach its later lines.
+            macro_data = {k: copy.deepcopy(v) if type(v) in (dict, list) else v
+                          for k, v in macro_data.items()}
             run_function(world, fname, depth + 1, macros=macro_data)
             return _call_result(world)
         return op

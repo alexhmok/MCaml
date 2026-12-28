@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "the result of a call inside a nested execute is not modelled"
+}

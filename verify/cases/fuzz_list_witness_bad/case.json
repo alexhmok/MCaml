@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "the difference shows only for some initial lists, which bv_decide does not fix"
+}

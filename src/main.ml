@@ -1082,6 +1082,17 @@ let () =
     Layout.register_root globals_files;
     Layout.register_shared dispatch_files;
     let all_files = all_files @ globals_files @ dispatch_files in
+    (* MCAML_REWRITES: before the scheduling passes, which must see them. *)
+    let all_files =
+      match Rewrites.from_env () with
+      | [] -> all_files
+      | rs ->
+          (* A static trip count describes the original loop file. *)
+          static_trips := List.filter (fun (f, _) ->
+            not (List.mem_assoc f rs || List.mem_assoc (f ^ "__body") rs))
+            !static_trips;
+          Rewrites.apply rs all_files
+    in
 
     let final_files = split_and_guard all_files guarded_funs in
     let final_files = dedupe_files final_files in

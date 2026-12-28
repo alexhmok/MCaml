@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "$r1 is set on both arms of the branch, so testing it is safe",
+  "cost": false
+}

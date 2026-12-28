@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "the same rewrite of a parameter: callers set it",
+  "cost": false
+}

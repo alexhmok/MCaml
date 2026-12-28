@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "writes a register the reference leaves alone: a caller may keep a live value there (call windows)"
+}

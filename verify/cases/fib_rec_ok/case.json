@@ -1,0 +1,5 @@
+{
+  "fn": "fib",
+  "expect": "proved",
+  "note": "recursive fib, the sum's operands swapped: proved for every recursion depth by the oracle rule (`BodyEq` on the recursive body)"
+}

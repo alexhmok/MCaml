@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "fuzz seed 100730: two ranges cover every value but not an unset score",
+  "cost": false
+}

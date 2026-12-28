@@ -1,5 +1,5 @@
 {
   "fn": "f",
   "expect": "unsupported",
-  "note": "macro lines are outside the stage-1 subset"
+  "note": "a macro argument used as a score value (not a list index) is outside the supported subset"
 }

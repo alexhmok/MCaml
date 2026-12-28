@@ -1,0 +1,5 @@
+{
+  "fn": "f_call1",
+  "expect": "refuted",
+  "note": "a save/restore helper runs in its caller's frame: its registers are results"
+}

@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "an unset $init acts like 0 here",
+  "cost": false
+}
