@@ -291,6 +291,27 @@ def main() -> int:
         ok &= expect_in_order("frames across frameless helpers", out, [
             "#1  walk", "n = 18",
             "#2  walk", "m = 46", "#3  walk", "m = 39"])
+
+        # A non-tail closure call: under the scheduler it goes through a
+        # `__w<N>` file, which must not hide the caller's frame.
+        cl = os.path.join(work, "cl")
+        src = os.path.join(work, "ntc.mcaml")
+        with open(src, "w") as fh:
+            fh.write("""\
+fun ntc(n: int, acc: int, flag: bool): int =
+  if n <= 0 then
+    acc + 0
+  else
+    let next = if n % 2 = 0 then (fun (m: int) -> ntc(m, acc + n, false))
+               else (fun (m: int) -> ntc(m, acc - 1, true)) in
+    let z = if flag then next(n - 1) + n else 4 in
+    if flag then z * 2 else z
+""")
+        compile_(src, cl)
+        out = drive(cl, ["ntc", "1", "0", "1"], [
+            "break ntc.mcaml:3", "run", "bt", "up", "info locals", "c"])
+        ok &= expect_in_order("caller of a closure", out, [
+            "#1  ntc at ntc.mcaml:7", "n = 1", "ntc returned $ret = 0"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("PASS debugger scripted sessions" if ok else "FAIL debugger")

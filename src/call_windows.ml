@@ -32,7 +32,7 @@
    reach, itself included. Reserved slots never get here (codegen
    filters them first).
 
-   MCAML_NO_CALL_WINDOWS=1 restores the old allocation byte-for-byte
+   MCAML_NO_CALL_WINDOWS=1 restores the old allocation
    (main.ml then also keeps its old per-function optimize->codegen
    interleaving). Not tied to MCAML_O0: like mutual tail calls it changes
    the runtime calling convention, not the optimization level. *)

@@ -64,8 +64,7 @@
    mcaml:apply …`: recursion that passes a continuation or a callback
    then needs no frame per level either.
 
-   MCAML_NO_MUTUAL_TAIL=1 disables the pass (byte-identical to the
-   pre-3a output). It is deliberately NOT tied to MCAML_O0: like TCO it
+   MCAML_NO_MUTUAL_TAIL=1 disables the pass. It is deliberately NOT tied to MCAML_O0: like TCO it
    decides whether deep recursion fits in the command chain at all, so
    it is a runtime-model choice rather than an optimization. *)
 
