@@ -124,6 +124,52 @@ let pub_funs : (string * Srcloc.t) list ref = ref []
 let rec strip_loc (e : expr) : expr =
   match e with Loc (_, e) -> strip_loc e | e -> e
 
+(* Run [f], attributing an error it raises to [e]'s own position: its
+   [Loc], or the name itself for a variable. Other atoms have none, so
+   the enclosing location applies. *)
+let at_expr (e : expr) (f : unit -> 'a) : 'a =
+  match e with
+  | Loc (l, _) -> Srcloc.with_loc l f
+  | Var x | App (x, _) -> Srcloc.at_name x f
+  | _ -> f ()
+
+(* The expression whose value [e] returns: past lets and sequences.
+   Stops at the last one that has a position. *)
+let rec tail_expr (e : expr) : expr =
+  match strip_loc e with
+  | Let (_, _, b) | Seq (_, b) ->
+      (match tail_expr b with
+       | Loc _ | Var _ as t -> t
+       | _ -> e)
+  | _ -> e
+
+(* Direct subexpressions, in source order. *)
+let sub_exprs (e : expr) : expr list =
+  match e with
+  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
+  | Command _ | Unit | Nil -> []
+  | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
+  | Let (_, a, b) -> [a; b]
+  | If (a, b, c) | Index2 (a, b, c) | IndexSet1 (a, b, c)
+  | For (_, a, b, c) -> [a; b; c]
+  | IndexSet2 (a, b, c, d) -> [a; b; c; d]
+  | App (_, es) | Array es | Tuple es | Closure (_, es) -> es
+  | Ref a | Deref a | Region (_, a) | Field (a, _) | Loc (_, a)
+  | Lambda (_, a) -> [a]
+  | Record fs -> List.map snd fs
+  | Match (a, arms) -> a :: List.map snd arms
+
+(* Every subexpression satisfying [p] with its location, preorder. *)
+let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
+  let rec go loc e =
+    match e with
+    | Loc (l, e) -> go (Some l) e
+    | e ->
+        (if p e then [(e, loc)] else [])
+        @ List.concat_map (go loc) (sub_exprs e)
+  in
+  go None e
+
 (* Remove every location wrapper, recursively (tests compare AST shapes). *)
 let rec strip_locs (e : expr) : expr =
   let r = strip_locs in

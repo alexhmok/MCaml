@@ -465,6 +465,24 @@ Disabling tick safety is only appropriate for simulator runs or
 programs you know terminate quickly — an unguarded hot loop can freeze
 a real server for the duration of the computation.
 
+### Warnings
+
+Warnings go to stderr as `file:line:col: warning: … [name]`. They don't
+change the output or, unless you ask, the exit code. Included files are
+not checked, and a name starting with `_` is never reported.
+
+| Name | Default | Reported |
+| --- | --- | --- |
+| `unused-variable` | on | A `let` or pattern name that is never used. |
+| `unused-definition` | on | With entry points (`pub fun`, `-e`): a function or val none of them reaches. |
+| `lost-executor` | on | A `cmd!` that needs `@s`, `~`, `^` or a nearest-player selector but can run after a pause, when the server runs it instead of the player. Whether a run pauses depends on how long it takes, so such code can work on small inputs only. |
+| `unused-parameter` | off | A parameter that is never used. |
+| `shadowing` | off | A name that hides an earlier local of the same name. |
+
+`-w SPEC` (or `MCAML_WARN=SPEC`) changes the set: a comma-separated list
+of `none`, `all`, `NAME`, `no-NAME`, and `error`, which makes any warning
+stop the build with exit code 2 (`no-error` undoes it). For example `-w all,no-shadowing,error`.
+
 ### Diagnostics
 
 All dumps go to stderr; compilation output is unaffected.

@@ -82,9 +82,36 @@ def canary_hash(outdir: str) -> str:
 # (pins source locations: "<stdin>:<line>:<col>:"), or a list of
 # substrings, one per expected stderr line, in order.
 BROKEN = [
+    # 1a: a variable is reported where it is written, an argument or
+    # condition of the wrong type at itself, not at the enclosing call.
+    ("undefined variable", b"fun f (x: int) : int =\n  x + 2 * (3 + bb)\n",
+     "<stdin>:2:16: Type Error: Undefined variable: bb"),
+    ("argument type", b"fun g (a: int, b: bool) : int = a\n"
+     b"fun f (x: int) : int =\n  g(x, x)\n",
+     "<stdin>:3:8: Type Error: App g: arg type mismatch"),
+    ("returned value", b"fun f (x: int) : bool =\n  let y = x in\n  y\n",
+     "<stdin>:3:3: Type Error: fun f: declared return type"),
+    ("duplicate type", b"type t = A\ntype t = B\n",
+     "<stdin>:2:6: Type Error: duplicate type declaration: t"),
+    ("returned literal", b"fun g (n: int) : int =\n  cmd! \"say hi\"; true\n",
+     "<stdin>:1:5: Type Error: fun g: declared return type"),
+    ("second region is the bad one",
+     b"type box = Box of int\nfun f (n: int) : int =\n"
+     b"  let a = region (fun () -> n + 1) in\n"
+     b"  let b = region (fun () -> Box(n)) in\n"
+     b"  match b with Box(k) -> a + k\n",
+     "<stdin>:4:11: in function 'f': a region (fun () -> ...) cannot return"),
+    ("one of two array_makes",
+     b"fun f (k: int) : int =\n  let n = 4 in\n"
+     b"  let a = array_make(n, 0) in\n  let b = array_make(k, 0) in\n"
+     b"  array_get(a, 0) + array_get(b, 0)\n",
+     "<stdin>:1:5: in function 'f': array_make(n, 0) needs"),
+    ("capitalized function", b"fun Foo () : int = 1\n",
+     "<stdin>:1:5: top-level fun 'Foo'"),
     ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
     ("parse error", b"fun f (x: int : int = x\n", "<stdin>:1:15: Parser Error"),
-    ("reserved name", b"fun init () : int = 1\n", None),
+    ("reserved name", b"fun init () : int = 1\n",
+     "<stdin>:1:5: mcaml: function name 'init' is reserved"),
     ("bad val RHS", b"val g = 3\n",
      "global val 'g': a top-level val must be an array literal"),
     ("unbound function", b"fun f (x: int) : int =\n  1 + g(x)\n",
@@ -102,7 +129,7 @@ BROKEN = [
      "<stdin>:2:7: float literal 100000 is out of range"),
     ("array_make init", b"fun f () : int =\n  let a = array_make(3, 1) in "
      b"array_get(a, 0)\n",
-     "<stdin>:2:3: array_make(n, v): only the initial value 0"),
+     "<stdin>:2:11: array_make(n, v): only the initial value 0"),
     ("array_make unbound",
      b"fun g (a: darr) : int = 0\nfun f () : int = g(array_make(3, 0))\n",
      "<stdin>:2:20: array_make(...) must be bound directly with let"),
@@ -111,18 +138,18 @@ BROKEN = [
      "in function 'f': array_make(n, 0) needs an integer literal length"),
     ("array alias", b"fun f () : int =\n  let a = [| 1; 2 |] in let b = a in "
      b"b[0]\n",
-     "<stdin>:2:39: a[i]: 'b' does not name an array literal or array "
+     "<stdin>:2:38: a[i]: 'b' does not name an array literal or array "
      "parameter"),
     ("unnamed array index",
      b"fun f () : int = let a = [| 1 |] in (if true then a else a)[0]\n",
-     "<stdin>:1:60: a[i]: only a named array can be indexed"),
+     "<stdin>:1:38: a[i]: only a named array can be indexed"),
     ("array literal returned",
      b"fun g () : arr[int, 2] = [| 1; 2 |]\nfun f () : int = 0\n",
      "<stdin>:1:26: an array literal must be bound with let"),
     ("lambda captures array",
      b"fun f () : int =\n  let a = [| 1; 2 |] in\n"
      b"  let g = fun (i: int) -> a[i] in g(0)\n",
-     "<stdin>:3:11: a lambda in 'f' uses the array 'a' from its "
+     "<stdin>:3:27: a lambda in 'f' uses the array 'a' from its "
      "surroundings"),
     ("call through unknown local",
      b"fun f () : int =\n  let g = fun (x: int) -> fun (y: int) -> x + y in\n"
@@ -131,7 +158,7 @@ BROKEN = [
      "function it holds"),
     ("deref non-name",
      b"fun f () : int = let r = ref 1 in !(if true then r else r)\n",
-     "<stdin>:1:35: `!` can only be applied to a name bound by"),
+     "<stdin>:1:37: `!` can only be applied to a name bound by"),
     ("assign non-name",
      b"fun f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
      "the left side of `:=` must be a name bound by"),
@@ -169,14 +196,14 @@ BROKEN = [
      "for-loop body or a lambda"),
     ("named array as matrix row",
      b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n",
-     "<stdin>:1:37: array literal element 's' is itself an array"),
+     "<stdin>:1:48: array literal element 's' is itself an array"),
     ("named array as second matrix row",
      b"fun f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
-     "<stdin>:1:37: array literal element 'r' is itself an array"),
+     "<stdin>:1:57: array literal element 'r' is itself an array"),
     ("user name containing __",
      b"fun foo__bar (x: int) : int =\n  let a = [| 1 |] in "
      b"let g = fun (i: int) -> a[i] in g(0)\n",
-     "<stdin>:2:30: a lambda in 'foo__bar' uses the array 'a'"),
+     "<stdin>:2:46: a lambda in 'foo__bar' uses the array 'a'"),
     # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
     # parameter is typed by HM, not as `int`. These compiled before: the
     # call's result (really bool) was used as an int.
@@ -210,7 +237,7 @@ BROKEN = [
      b"  for i = 0 to n do if f(x) then r := !r + 1 else () done; !r\n"
      b"fun main () : int =\n  cntp(fun (y: int) -> y > 1, 5, 3)\n"
      b"  + 10 * cntp(fun (b: bool) -> b, true, 2)\n",
-     "<stdin>:6:10: Type Error: App cntp: arg type mismatch"),
+     "<stdin>:6:15: Type Error: App cntp: arg type mismatch"),
     ("calling a non-function local",
      b"fun f () : int = let x = 1 in x(2)\n",
      "<stdin>:1:31: Type Error: 'x' is not a function, it has type int"),
@@ -225,7 +252,7 @@ BROKEN = [
      b"fun e () : int = d(1) + d(true) + a(1)\n"
      b"fun g () : int = a(true)\n",
      ["<stdin>:1:26: Type Error: Type mismatch",
-      "<stdin>:4:3: Type Error: If condition must be Bool",
+      "<stdin>:4:6: Type Error: If condition must be Bool",
       "<stdin>:6:18: Type Error: unbound function 'undefined_fn'",
       "<stdin>:7:15: Type Error: Type mismatch",
       "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
@@ -234,14 +261,14 @@ BROKEN = [
      b"fun g () : int = let r = ref 1 in !(if true then r else r)\n"
      b"fun h () : int = 1\n"
      b"fun k (n: int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
-     ["<stdin>:1:54: a[i]: 'b' does not name an array",
-      "<stdin>:2:35: `!` can only be applied to a name",
+     ["<stdin>:1:53: a[i]: 'b' does not name an array",
+      "<stdin>:2:37: `!` can only be applied to a name",
       "<stdin>:5:15: float literal 100000 is out of range"]),
     ("no follow-on through a forward call",
      b"fun a (x) = b(x)\n"
      b"fun b (y) = let z = y + 1 in if y then 1 else 2\n"
      b"fun c () : int = a(true)\n",
-     ["<stdin>:2:30: Type Error: If condition must be Bool"]),
+     ["<stdin>:2:33: Type Error: If condition must be Bool"]),
     ("no follow-on through mutual recursion",
      b"fun ev (n) = if n = 0 then true else od(n - 1)\n"
      b"fun od (n) = if n = 0 then false else ev(n - 1) + true\n"
@@ -273,8 +300,8 @@ BROKEN = [
     ("alpha errors in several defs",
      b"fun f (p: int * int) : int = let (a, a) = p in a\n"
      b"fun g (p: int * int) : int = let (b, b) = p in b\n",
-     ["<stdin>:1:30: pattern binds variable 'a' more than once",
-      "<stdin>:2:30: pattern binds variable 'b' more than once"]),
+     ["<stdin>:1:38: pattern binds variable 'a' more than once",
+      "<stdin>:2:38: pattern binds variable 'b' more than once"]),
 ]
 
 # Programs that once reached an `internal error:` (or a crash) although
@@ -288,6 +315,104 @@ NO_INTERNAL = [
     ("matrix row via alias",
      b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n"),
 ]
+
+
+# PRODUCTION_PLAN 1e: (label, source, extra arguments, one substring per
+# expected warning line, in order). Exit 0 unless `error` is asked for.
+WARN_LOOP = (b"fun loop (i: int, n: int, a: int) : int =\n"
+             b"  if i > n then a else loop(i + 1, n, a + i)\n")
+WARNINGS = [
+    ("unused let and pattern names",
+     b"fun f (x: int) : int =\n  let a = 1 in\n  let (b, _c) = (x, 2) in 3\n",
+     [], ["<stdin>:2:7: warning: 'a' is never used",
+          "<stdin>:3:8: warning: 'b' is never used"]),
+    ("uses count wherever they are",
+     b"fun f (x: int) : int =\n  let r = ref 0 in\n  let g = fun (y: int) -> y "
+     b"+ x in\n  for i = 0 to 3 do r := 1 done;\n  g(1)\n", [], []),
+    ("off by default", b"fun f (x: int, y: int) : int = let x = 1 in x\n", [], []),
+    ("all", b"fun f (x: int, y: int) : int = let x = 1 in x\n", ["-w", "all"],
+     ["<stdin>:1:8: warning: parameter 'x' is never used",
+      "<stdin>:1:16: warning: parameter 'y' is never used",
+      "<stdin>:1:36: warning: 'x' hides an earlier 'x'"]),
+    ("none", b"fun f () : int = let a = 1 in 2\n", ["-w", "none"], []),
+    ("one off", b"fun f () : int = let a = 1 in 2\n",
+     ["-w", "no-unused-variable"], []),
+    ("unused definitions",
+     b"pub fun f () : int = g()\nfun g () : int = 1\nfun h () : int = 2\n"
+     b"val t = [| 1 |]\n", [],
+     ["<stdin>:3:5: warning: function 'h' is not used by any entry",
+      "<stdin>:4:5: warning: val 't' is not used by any entry"]),
+    ("no entry set, no unused definitions",
+     b"fun g () : int = 1\nfun h () : int = 2\n", [], []),
+    # Only what can run after the pause: not the lines before the loop,
+    # not an `execute` that sets its own executor and position.
+    ("lost executor", WARN_LOOP +
+     b"fun bye () : unit = cmd! \"tellraw @s 1\"\n"
+     b"fun f (n: int) : int =\n"
+     b"  cmd! \"say start @s\"; cmd! \"setblock ~ ~ ~ stone\";\n"
+     b"  let r = loop(1, n, 0) in\n"
+     b"  cmd! \"execute as @a at @s run playsound a master @s ~ ~ ~\";\n"
+     b"  cmd! \"say ~ done\";\n"
+     b"  cmd! \"setblock ~ ~ ~ stone\"; bye(); r\n", [],
+     ["<stdin>:3:26: warning: this command uses @s",
+      "<stdin>:9:8: warning: this command uses ~"]),
+    ("a longer command ending the same way", WARN_LOOP +
+     b"fun f (n: int) : int =\n  cmd! \"tp @s 0 100 0\";\n"
+     b"  let r = loop(1, n, 0) in\n"
+     b"  cmd! \"execute as @a[tag=me] run tp @s 0 100 0\"; r\n", [], []),
+    ("called under execute as/at", WARN_LOOP +
+     b"fun lift () : unit = cmd! \"tp @s ~ ~1 ~\"\n"
+     b"fun f (n: int) : int =\n  let r = loop(1, n, 0) in\n"
+     b"  cmd! \"execute as @a[tag=me] at @s run function mcaml:lift\"; r\n",
+     [], []),
+    ("same text in another function", WARN_LOOP +
+     b"fun f (n: int) : int =\n  cmd! \"say @s\";\n"
+     b"  let r = loop(1, n, 0) in r\n"
+     b"fun hello () : unit = cmd! \"say @s\"\n"
+     b"fun g (n: int) : int =\n  let r = loop(1, n, 0) in hello(); r\n",
+     [], ["<stdin>:6:28: warning: this command uses @s"]),
+    ("same text in both branches", WARN_LOOP +
+     b"fun f (n: int) : int =\n"
+     b"  if n > 3 then (let r = loop(1, n, 0) in cmd! \"say @s\"; r)\n"
+     b"  else (cmd! \"say @s\"; n)\n",
+     [], ["<stdin>:4:48: warning: this command uses @s"]),
+    ("same text after each of two pauses", WARN_LOOP +
+     b"fun f (n: int) : int =\n"
+     b"  let r = loop(1, n, 0) in cmd! \"say @s\";\n"
+     b"  let q = loop(1, n, 1) in cmd! \"say @s\"; r + q\n",
+     [], ["<stdin>:4:33: warning: this", "<stdin>:5:33: warning: this"]),
+    ("no pause, no lost executor",
+     b"fun f (n: int) : int = cmd! \"say @s\"; n + 1\n", [], []),
+]
+
+
+def check_warnings() -> bool:
+    outdir = os.path.join(ROOT, "warnings")
+    ok = True
+    legacy = os.environ.get("MCAML_YIELD_UNWIND") == "0"
+    for label, src, args, want in WARNINGS:
+        if legacy and any("this command" in w or w.endswith(": this")
+                          for w in want):
+            continue    # follows the scheduler's checkpoints
+        for fatal in (False, True):
+            wipe(outdir)
+            r = subprocess.run(
+                ["./mcaml", "-o", outdir, *args]
+                + (["-w", "error"] if fatal else []),
+                input=src, capture_output=True)
+            lines = [l for l in r.stderr.decode().splitlines()
+                     if "warning: " in l]
+            rc = 2 if fatal and want else 0
+            if (r.returncode != rc or len(lines) != len(want)
+                    or any(w not in l for w, l in zip(want, lines))
+                    or bool(mcfunctions(outdir)) != (rc == 0)):
+                print(f"FAIL warnings ({label}, error={fatal}): "
+                      f"rc={r.returncode}, got {lines!r}")
+                ok = False
+    wipe(outdir)
+    if ok:
+        print(f"PASS warnings ({len(WARNINGS)} programs)")
+    return ok
 
 
 def check_error_exits() -> bool:
@@ -359,6 +484,7 @@ def main() -> int:
 
 def run_all() -> bool:
     ok = check_error_exits()
+    ok = check_warnings() and ok
     for sources, label, checker in SUITES:
         outdir = os.path.join(ROOT, label)
         # Wipe stale output so files removed by a compiler change can't

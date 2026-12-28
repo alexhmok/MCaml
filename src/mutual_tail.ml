@@ -58,8 +58,13 @@
    is called from this function's own caller. [$ret] is written by the
    callee, as before.
 
-   MCAML_NO_MUTUAL_TAIL=1 disables the pass (byte-identical to the
-   pre-3a output). It is deliberately NOT tied to MCAML_O0: like TCO it
+   A tail call through a closure ([IApply] in the same position) becomes
+   [TTail (Cfg.apply_target, closure :: args)] under the same rules and
+   is emitted as the usual staging plus `return run function
+   mcaml:apply …`: recursion that passes a continuation or a callback
+   then needs no frame per level either.
+
+   MCAML_NO_MUTUAL_TAIL=1 disables the pass. It is deliberately NOT tied to MCAML_O0: like TCO it
    decides whether deep recursion fits in the command chain at all, so
    it is a runtime-model choice rather than an optimization. *)
 
@@ -103,11 +108,11 @@ let has_reachable_self_tail (cfg : cfg_func) : bool =
     && (match b.term with TTail (f, _) -> f = cfg.fname | _ -> false))
     cfg.blocks
 
-(* Split [instrs] at its LAST ICall: Some (before, call, after). *)
+(* Split [instrs] at its LAST ICall / IApply: Some (before, call, after). *)
 let split_last_call (instrs : instr list) =
   let rec go before_rev = function
     | [] -> None
-    | (ICall _ as c) :: rest ->
+    | (ICall _ | IApply _ as c) :: rest ->
         (match go (c :: before_rev) rest with
          | Some r -> Some r
          | None -> Some (List.rev before_rev, c, rest))
@@ -129,21 +134,28 @@ let run ~(fn_table : (string, cfg_func) Hashtbl.t) ?(epilogue = false)
   else
     Array.iter (fun (b : block) ->
       if block_is_reachable cfg b then
+        let tail_ok d_opt after =
+          (d_opt = None || d_opt = Some "$ret")
+          && (match scan_tail ["$ret"] after with
+              | Some held -> reaches_ret_with cfg [b.label] held b.term
+              | None -> false) in
+        let rewrite before after target args =
+          (* Keep the trailing markers (debug builds only) ahead of the
+             dispatch; the dropped copies are dead. *)
+          let marks = List.filter (function IMark _ -> true | _ -> false) after in
+          List.iter (fun s ->
+            let sb = cfg.blocks.(s) in
+            sb.preds <- List.filter (fun p -> p <> b.label) sb.preds)
+            (succs b.term);
+          b.instrs <- before @ marks;
+          b.term <- TTail (target, args) in
         match split_last_call b.instrs with
         | Some (before, ICall (d_opt, g, args), after)
-          when (d_opt = None || d_opt = Some "$ret")
-               && callee_ok fn_table cfg.fname g (List.length args) ->
-            (match scan_tail ["$ret"] after with
-             | Some held when reaches_ret_with cfg [b.label] held b.term ->
-                 (* Keep the trailing markers (debug builds only) ahead of
-                    the dispatch; the dropped copies are dead. *)
-                 let marks = List.filter (function IMark _ -> true | _ -> false) after in
-                 List.iter (fun s ->
-                   let sb = cfg.blocks.(s) in
-                   sb.preds <- List.filter (fun p -> p <> b.label) sb.preds)
-                   (succs b.term);
-                 b.instrs <- before @ marks;
-                 b.term <- TTail (g, args)
-             | _ -> ())
+          when callee_ok fn_table cfg.fname g (List.length args)
+               && tail_ok d_opt after ->
+            rewrite before after g args
+        | Some (before, IApply (d_opt, cl, args), after)
+          when tail_ok d_opt after ->
+            rewrite before after apply_target (cl :: args)
         | _ -> ())
       cfg.blocks

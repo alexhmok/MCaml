@@ -229,6 +229,23 @@ let slots_live_across_call
     live []
   |> List.sort compare
 
+(* Inside a guarded block every guard condition's value is known: 1 for
+   an `if`, 0 for an `unless` (booleans are 0/1). A saved slot that is
+   one of them is set again after the call — one command instead of a
+   save and a restore through the frame. Returns (slots that still need
+   the frame, slots with their known values). *)
+let no_guard_remat = pass_disabled "MCAML_NO_GUARD_REMAT"
+
+let split_known (prefix : (vreg * polarity) list) (slots : string list)
+  : string list * (string * int) list =
+  if no_guard_remat then (slots, [])
+  else
+    List.partition_map (fun s ->
+      match List.assoc_opt s prefix with
+      | Some Pos -> Right (s, 1)
+      | Some Neg -> Right (s, 0)
+      | None -> Left s) slots
+
 (* 3b: a call that needed a save/restore helper before slot windows but
    needs no save now. If it is guarded it still goes through a frameless
    [_callN] helper holding just the dispatch (param sets + call), as the
@@ -249,8 +266,9 @@ let frameless_helper (st : state) (prefix : (vreg * polarity) list)
    live-across set. *)
 (* A region's result must be copied out of its arena; only primitives
    and int lists have a copy walker. *)
-let region_ret_msg (st : state) (ty : string) : string =
-  Printf.sprintf
+let region_ret_error (st : state) (ty : string) =
+  Srcloc.at_site (Printf.sprintf "region in %s: %s" st.cfg.fname ty) @@ fun () ->
+  failwith @@ Printf.sprintf
     "in function '%s': a region (fun () -> ...) cannot return a value \
      of type %s — only int, bool, unit and int list results can leave a \
      region; reduce the result to one of those inside the region"
@@ -288,7 +306,10 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
         push_cmds st prefix (cmd_tail_jump f args)
       else begin
         let helper = fresh_helper_name st in
-        add_helper st helper (cmd_call_helper_body_narrow ~slots ~target:f ~args);
+        let slots, known = split_known prefix slots in
+        add_helper st helper
+          (cmd_call_helper_body ~slots ~known
+             ~call_cmds:(cmd_tail_jump f args));
         push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
       end;
       if st.recursive_call f then mark_last_hot st;
@@ -319,6 +340,7 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       st.heap_set_pools <- cons_uniq p st.heap_set_pools;
       push_cmds st prefix (cmd_heap_set p base idx v)
   | IHeapAlloc _ ->
+      Srcloc.at_site ("array_make in " ^ st.cfg.fname) @@ fun () ->
       failwith
         (Printf.sprintf
            "in function '%s': array_make(n, 0) needs an integer literal \
@@ -349,7 +371,10 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
         push_cmds st prefix (cmd_apply cl args)
       else begin
         let helper = fresh_helper_name st in
-        add_helper st helper (cmd_apply_helper_body ~slots ~cl ~args);
+        let slots, known = split_known prefix slots in
+        add_helper st helper
+          (cmd_call_helper_body ~slots ~known
+             ~call_cmds:(cmd_apply cl args));
         push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
       end;
       push_ret_copy st prefix d_opt
@@ -397,14 +422,13 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
                 st.emit_cons_tail <- true;
                 push_cmds st prefix (cmd_region_exit_list_int k r))
        | Ast.TArrDyn _ ->
-           failwith (region_ret_msg st "darr")
+           region_ret_error st "darr"
        | Ast.TAdt _ ->
            (* Phase D / D5 settled decision: no generic tag-preserving
               deep-copy walker yet. Same v1 posture as TArrDyn. *)
-           failwith (region_ret_msg st (Typing_unify.string_of_typ ret_typ))
+           region_ret_error st (Typing_unify.string_of_typ ret_typ)
        | _ ->
-           failwith
-             (region_ret_msg st (Typing_unify.string_of_typ ret_typ)))
+           region_ret_error st (Typing_unify.string_of_typ ret_typ))
 
 (* Lower a terminator. Only [TTail] produces commands; the others are
    structural and get emitted as nothing.
@@ -442,7 +466,10 @@ let emit_term (st : state) (prefix : (vreg * polarity) list) (t : terminator) : 
          frame, which also stops mid-loop tick_guard yields from
          replaying every ancestor's exit arm during unwind. *)
       let cmds =
-        match List.rev (cmd_tail_jump target args) with
+        let jump = match args with
+          | cl :: args when f = apply_target -> cmd_apply cl args
+          | _ -> cmd_tail_jump target args in
+        match List.rev jump with
         | dispatch :: rest_rev ->
             List.rev (("return run " ^ dispatch) :: rest_rev)
         | [] -> []
@@ -572,9 +599,14 @@ let writes_slot (inner : string) (slot : vreg) : bool =
       "players remove "; "players reset ";
       "store result score "; "store success score " ]
 
+(* A `cmd!`'s line keeps the position of its source text, so that
+   Warn.check_executor can point at it. *)
+let wrap_line prefix (s : string) : string =
+  Srcloc.rename_use ~src:s (wrap_cmd prefix s)
+
 let render_flat (entries : entry list) : string list =
   List.map (function
-    | Cmd (g, s, _) -> wrap_cmd (build_guard_prefix g) s
+    | Cmd (g, s, _) -> wrap_line (build_guard_prefix g) s
     | Mark s -> s) entries
 
 let outline_arms (st : state) (entries : entry list) : string list =
@@ -611,7 +643,7 @@ let outline_arms (st : state) (entries : entry list) : string list =
     | [] -> []
     | ([], e) :: rest ->
         let line = match e with
-          | Cmd (_, s, _) -> wrap_cmd (build_guard_prefix extra) s
+          | Cmd (_, s, _) -> wrap_line (build_guard_prefix extra) s
           | Mark s -> s in
         line :: render extra rest
     | ((g1 :: _), _) :: _ ->

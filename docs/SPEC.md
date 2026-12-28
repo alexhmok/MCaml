@@ -29,6 +29,7 @@ If you change a rule, change its test in the same commit.
 | `CF:name` | `scripts/tests/test_closure_flow.mcaml` | `tools/sim_check_closure_flow.py` |
 | `RG:name` | `scripts/tests/regression_optimizer_closures.mcaml` | `tools/sim_check_regression.py` |
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
+| `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
 | `U:file/"case"` | alcotest case `"case"` in `test/file.ml` | `dune test` |
@@ -677,8 +678,11 @@ for ADTs/tuples/records); constructor tags are decl-order indices.
 `param_N`. Physical `$rN` slots are shared, so a non-tail call whose
 caller has live slots goes through a per-call-site helper
 `<f>_call<N>.mcfunction` that pushes the live `$rN` onto
-`mcaml:stk frames`, calls, restores and pops. Self tail calls are
-`return run function mcaml:<f>` (requires Minecraft 1.20.5+).
+`mcaml:stk frames`, calls, restores and pops; a branch condition around
+the call is set to its known value instead. Tail calls, to the function
+itself, to another function or through a closure, push no frame: they are
+`return run function …` (requires Minecraft 1.20.5+). `MT:hop_deep`,
+`MT:known_conds_test`,
 `S:t16_fib_nontail`, `ST:S7`, `U:test_codegen_cfg/"self-TTail emits return run"`.
 *The frame layout is unpinned.*
 

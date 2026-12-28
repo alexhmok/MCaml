@@ -215,7 +215,9 @@ let publish uri lines (diags : Analysis.diagnostic list) =
               ("diagnostics",
                `List (List.map (fun (d : Analysis.diagnostic) ->
                  `Assoc [ ("range", json_range lines d.range);
-                          ("severity", `Int 1);
+                          ("severity",
+                           `Int (match d.severity with
+                                 | Error -> 1 | Warning -> 2));
                           ("source", `String "mcaml");
                           ("message", `String d.message) ]) diags)) ])
 
@@ -227,7 +229,8 @@ let update uri text =
          so a bug never takes the server down. *)
       { Analysis.diagnostics =
           [ { range = { l0 = 0; c0 = 0; l1 = 0; c1 = 1 };
-              message = "mcaml-lsp: analysis failed: " ^ Printexc.to_string e } ];
+              message = "mcaml-lsp: analysis failed: " ^ Printexc.to_string e;
+              severity = Error } ];
         occurrences = []; types = Hashtbl.create 1;
         toplevel = Hashtbl.create 1 }
   in
