@@ -25,6 +25,7 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LEGACY = os.environ.get("MCAML_YIELD_UNWIND") == "0"
 REPL = os.path.join(REPO, "tools", "repl.py")
 
 LIB = """\
@@ -191,7 +192,8 @@ cmd! "schedule function mcaml:later 1t"; 7
         "error: still running after 40 ticks (--max-ticks); evaluation stopped",
         "[say] between",
         "(note: yielded across ...",
-        "- : int = 60005",
+        # The legacy scheduler's yield returns to the caller early.
+        "- : int = " + ("30005" if LEGACY else "60005"),
         "- : int = 11",
         "defined fun later",
         "[say] later",
