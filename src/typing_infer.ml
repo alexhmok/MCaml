@@ -57,6 +57,10 @@ let is_builtin_app (f : string) (args : expr list) : bool =
    Every pre-Phase-E type check routes through [unify_msg] with its
    original error string. *)
 let rec infer env e =
+  (* Check [e] against [t]; a mismatch is reported at [e] itself. *)
+  let unify_at env e t msg =
+    let te = infer env e in
+    at_expr e (fun () -> unify_msg te t msg) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> infer env e)
   | Int _ -> TInt
@@ -73,6 +77,7 @@ let rec infer env e =
       raise (Error "string literals are not supported as values \
                     (use cmd! \"...\" to run a Minecraft command)")
   | Var x ->
+      Srcloc.at_name x @@ fun () ->
       (match List.assoc_opt x env with
        | Some s -> instantiate s
        | None ->
@@ -150,8 +155,10 @@ let rec infer env e =
                      "Type mismatch in binary operation (operands are %s)"
                      (string_of_typ t))))
        | And | Or ->
-           unify_msg t1 TBool "Type mismatch in binary operation";
-           unify_msg t2 TBool "Type mismatch in binary operation";
+           at_expr e1 (fun () ->
+             unify_msg t1 TBool "Type mismatch in binary operation");
+           at_expr e2 (fun () ->
+             unify_msg t2 TBool "Type mismatch in binary operation");
            TBool)
 
   | Let (x, e1, e2) ->
@@ -163,7 +170,7 @@ let rec infer env e =
       infer ((x, s1) :: env) e2
 
   | If (cond, e1, e2) ->
-      unify_msg (infer env cond) TBool "If condition must be Bool";
+      unify_at env cond TBool "If condition must be Bool";
       let t1 = infer env e1 in
       let t2 = infer env e2 in
       unify_pair t1 t2 "If branches must have same type"
@@ -205,7 +212,7 @@ let rec infer env e =
                (Srcloc.user_var f)
                (List.length param_types) (List.length args)));
            List.iter2 (fun a pt ->
-             unify_msg (infer env a) pt (Printf.sprintf
+             unify_at env a pt (Printf.sprintf
                "App %s: argument type mismatch" (Srcloc.user_var f)))
              args param_types;
            ret_type
@@ -232,7 +239,7 @@ let rec infer env e =
            let r = fresh_tvar () in
            unify t (TFun (ps, r));
            List.iter2 (fun a pt ->
-             unify_msg (infer env a) pt (Printf.sprintf
+             unify_at env a pt (Printf.sprintf
                "App %s: argument type mismatch" (Srcloc.user_var f))) args ps;
            r
        | other ->
@@ -259,7 +266,7 @@ let rec infer env e =
           "constructor %s expects %d argument(s), got %d"
           f (List.length fields) (List.length args)));
       List.iter2 (fun a ft ->
-        unify_msg (infer env a) ft (Printf.sprintf
+        unify_at env a ft (Printf.sprintf
           "constructor %s: argument type mismatch" f)) args fields;
       TAdt (adt, fresh)
 
@@ -280,15 +287,15 @@ let rec infer env e =
              raise (Error (Printf.sprintf
                "App %s: expected %d args, got %d" f
                (List.length param_types) (List.length arg_types)));
-           List.iter2 (fun at pt ->
+           List.iter2 (fun (arg, at) pt ->
              try unify at pt
              with Unify_fail (a, b) ->
                (* Legacy prefix preserved; the unify pair is appended
                   for E8 diagnostic quality. *)
-               raise (Error (Printf.sprintf
+               at_expr arg (fun () -> raise (Error (Printf.sprintf
                  "App %s: arg type mismatch (cannot unify %s with %s)"
-                 f (string_of_typ a) (string_of_typ b)))
-           ) arg_types param_types;
+                 f (string_of_typ a) (string_of_typ b))))
+           ) (List.combine args arg_types) param_types;
            ret_type
        | None when !sigs_complete && not (List.mem_assoc f env) ->
            (* Every top-level function is registered by now, and [f]
@@ -372,29 +379,29 @@ let rec infer env e =
       let t =
         match resolve (infer env e) with
         | TArrStatic (t, _) -> t
-        | _ -> raise (Error "a[i] requires an array")
+        | _ -> at_expr e (fun () -> raise (Error "a[i] requires an array"))
       in
-      unify_msg (infer env i) TInt "array index must be int";
+      unify_at env i TInt "array index must be int";
       t
 
   | Index2 (e, i, j) ->
       let t =
         match resolve (infer env e) with
         | TMat (t, _, _) -> t
-        | _ -> raise (Error "m[i, j] requires a matrix")
+        | _ -> at_expr e (fun () -> raise (Error "m[i, j] requires a matrix"))
       in
-      unify_msg (infer env i) TInt "array index must be int";
-      unify_msg (infer env j) TInt "array index must be int";
+      unify_at env i TInt "array index must be int";
+      unify_at env j TInt "array index must be int";
       t
 
   | IndexSet1 (base, idx, v) ->
       let t =
         match resolve (infer env base) with
         | TArrStatic (t, _) -> t
-        | _ -> raise (Error "a[i] := v requires an array")
+        | _ -> at_expr base (fun () -> raise (Error "a[i] := v requires an array"))
       in
-      unify_msg (infer env idx) TInt "array index must be int";
-      unify_msg (infer env v) t
+      unify_at env idx TInt "array index must be int";
+      unify_at env v t
         "a[i] := v: value type does not match element type";
       TUnit
 
@@ -402,11 +409,11 @@ let rec infer env e =
       let t =
         match resolve (infer env base) with
         | TMat (t, _, _) -> t
-        | _ -> raise (Error "m[i, j] := v requires a matrix")
+        | _ -> at_expr base (fun () -> raise (Error "m[i, j] := v requires a matrix"))
       in
-      unify_msg (infer env i) TInt "array index must be int";
-      unify_msg (infer env j) TInt "array index must be int";
-      unify_msg (infer env v) t
+      unify_at env i TInt "array index must be int";
+      unify_at env j TInt "array index must be int";
+      unify_at env v t
         "m[i, j] := v: value type does not match element type";
       TUnit
 
@@ -421,7 +428,7 @@ let rec infer env e =
          annotation- or literal-concrete — refs stay second-class. *)
       (match resolve (infer env e) with
        | TRef t -> t
-       | _ -> raise (Error "! requires a ref"))
+       | _ -> at_expr e (fun () -> raise (Error "! requires a ref")))
 
   | RefSet (r, v) ->
       let tr = infer env r in
@@ -431,7 +438,7 @@ let rec infer env e =
            unify_pair t tv "ref := value type mismatch"
              ("ref holds", "value is");
            TUnit
-       | _ -> raise (Error ":= requires a ref on the left"))
+       | _ -> at_expr r (fun () -> raise (Error ":= requires a ref on the left")))
 
   | Tuple es ->
       (* D7: structural tuple. Every element must be representable as
@@ -462,7 +469,7 @@ let rec infer env e =
                   raise (Error (Printf.sprintf
                     "record type %s has no field %s" owner f))
               | Some ft ->
-                  unify_msg (infer env e) ft (Printf.sprintf
+                  unify_at env e ft (Printf.sprintf
                     "record type %s: field %s type mismatch" owner f));
              if List.length (List.filter (fun (f', _) -> f' = f) fields)
                 > 1 then
@@ -547,7 +554,7 @@ let rec infer env e =
         let cap_desc =
           match c with Var n -> Printf.sprintf " '%s'" n | _ -> ""
         in
-        unify_msg (infer env c) ct
+        unify_at env c ct
           (Printf.sprintf
              "lambda capture%s: the captured value's type was not \
               resolvable when the lambda was lifted (helper %s). If \
@@ -623,8 +630,8 @@ let rec infer env e =
       t0
 
   | For (i, lo, hi, body) ->
-      unify_msg (infer env lo) TInt "for: lo must be int";
-      unify_msg (infer env hi) TInt "for: hi must be int";
+      unify_at env lo TInt "for: lo must be int";
+      unify_at env hi TInt "for: hi must be int";
       let env' = (i, mono TInt) :: env in
       let _ = infer env' body in
       (* body may type as anything; for-loops are statements, result is unit *)
@@ -634,6 +641,9 @@ let rec infer env e =
    in [infer] via [is_builtin_app] — the two must list the same
    (name, arity) pairs. *)
 and infer_builtin_app env f args =
+  let unify_at env e t msg =
+    let te = infer env e in
+    at_expr e (fun () -> unify_msg te t msg) in
   match f, args with
   (* Phase B builtins, E4b-generic: is_nil : 'a list -> bool,
      head : 'a list -> 'a, tail : 'a list -> 'a list. The pre-E4b
@@ -641,15 +651,15 @@ and infer_builtin_app env f args =
      pattern `let l = 1 :: [] in head(l)` type directly, which was the
      only reason for it. *)
   | "is_nil", [arg] ->
-      unify_msg (infer env arg) (TList (fresh_tvar ()))
+      unify_at env arg (TList (fresh_tvar ()))
         "is_nil: arg must be a list";
       TBool
 
   | "to_float", [a] ->
-      unify_msg (infer env a) TInt "to_float: arg must be int";
+      unify_at env a TInt "to_float: arg must be int";
       TFloat
   | "to_int", [a] ->
-      unify_msg (infer env a) TFloat "to_int: arg must be float";
+      unify_at env a TFloat "to_int: arg must be float";
       TInt
   (* Phase N §12.1: TFloat and TInt share the same 32-bit runtime
      representation, so bit-level reinterpretation is free. These
@@ -657,10 +667,10 @@ and infer_builtin_app env f args =
      by lib/math.mcaml to compute fractional-raw = x_bits mod 65536
      etc. on a Q16.16 value. *)
   | "raw_of_float", [a] ->
-      unify_msg (infer env a) TFloat "raw_of_float: arg must be float";
+      unify_at env a TFloat "raw_of_float: arg must be float";
       TInt
   | "float_of_raw", [a] ->
-      unify_msg (infer env a) TInt "float_of_raw: arg must be int";
+      unify_at env a TInt "float_of_raw: arg must be int";
       TFloat
 
   (* Phase A dyn-array builtins. [array_make] materializes a fresh
@@ -668,7 +678,7 @@ and infer_builtin_app env f args =
      already-known TArrDyn arg. The element type is carried on the
      TArrDyn constructor so future non-int widths come for free. *)
   | "array_make", [n; v] ->
-      unify_msg (infer env n) TInt "array_make: length must be int";
+      unify_at env n TInt "array_make: length must be int";
       let tv = infer env v in
       unify_msg tv TInt "array_make: init value must be int";
       TArrDyn tv
@@ -680,27 +690,27 @@ and infer_builtin_app env f args =
       let elt =
         match resolve (infer env a) with
         | TArrDyn t -> t
-        | _ -> raise (Error "array_get: first arg must be a dynamic array")
+        | _ -> at_expr a (fun () -> raise (Error "array_get: first arg must be a dynamic array"))
       in
-      unify_msg (infer env i) TInt "array_get: index must be int";
+      unify_at env i TInt "array_get: index must be int";
       elt
   | "array_set", [a; i; v] ->
       let elt =
         match resolve (infer env a) with
         | TArrDyn t -> t
-        | _ -> raise (Error "array_set: first arg must be a dynamic array")
+        | _ -> at_expr a (fun () -> raise (Error "array_set: first arg must be a dynamic array"))
       in
-      unify_msg (infer env i) TInt "array_set: index must be int";
-      unify_msg (infer env v) elt
+      unify_at env i TInt "array_set: index must be int";
+      unify_at env v elt
         "array_set: value type does not match element type";
       TUnit
   | "head", [arg] ->
       let elem = fresh_tvar () in
-      unify_msg (infer env arg) (TList elem) "head: arg must be a list";
+      unify_at env arg (TList elem) "head: arg must be a list";
       elem
   | "tail", [arg] ->
       let elem = fresh_tvar () in
-      unify_msg (infer env arg) (TList elem) "tail: arg must be a list";
+      unify_at env arg (TList elem) "tail: arg must be a list";
       TList elem
   | _ ->
       (* unreachable: the App arm's [is_builtin_app] guard admits
@@ -746,9 +756,10 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
     (ret : typ) (body : expr) : unit =
   let check params ret =
     let tbody = infer (extra_env @ params) body in
-    (* A return-type mismatch is reported at the body's location. *)
+    (* A return-type mismatch is reported at the value returned. *)
     let at_body f =
-      match body with Loc (l, _) -> Srcloc.with_loc l f | _ -> f () in
+      Srcloc.at_name name (fun () ->
+        at_expr body (fun () -> at_expr (tail_expr body) f)) in
     at_body (fun () ->
       try unify ret tbody
       with Unify_fail _ ->

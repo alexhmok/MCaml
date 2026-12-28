@@ -300,6 +300,7 @@ let seq_alloc (dest : string option) (ks : kexpr list)
    is the source-level form of the access (`a[i]`, `m[i, j] := v`, …),
    used as the error-message prefix. *)
 let resolve_arr_base (tag : string) (base : expr) : string * string =
+  at_expr base @@ fun () ->
   let name = match base with
     | Var n -> n
     | _ ->
@@ -351,12 +352,41 @@ let record_decl_of_field (f0 : string) =
    reset per function. *)
 let last_mark : Srcloc.t option ref = ref None
 
+(* Shapes the let-rhs arms of [normalize_to] cannot lower. *)
+let check_let_rhs (x : string) (rhs : expr) : unit =
+  match rhs with
+  | App ("array_make", [n; v]) ->
+      (match v with
+       | Int 0 -> ()
+       | _ -> at_expr v (fun () -> failwith
+                 "array_make(n, v): only the initial value 0 is \
+                  supported — write array_make(n, 0) and fill the \
+                  elements with array_set"))
+  | Array elems ->
+      (* A matrix's rows must be literals: a named array used as an
+         element is compile-time storage, not a value that can be
+         copied into another literal. *)
+      List.iter (fun e -> match strip_loc e with
+        | Var n when Hashtbl.mem arr_env n ->
+            at_expr e (fun () -> failwith
+              (Printf.sprintf
+                 "array literal element '%s' is itself an array: write \
+                  every row of a matrix literal as an array literal \
+                  `[| ... |]` — a named array cannot be used as a row"
+                 (Srcloc.user_var n)))
+        | _ -> ()) elems
+  | _ -> ()
+
+let region_depth = ref 0
+
 let rec normalize_to (dest : string option) (e : expr) : kexpr =
   match e with
   (* The let-rhs shapes the arms below dispatch on must be seen through
-     their parser Loc wrapper; the enclosing Let's own Loc still
-     attributes errors. *)
-  | Let (x, Loc (_, (App ("array_make", _) | Ref _ | Array _ as e1)), e2) ->
+     their parser Loc wrapper. Errors about the rhs itself are raised
+     here, at its own position; the arms' other errors come from
+     subexpressions, which carry theirs. *)
+  | Let (x, Loc (l, (App ("array_make", _) | Ref _ | Array _ as e1)), e2) ->
+      Srcloc.with_loc l (fun () -> check_let_rhs x e1);
       normalize_to dest (Let (x, e1, e2))
   | Loc (l, e) ->
       Srcloc.with_loc l (fun () ->
@@ -442,12 +472,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       (* Phase A dynamic-heap allocation.
          v1 scope: requires v_expr = Int 0 (non-zero init needs a runtime
          fill loop, deferred to a later session). *)
-      (match v_expr with
-       | Int 0 -> ()
-       | _ -> failwith
-                 "array_make(n, v): only the initial value 0 is \
-                  supported — write array_make(n, 0) and fill the \
-                  elements with array_set");
+      check_let_rhs x (App ("array_make", [n_expr; v_expr]));
       let len_slot = "$dyn_len_" ^ x in
       Hashtbl.replace dyn_env x len_slot;
       let k_body = normalize_to dest e2 in
@@ -498,6 +523,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       KSeq (k1, k2)
 
   | Deref (Var r) ->
+      Srcloc.at_name r @@ fun () ->
       let slot =
         try Hashtbl.find ref_env r
         with Not_found ->
@@ -509,7 +535,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       in
       bind_or_unit dest (KVar slot)
 
-  | Deref _ ->
+  | Deref e ->
+      at_expr e @@ fun () ->
       failwith
         "`!` can only be applied to a name bound by `let r = ref ... in` \
          — bind the ref cell first and write `!r`"
@@ -518,6 +545,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let slot =
         try Hashtbl.find ref_env r
         with Not_found ->
+          Srcloc.at_name r @@ fun () ->
           failwith
             (Printf.sprintf
                "%s := ...: '%s' is not bound by `let %s = ref ... in`; \
@@ -527,7 +555,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       (* Compute v into the slot. Ignore ambient dest — RefSet is unit. *)
       normalize_to (Some slot) v
 
-  | RefSet _ ->
+  | RefSet (r, _) ->
+      at_expr r @@ fun () ->
       failwith
         "the left side of `:=` must be a name bound by `let r = ref ... \
          in` (or an array element `a[i]`) — bind the ref cell first and \
@@ -546,18 +575,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let peel_arr e =
         match Ast.strip_loc e with Array _ as a -> a | _ -> e in
       let elems = List.map peel_arr elems in
-      (* A matrix's rows must be literals: a named array used as an
-         element is compile-time storage, not a value that can be
-         copied into another literal. *)
-      List.iter (fun e -> match Ast.strip_loc e with
-        | Var n when Hashtbl.mem arr_env n ->
-            failwith
-              (Printf.sprintf
-                 "array literal element '%s' is itself an array: write \
-                  every row of a matrix literal as an array literal \
-                  `[| ... |]` — a named array cannot be used as a row"
-                 (Srcloc.user_var n))
-        | _ -> ()) elems;
+      check_let_rhs x (Array elems);
       (* Detect matrix literal shape: outer Array of inner Arrays.
          Flatten row-major. 3D+ is unsupported. *)
       let is_matrix =
@@ -788,7 +806,12 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          [dest] is captured on the KRegion constructor so cfg_build's
          lowering can emit IRegionExit with the right destination
          even when an enclosing KSeq passes [~dest:None]. *)
-      KRegion (normalize_to dest body, !tr, dest)
+      if !region_depth > 3 then
+        failwith "region (fun () -> ...) blocks can be nested at most 4 deep";
+      incr region_depth;
+      let k = normalize_to dest body in
+      decr region_depth;
+      KRegion (k, !tr, dest)
 
   (* Phase F: a raw Lambda should never reach here — for_lift.ml fully
      converts every Lambda into a Closure before knormal ever runs
@@ -833,6 +856,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       List.iter (fun e -> match e with
         | Var name when Hashtbl.mem arr_env name ->
             let u = Srcloc.user_var name in
+            Srcloc.at_name name @@ fun () ->
             failwith (Printf.sprintf
               "a lambda in '%s' uses the array '%s' from its \
                surroundings, but lambdas cannot capture static arrays or \
@@ -984,6 +1008,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          silently emitting a bogus KCall against a nonexistent global
          function named after a local vreg. *)
       let u = Srcloc.user_var f in
+      Srcloc.at_name f @@ fun () ->
       failwith (Printf.sprintf
         "cannot call '%s': the compiler cannot tell which function it \
          holds. A local can be called when it is bound to a lambda, is a \
@@ -1447,6 +1472,7 @@ and compile_unfold_column (dest : string option) (occ : string)
 
 let normalize e =
   last_mark := None;
+  region_depth := 0;
   Hashtbl.clear arr_env;
   Hashtbl.clear arr_dims;
   Hashtbl.clear dyn_env;
@@ -1465,6 +1491,7 @@ let normalize e =
    ref slot names for ref params. *)
 let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
   last_mark := None;
+  region_depth := 0;
   Hashtbl.clear arr_env;
   Hashtbl.clear arr_dims;
   Hashtbl.clear dyn_env;
@@ -1511,4 +1538,5 @@ let reset () : unit =
   Hashtbl.reset global_arr_env;
   Hashtbl.reset global_arr_dims;
   Hashtbl.reset ref_env;
-  last_mark := None
+  last_mark := None;
+  region_depth := 0

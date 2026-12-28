@@ -249,8 +249,9 @@ let frameless_helper (st : state) (prefix : (vreg * polarity) list)
    live-across set. *)
 (* A region's result must be copied out of its arena; only primitives
    and int lists have a copy walker. *)
-let region_ret_msg (st : state) (ty : string) : string =
-  Printf.sprintf
+let region_ret_error (st : state) (ty : string) =
+  Srcloc.at_site (Printf.sprintf "region in %s: %s" st.cfg.fname ty) @@ fun () ->
+  failwith @@ Printf.sprintf
     "in function '%s': a region (fun () -> ...) cannot return a value \
      of type %s — only int, bool, unit and int list results can leave a \
      region; reduce the result to one of those inside the region"
@@ -319,6 +320,7 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       st.heap_set_pools <- cons_uniq p st.heap_set_pools;
       push_cmds st prefix (cmd_heap_set p base idx v)
   | IHeapAlloc _ ->
+      Srcloc.at_site ("array_make in " ^ st.cfg.fname) @@ fun () ->
       failwith
         (Printf.sprintf
            "in function '%s': array_make(n, 0) needs an integer literal \
@@ -397,14 +399,13 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
                 st.emit_cons_tail <- true;
                 push_cmds st prefix (cmd_region_exit_list_int k r))
        | Ast.TArrDyn _ ->
-           failwith (region_ret_msg st "darr")
+           region_ret_error st "darr"
        | Ast.TAdt _ ->
            (* Phase D / D5 settled decision: no generic tag-preserving
               deep-copy walker yet. Same v1 posture as TArrDyn. *)
-           failwith (region_ret_msg st (Typing_unify.string_of_typ ret_typ))
+           region_ret_error st (Typing_unify.string_of_typ ret_typ)
        | _ ->
-           failwith
-             (region_ret_msg st (Typing_unify.string_of_typ ret_typ)))
+           region_ret_error st (Typing_unify.string_of_typ ret_typ))
 
 (* Lower a terminator. Only [TTail] produces commands; the others are
    structural and get emitted as nothing.
@@ -572,9 +573,14 @@ let writes_slot (inner : string) (slot : vreg) : bool =
       "players remove "; "players reset ";
       "store result score "; "store success score " ]
 
+(* A `cmd!`'s line keeps the position of its source text, so that
+   Warn.check_executor can point at it. *)
+let wrap_line prefix (s : string) : string =
+  Srcloc.rename_use ~src:s (wrap_cmd prefix s)
+
 let render_flat (entries : entry list) : string list =
   List.map (function
-    | Cmd (g, s, _) -> wrap_cmd (build_guard_prefix g) s
+    | Cmd (g, s, _) -> wrap_line (build_guard_prefix g) s
     | Mark s -> s) entries
 
 let outline_arms (st : state) (entries : entry list) : string list =
@@ -611,7 +617,7 @@ let outline_arms (st : state) (entries : entry list) : string list =
     | [] -> []
     | ([], e) :: rest ->
         let line = match e with
-          | Cmd (_, s, _) -> wrap_cmd (build_guard_prefix extra) s
+          | Cmd (_, s, _) -> wrap_line (build_guard_prefix extra) s
           | Mark s -> s in
         line :: render extra rest
     | ((g1 :: _), _) :: _ ->

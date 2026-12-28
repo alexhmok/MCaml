@@ -35,15 +35,15 @@ this file tracks the larger program of work.
 
 ## 1. Diagnostics (remaining)
 
-- **1a. Value atoms carry no location.** `Var`/literals aren't wrapped, so
-  `Undefined variable: b` is reported at the enclosing compound
-  expression's position. Option: wrap `Var` too and see through it at
-  every shape match on `Var` children (many — e.g. `Deref (Var r)`,
-  `RefSet (Var r, _)`, App arg `Var` checks in knormal); or store a
-  per-binder use-site table in alpha. Gate with `MCAML_NO_LOCS`.
-- **1b. Errors raised in knormal** get the nearest enclosing `Loc`, which
-  is sometimes the surrounding `let` (the let-rhs peel arms drop the
-  rhs's own Loc).
+- **1a. Positions of variables — DONE.** Names carry no `Loc`; their
+  position is found by the identity of the token's string
+  (`Srcloc.loc_of_name`), so no shape match changed. An unknown variable,
+  a wrong argument, condition, operand or returned value is reported at
+  itself. Literals still take the enclosing expression's position.
+- **1b. Errors after typing — DONE.** Lowering errors point at the
+  offending name or let right-hand side; errors only the CFG passes can
+  raise (regions, `array_make` length) and errors about declarations
+  (types, vals, function names) used to have no position and now do.
 - **1c. Internal-sounding messages.** ~140 `failwith` sites in
   alpha/knormal/codegen/closure_layout read like compiler internals
   ("match lowering: no refutable column"). Sweep the user-reachable ones
@@ -63,8 +63,11 @@ this file tracks the larger program of work.
   for_lift's typing oracle no longer keeps bindings, so callers report
   no follow-on errors. Whole-program phases (parse, for_lift,
   build_sigs, codegen) still stop at the first error._
-- **1e. Warnings.** No warning channel at all (unused bindings, unused
-  match arms beyond redundancy errors, shadowing). Add once 1d exists.
+- **1e. Warnings — DONE** (`src/warn.ml`, `-w SPEC` / `MCAML_WARN`): unused
+  names, definitions no entry reaches, and a `cmd!` that needs `@s`/`~`
+  but may run after a pause; unused parameters and shadowing are opt-in.
+  The language server shows the first kind. Possible additions: a
+  discarded non-unit result, a ref that is set but never read.
 
 ## 2. Silent miscompilation / soundness holes
 
