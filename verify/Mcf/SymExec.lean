@@ -301,6 +301,20 @@ theorem cond_self_p {α : Type} (c : Bool) (a : α) : (bif c then a else a) = a 
   cases c <;> rfl
 theorem cond_false_p {α : Type} (a b : α) : (bif false then a else b) = b := by rw [Bool.cond_false]
 
+/-- Constant addition, for the same reason with a proof term: core's
+    `BitVec.reduceAdd` is a definitional rewrite too, and once it is merged
+    with the unfolding of `applyOp` the kernel adds the second constant one
+    `succ` at a time (`-1 + -1`: deep recursion; `-7 + 3`: seconds). -/
+theorem add_lit_p (x y z : Val) (h : (x + y == z) = true) : x + y = z := eq_of_beq h
+
+simproc_decl addLitP ((_ : BitVec 32) + (_ : BitVec 32)) := fun e => do
+  let_expr HAdd.hAdd _ _ _ _ x y ← e | return .continue
+  let some ⟨n, a⟩ ← getBitVecValue? x | return .continue
+  let some ⟨m, b⟩ ← getBitVecValue? y | return .continue
+  unless n = 32 && m = 32 do return .continue
+  let z := toExpr (BitVec.ofNat 32 (a.toNat + b.toNat))
+  return .done { expr := z, proof? := some (mkApp4 (mkConst ``add_lit_p) x y z (← mkEqRefl (mkConst ``true))) }
+
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
 syntax "mc_step_simp" : tactic
 macro_rules
@@ -316,7 +330,7 @@ macro_rules
         not_false_p, not_true_p, true_or_p, or_true_p,
         false_or_p, or_false_p, cond_true_p, cond_false_p,
         Nat.reduceAdd, Nat.reduceBEq, BitVec.reduceOfInt, BitVec.reduceOfNat,
-        BitVec.reduceAdd, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
+        addLitP, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
         beq_self_eq_true,
         List.nil_append, List.append_nil, List.map_append])
 

@@ -83,10 +83,11 @@ def run_lean(path: str, wall: int):
     process group is killed)."""
     lean, env = lean_cmd()
     p = subprocess.Popen([lean, path], cwd=HERE, env=env, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    # Bytes, not text: a killed lean can stop in the middle of a character.
     try:
         out, _ = p.communicate(timeout=wall)
-        return p.returncode, out
+        return p.returncode, out.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, 9)
         p.communicate()
@@ -339,8 +340,8 @@ def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = Fal
     r = check_lean(refdir, canddir, fn, budget, keep, wall)
     if r["verdict"] in ("proved", "refuted"):
         os.makedirs(CACHE, exist_ok=True)
-        tmp = path + f".{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
+        fd, tmp = tempfile.mkstemp(suffix=".tmp", dir=CACHE)
+        with os.fdopen(fd, "w") as f:
             json.dump({k: v for k, v in r.items() if k != "file"}, f)
         os.replace(tmp, path)
     return r
@@ -364,7 +365,9 @@ def check_lean(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool 
 def check_mode(refdir: str, canddir: str, fn: str, budget: int, keep: bool,
                wall: int, inline: bool) -> dict:
     os.makedirs(WORK, exist_ok=True)
-    out = os.path.join(WORK, f"{fn}_{os.getpid()}_{int(time.time()*1000)}.lean")
+    # A name of its own: two threads sharing a file would share its verdict.
+    fd, out = tempfile.mkstemp(prefix=f"{fn}_", suffix=".lean", dir=WORK)
+    os.close(fd)
     env = dict(os.environ, MCF_INLINE="1" if inline else "0")
     g = subprocess.run([MCVERIFY, "gen", refdir, canddir, fn, out, str(budget)],
                        capture_output=True, text=True, env=env)
@@ -373,6 +376,8 @@ def check_mode(refdir: str, canddir: str, fn: str, budget: int, keep: bool,
     m = re.search(r"^unobserved: (.*)$", g.stderr, re.M)
     hidden = set(m.group(1).split()) if m else set()
     res = _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden)
+    if os.path.exists(out) and os.path.getsize(out) == 0:  # nothing to prove
+        os.unlink(out)
     res["opaque_calls"] = opaque
     return res
 

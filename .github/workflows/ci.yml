@@ -144,7 +144,9 @@ jobs:
         run: lake build
 
       - name: Case suite
-        run: python3 verify/mcequiv.py cases
+        run: |
+          python3 verify/mcequiv.py cases
+          python3 verify/test_mcequiv.py
 
       # Fixed seeds: the Lean model and the static scan against sim.py on
       # random programs, then a short hunt for a wrong `proved`.
