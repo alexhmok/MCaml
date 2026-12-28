@@ -37,10 +37,9 @@
    cmd/iter).
 
    Env vars:
-     MCAML_TICK_COMMANDS=N    per-tick command budget (default 60000,
-                              safely under vanilla 65536 and tunable up
-                              to the gamerule-bumped ceiling of 100M
-                              for nano-GPT-scale targets)
+     MCAML_TICK_COMMANDS=N    per-tick command budget (default 60000
+                              scaled by the chain limit: --chain-limit
+                              / MCAML_CHAIN_LIMIT, default 65536)
      MCAML_LOOP_ITER_LIMIT=N  legacy global override — if set, applies
                               uniformly to every guarded loop regardless
                               of its per-iter cost (backwards compatible
@@ -81,7 +80,8 @@
    live in [<fname>__body] so it fires on every iteration; otherwise the
    counter would only ever reach 1 and the loop would never split. *)
 
-let default_tick_commands = 60000
+(* 60000 at the default chain limit (Cost.chain_limit). *)
+let default_tick_commands () = max 1 (Cost.share_of_chain_limit 60000)
 let default_iter_limit_fallback = 1024
 
 let tick_commands () : int =
@@ -89,7 +89,7 @@ let tick_commands () : int =
     let s = Sys.getenv "MCAML_TICK_COMMANDS" in
     let n = int_of_string s in
     if n < 1 then 1 else n
-  with Not_found | Failure _ -> default_tick_commands
+  with Not_found | Failure _ -> default_tick_commands ()
 
 let legacy_iter_limit_override () : int option =
   try
@@ -101,8 +101,9 @@ let legacy_iter_limit_override () : int option =
 (* Per-loop iter limit. If the legacy MCAML_LOOP_ITER_LIMIT is set, it
    wins uniformly. Otherwise compute budget/body_cost, charging a
    small fixed overhead for the guard itself so the total chain stays
-   under the per-tick budget. Clamped to ≥1 (can't yield before the
-   first iteration runs at all) and to a reasonable ceiling so runaway
+   under the per-tick budget. Clamped to ≥2 (the guard yields when the
+   counter REACHES the limit, so a limit of 1 would yield before the
+   first iteration, every tick, forever) and to a reasonable ceiling so runaway
    cost estimates (body_cost=0 edge cases) don't yield an absurdly
    high limit that wraps or burns the budget. *)
 let guard_overhead = 2  (* the 2 guard commands run per iteration *)
@@ -115,7 +116,7 @@ let compute_limit ~(body_cost : int) : int =
       let budget = tick_commands () in
       let per_iter = max 1 (body_cost + guard_overhead) in
       let n = budget / per_iter in
-      max 1 (min max_limit n)
+      max 2 (min max_limit n)
 
 let disabled () : bool =
   try Sys.getenv "MCAML_NO_TICK_GUARD" = "1" with Not_found -> false

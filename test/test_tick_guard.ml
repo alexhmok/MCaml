@@ -50,8 +50,33 @@ let disabled () =
     Alcotest.(check (list (pair string (list string)))) "identity" files
       (Tick_guard.run ~guarded:[ ("loop", 3) ] files))
 
+let with_chain_limit n f =
+  let old = !Cost.chain_limit in
+  Cost.chain_limit := n;
+  Fun.protect f ~finally:(fun () -> Cost.chain_limit := old)
+
+(* The iteration limit in the guard line, for a body of 8 commands
+   (10 with the guard's own two). *)
+let limit_at chain =
+  with_env "MCAML_TICK_COMMANDS" "" @@ fun () ->
+  with_env "MCAML_LOOP_ITER_LIMIT" "" @@ fun () ->
+  with_chain_limit chain @@ fun () ->
+  let files = Tick_guard.run ~guarded:[ ("f", 8) ] [ ("f", [ "say x" ]) ] in
+  Scanf.sscanf (List.nth (List.assoc "f" files) 1)
+    "execute if score %s vars matches %d.. %s@!" (fun _ n _ -> n)
+
+let chain_limit_scales () =
+  let check = Alcotest.(check int) in
+  check "default" 6000 (limit_at 65536);
+  check "doubled" 12000 (limit_at 131072);
+  check "small" 457 (limit_at 5000);
+  (* a limit of 1 would yield before the first iteration, forever *)
+  check "never below 2" 2 (limit_at 1)
+
 let suite =
   [ ("tick_guard",
      [ Alcotest.test_case "guard shape and yield file" `Quick guarded_shape;
        Alcotest.test_case "LICM body is the target" `Quick body_target;
-       Alcotest.test_case "MCAML_NO_TICK_GUARD" `Quick disabled ]) ]
+       Alcotest.test_case "MCAML_NO_TICK_GUARD" `Quick disabled;
+       Alcotest.test_case "chain limit scales the budget" `Quick
+         chain_limit_scales ]) ]

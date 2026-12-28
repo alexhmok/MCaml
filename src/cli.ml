@@ -5,6 +5,8 @@
      -o DIR                     output directory
      -e F[,G…] | --entry F[,G…] | --entry=F[,G…]
                                 entry functions (4a; repeatable)
+     --chain-limit N | --chain-limit=N
+                                command-chain limit of the target world
      PATH                       input file (the last one wins)
 
    Any other argument starting with '-' is ignored, as before. An
@@ -18,6 +20,7 @@ type t = {
   out_dir : string option;
   input : string option;
   entries : string list;   (* in order, duplicates kept *)
+  chain_limit : int option;
 }
 
 let split_names (s : string) : string list =
@@ -33,6 +36,18 @@ let entry_names (opt : string) (v : string) : string list =
            "mcaml: %s expects a comma-separated list of function names, \
             got '%s'" opt v)
   | names -> names
+
+(* The game rule is a Java int, so anything above int32 can't be a real
+   limit. Plain decimal only: int_of_string alone would take 0x10. *)
+let chain_limit_value (opt : string) (v : string) : int =
+  let digits = v <> "" && String.for_all (fun c -> c >= '0' && c <= '9') v in
+  match if digits then int_of_string_opt v else None with
+  | Some n when n >= 1 && n <= 0x7fffffff -> n
+  | _ ->
+      failwith
+        (Printf.sprintf
+           "mcaml: %s expects a whole number from 1 to 2147483647, got '%s'"
+           opt v)
 
 let parse (args : string list) : t =
   let value opt = function
@@ -55,11 +70,19 @@ let parse (args : string list) : t =
         walk { acc with entries =
                           List.rev_append (entry_names "--entry" v) acc.entries }
           rest
+    | "--chain-limit" :: rest ->
+        let v, rest = value "--chain-limit" rest in
+        walk { acc with chain_limit =
+                          Some (chain_limit_value "--chain-limit" v) } rest
+    | a :: rest when String.starts_with ~prefix:"--chain-limit=" a ->
+        let v = String.sub a 14 (String.length a - 14) in
+        walk { acc with chain_limit =
+                          Some (chain_limit_value "--chain-limit" v) } rest
     | a :: rest when a <> "" && a.[0] <> '-' ->
         walk { acc with input = Some a } rest
     | _ :: rest -> walk acc rest
   in
-  walk { out_dir = None; input = None; entries = [] } args
+  walk { out_dir = None; input = None; entries = []; chain_limit = None } args
 
 (* MCAML_ENTRIES: unset or empty = no entries; set but naming no
    function (" , ") is an error, like `-e ' , '`. *)
@@ -67,3 +90,9 @@ let env_entries () : string list =
   match Sys.getenv_opt "MCAML_ENTRIES" with
   | None | Some "" -> []
   | Some v -> entry_names "MCAML_ENTRIES" v
+
+(* MCAML_CHAIN_LIMIT: unset or empty = not given. *)
+let env_chain_limit () : int option =
+  match Sys.getenv_opt "MCAML_CHAIN_LIMIT" with
+  | None | Some "" -> None
+  | Some v -> Some (chain_limit_value "MCAML_CHAIN_LIMIT" v)
