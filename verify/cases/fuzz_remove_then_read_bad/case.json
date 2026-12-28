@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "nested list indices after removals (used to stop mc_finish with an error)"
+}

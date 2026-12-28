@@ -9,4 +9,4 @@ let () =
     @ Test_sroa.suite @ Test_strength_reduce.suite
     @ Test_closure_spec.suite @ Test_fmt.suite @ Test_cli.suite
     @ Test_tick_guard.suite @ Test_call_windows.suite @ Test_yield_unwind.suite
-    @ Test_cost.suite)
+    @ Test_cost.suite @ Test_rewrites.suite)

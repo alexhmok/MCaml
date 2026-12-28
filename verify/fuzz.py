@@ -6,14 +6,26 @@
       (`mcverify eval`) must agree with sim/sim.py on every slot, list,
       `say` line and return value.
 
+  fuzz.py server [--seed S] [--count N]
+      The same programs on a real vanilla server (diff_server.py), against
+      both the Lean model and sim.py: scores, lists, `say`, return value.
+
+  fuzz.py scan [--seed S] [--count N] [--builds ROOT]
+      The static scan (Mcf/Scan.lean) against sim.py with scores really
+      unset: every score a run changes must be in its `writes`, and every
+      condition, `get` or display that meets an unset score must be in its
+      `tests`.
+
   fuzz.py mutants [--seed S] [--count N] [--jobs J] [--builds ROOT]
       Random small programs (or, with --builds, functions of real compiler
       output) against random mutations of themselves, through the whole
       checker. A `proved` mutant is then attacked in sim.py: many states,
       including ones with scores unset, must give the same observable result,
       and it may only change registers the reference may change. Any
-      difference is a SOUNDNESS bug. `error` and `unconfirmed` verdicts are
-      reported too (exit 1 on either, or on a soundness bug).
+      difference is a SOUNDNESS bug. `error` verdicts, and `unconfirmed` ones
+      that sim.py can refute, count as failures too; `unconfirmed-maybe-equal`
+      (usually a true equivalence the oracle rule cannot prove) is only
+      reported.
 
 Failing programs are kept under work/fuzz/.
 """
@@ -32,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import diff_sim  # noqa: E402
 import mcequiv  # noqa: E402
+trial = diff_sim.random_state
 
 OUT = os.path.join(HERE, "work", "fuzz")
 S = "scoreboard players "
@@ -56,6 +69,8 @@ class Gen:
         return str(self.r.choice([0, 1, 2, 3, -1, -2, -4]))
 
     def path(self, macro):
+        if self.r.random() < .12:
+            return "mcaml:tmp args.i"
         if self.r.random() < .5:
             return f"mcaml:heap a[{self.idx(macro)}]"
         return f"mcaml:objpool cells[{self.idx(macro)}].{self.r.choice(['h', 't'])}"
@@ -136,6 +151,8 @@ class Gen:
             if self.r.random() < .4:
                 t = f"execute {self.cond(macro)} run {t}"
             return "return run " + t
+        if self.r.random() < .15:
+            return f"data modify storage mcaml:tmp args.i set value {self.r.choice(CONST)}"
         comp = self.r.random() < .5
         lst = "mcaml:objpool cells" if comp else "mcaml:heap a"
         j = self.r.random()
@@ -182,24 +199,6 @@ def write(d, fs):
             fh.write("\n".join(ls) + "\n")
 
 
-def trial(rng, names, roots, fields, small=False):
-    t = {}
-    for n in names:
-        if n == "$c256" or n in diff_sim.RESULT:
-            continue
-        k = rng.random()
-        t[n] = (rng.randint(-3, 5) if k < .5 or small else rng.choice(diff_sim.EDGE) if k < .8
-                else rng.randint(-2**31, 2**31 - 1))
-    if "param_1" in t:
-        t["param_1"] = rng.randint(-1, 4)
-    for r in roots:
-        fs = fields.get(r)
-        t[r] = [({f: rng.randint(-2, 6) for f in fs if rng.random() < .8} if fs and rng.random() < .85
-                 else rng.randint(-5, 9)) for _ in range(rng.randint(0, 5))]
-        # an NBT list literal in vanilla may mix kinds; so does the model
-    return t
-
-
 def model(a):
     bad = 0
     stats = collections.Counter()
@@ -242,6 +241,168 @@ def model(a):
         else:
             bad += 1
     print(f"model: {a.count} programs, {dict(stats)}, {bad} bad")
+    return bad
+
+
+def snbt_list(text):
+    """`[1, {h: 2}, …]` as `data get storage` prints it."""
+    text = text[text.index("["):text.rindex("]") + 1]
+    return json.loads(re.sub(r"(\w+): ", r'"\1": ', text))
+
+
+def server(a):
+    import diff_server
+    g = diff_server.Ground()
+    d = os.path.join(OUT, "server")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    plan = []
+    for i in range(a.seed, a.seed + a.count):
+        rng = random.Random(i)
+        fs = {f"p{i}{k}": [re.sub(r"function mcaml:(\w+)", rf"function mcaml:p{i}\1", l) for l in v]
+              for k, v in Gen(rng).program().items()}
+        for f, ls in fs.items():
+            with open(os.path.join(d, f + ".mcfunction"), "w") as fh:
+                fh.write("\n".join(ls) + "\n")
+        tab = diff_sim.table(d, f"p{i}f")[0]
+        names, roots = tab
+        for j in range(4):
+            t = trial(rng, names, roots, {"@mcaml:objpool/cells": ["h", "t"]})
+            up = []
+            for n, v in t.items():
+                if n.startswith("$macro:"):
+                    continue
+                if n in roots or n[0] == "@":
+                    sid, path = n[1:].split("/", 1)
+                    up.append(f"data modify storage {sid} {path} set value "
+                              + (diff_sim.snbt(v) if n in roots else str(v)))
+                else:
+                    up.append(S + f"set {n} vars {v}")
+            up += [S + "set $out vars 0", f"execute store result score $out vars run function mcaml:p{i}f"]
+            w = f"w{i}_{j}"
+            with open(os.path.join(d, w + ".mcfunction"), "w") as fh:
+                fh.write("\n".join(up) + "\n")
+            plan.append((i, w, names, roots, t))
+    files = g.install(d)
+    bad = n = cut = 0
+    g.set_chain_limit(200000)
+    for i, w, names, roots, t in plan:
+        s = diff_sim.sim_eval(d, f"p{i}f", names, roots, t, 20000)
+        if s is None or s[0] == "sim-error":
+            cut += 1
+            continue
+        lean = diff_sim._lean_run(d, f"p{i}f", [t], 60, 2000)[0]
+        g.reset({w: files[w], "x": "".join(files[k] for k in files if k.startswith(f"p{i}")
+                                           and not k[len(f"p{i}"):][0].isdigit())})
+        says = g.run(w)
+        got = {k: g.get(k) for k in names if k[0] != "@" and not k.startswith("$macro:")}
+        got["@return/frame.val"] = g.get("$out")
+        for r in roots:
+            sid, path = r[1:].split("/", 1)
+            got[r] = snbt_list(g.s.cmd(f"data get storage {sid} {path}"))
+        got["say"] = says
+        n += 1
+        for who, (v, ls, sy) in (("lean", lean), ("sim", s)):
+            exp = dict(v, **ls, say=sy)
+            diff = {k: (got[k], exp[k]) for k in got if got[k] != exp[k]}
+            if diff:
+                bad += 1
+                print(f"seed {i} {w}: MISMATCH (server, {who}) {diff}\n  inputs {t}")
+    print(f"server: {n} runs, {cut} cut, {bad} mismatches")
+    return bad
+
+
+class Watch(dict):
+    """Scores that record tests of an unset holder and every write. sim.py
+    tests with `.get` / `in` / `[]`; `operation` creates its operands with
+    `setdefault` first."""
+
+    def __init__(self, init):
+        super().__init__(init)
+        self.missed, self.wrote = set(), set()
+
+    def get(self, k, d=None):
+        if k not in self and d is None:  # (`add` reads with a default of 0)
+            self.missed.add(k)
+        return super().get(k, d)
+
+    def __missing__(self, k):
+        self.missed.add(k)
+        raise KeyError(k)
+
+    def __setitem__(self, k, v):
+        self.wrote.add(k)
+        super().__setitem__(k, v)
+
+
+def scan_one(d, fn, rng, trials):
+    r = diff_sim.subprocess.run([diff_sim.MCVERIFY, "scan", d, fn], capture_output=True, text=True)
+    if r.returncode:
+        return None
+    w, t = (set(l.split(": ", 1)[1].split()) if ": " in l and l.split(": ", 1)[1] else set()
+            for l in r.stdout.splitlines())
+    names, roots = diff_sim.table(d, fn)[0]
+    fields = mcequiv.list_fields([d])
+    sim = diff_sim.sim
+    macro = "$(" in (mcequiv._read(d, fn) or b"").decode()
+    for _ in range(trials):
+        tr = trial(rng, names, roots, fields)
+        sim.DIR = d
+        world = sim.World()
+        world.chain_limit = 20000
+        p = rng.choice([0, .3, .7, 1])
+        world.scores = Watch({n: v for n, v in tr.items() if n[0] not in "@" and
+                              not n.startswith("$macro:") and rng.random() >= p})
+        for n, v in tr.items():
+            if n[0] == "@":
+                sid, path = n[1:].split("/", 1)
+                if n in roots:
+                    world.storage.setdefault(sid, {})[path] = copy.deepcopy(v)
+                else:
+                    rec, f = path.split(".", 1)
+                    world.storage.setdefault(sid, {}).setdefault(rec, {})[f] = v
+        world.scores.wrote.clear()
+        args = {k: str(v) for k, v in world.storage.get("mcaml:tmp", {}).get("args", {}).items()}
+        with diff_sim.contextlib.redirect_stderr(diff_sim.io.StringIO()):
+            try:
+                sim.run_function(world, fn, macros=args if macro else None)
+            except RecursionError:
+                continue
+        # The first test of a slot is what counts: once one was met unset,
+        # the run is outside what the scan describes.
+        bad = {}
+        if not world.scores.missed & t and world.scores.missed - {"$c256"}:
+            bad["untold tests of unset scores"] = sorted(world.scores.missed)
+        if world.scores.wrote - w:
+            bad["untold writes"] = sorted(world.scores.wrote - w)
+        if bad:
+            return bad, tr
+    return {}, None
+
+
+def scan(a):
+    bad = n = 0
+    if a.builds:
+        jobs = [(os.path.join(a.builds, b), f[:-11]) for b in sorted(os.listdir(a.builds))
+                for f in sorted(os.listdir(os.path.join(a.builds, b))) if f.endswith(".mcfunction")]
+    else:
+        jobs = range(a.seed, a.seed + a.count)
+    for j in jobs:
+        if a.builds:
+            d, fn = j
+            rng = random.Random(fn)
+        else:
+            rng = random.Random(j)
+            d, fn = os.path.join(OUT, f"scan{j}"), "f"
+            write(d, Gen(rng).program())
+        r = scan_one(d, fn, rng, 10 if a.builds else 25)
+        n += r is not None
+        if r and r[0]:
+            bad += 1
+            print(f"{d} {fn}: {r[0]}\n  inputs {r[1]}")
+        elif not a.builds:
+            shutil.rmtree(d)
+    print(f"scan: {n} functions, {bad} bad")
     return bad
 
 
@@ -372,6 +533,13 @@ class Run:
 
 
 def one_mutant(seed, builds):
+    try:
+        return try_mutant(seed, builds)
+    except Exception as e:  # noqa: BLE001 (a crash of the checker is a finding)
+        return seed, "error-crash", {"exception": repr(e)[:500]}
+
+
+def try_mutant(seed, builds):
     rng = random.Random(seed)
     d = os.path.join(OUT, f"mut{seed}")
     ref, cand = os.path.join(d, "ref"), os.path.join(d, "cand")
@@ -442,13 +610,13 @@ def mutants(a):
             if info is not None:
                 print(f"seed {seed}: {v} {json.dumps(info, default=str)[:700]}", flush=True)
     print(f"mutants: {dict(stats)}")
-    return stats["UNSOUND"] + sum(n for k, n in stats.items() if k.startswith(("error", "unconfirmed")))
+    return stats["UNSOUND"] + sum(n for k, n in stats.items() if k.startswith("error") or k == "unconfirmed-but-different")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["model", "mutants"])
+    ap.add_argument("mode", choices=["model", "server", "scan", "mutants"])
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--count", type=int, default=100)
     ap.add_argument("--jobs", type=int, default=2)
@@ -456,7 +624,7 @@ def main():
     ap.add_argument("--max-lines", type=int, default=60)
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
-    return 1 if {"model": model, "mutants": mutants}[a.mode](a) else 0
+    return 1 if {"model": model, "server": server, "scan": scan, "mutants": mutants}[a.mode](a) else 0
 
 
 if __name__ == "__main__":

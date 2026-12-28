@@ -827,12 +827,12 @@ elab "mc_finish" : tactic => do
         unless h1 == h2 && r1 == r2 && f1 == f2 do continue
         -- x1 = x2 → read1 = read2
         let ty ← mkArrow (← mkEq x1 x2) (← mkEq reads[i]! reads[k]!)
-        -- proof: `intro h; rw [h]`
-        let mv ← mkFreshExprMVar ty
-        let (hx, mv') ← mv.mvarId!.intro1
-        mv'.withContext do
-          let ok ← (do let r ← mv'.rewrite (← mv'.getType) (mkFVar hx); let mv'' ← mv'.replaceTargetEq r.eNew r.eqProof; mv''.refl; pure true) <|> pure false
-          unless ok do throwError "mc_finish: Ackermann fact failed"
+        -- By congruence, not by rewriting `x1`: `x2` may contain it (`j + 1`
+        -- and `j + 1 + 1`, after two removals).
+        let mv ← withLocalDeclD `h (← mkEq x1 x2) fun h => do
+          let f ← withLocalDeclD `x (← inferType x1) fun x =>
+            mkLambdaFVars #[x] (mkApp3 (mkFVar h1) r1 x f1)
+          mkLambdaFVars #[h] (← mkExpectedTypeHint (← mkCongrArg f h) (← mkEq reads[i]! reads[k]!))
         goal ← goal.assert (Name.mkSimple s!"hack{n}") ty (← instantiateMVars mv)
         n := n + 1
     let (_, g') ← goal.introNP n

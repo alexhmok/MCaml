@@ -100,22 +100,37 @@ def signed(v: int) -> int:
     return v - U32 if v >= 1 << 31 else v
 
 
-def run_eval(d: str, fn: str, assign: dict) -> tuple[dict, list]:
-    line = " ".join(f"{k}={v}" for k, v in assign.items()) + "\n"
-    # A bounded recursion depth: a counterexample may make a candidate (or a
-    # recursion entered with an arbitrary argument) run forever.
-    r = subprocess.run([MCVERIFY, "eval", d, fn], input=line, capture_output=True,
-                       text=True, timeout=20, env=dict(os.environ, MCF_EVAL_DEPTH="5000"))
-    if r.returncode != 0:
-        raise RuntimeError(r.stdout + r.stderr)
-    slots_s, eff_s, lists_s = r.stdout.rstrip("\n").split("\t")
-    slots = dict(kv.split("=", 1) for kv in slots_s.split(" ") if kv)
-    effects = eff_s.split("\x1f") if eff_s else []
-    # Storage lists ride along as pseudo-slots (their SNBT text).
-    lists = dict(kv.split("=", 1) for kv in lists_s.split(" ") if kv)
-    out = {k: int(v) for k, v in slots.items()}
-    out.update(lists)
-    return out, effects
+def run_evals(d: str, fn: str, assigns: list) -> list:
+    """Final (slots, effects) of `fn` from each state, None where it does not
+    finish. Lists ride along as pseudo-slots. The recursion depth is bounded:
+    a candidate, or a recursion entered with an arbitrary argument, may run
+    forever."""
+    def go(xs, timeout):
+        text = "".join(" ".join(f"{k}={v}" for k, v in a.items()) + "\n" for a in xs)
+        r = subprocess.run([MCVERIFY, "eval", d, fn], input=text, capture_output=True,
+                           text=True, timeout=timeout, env=dict(os.environ, MCF_EVAL_DEPTH="2000"))
+        if r.returncode != 0:
+            raise RuntimeError(r.stdout + r.stderr)
+        out = []
+        for line in r.stdout.splitlines():
+            slots_s, eff_s, lists_s = line.split("\t")
+            res: dict = {k: int(v) for k, v in
+                         (kv.split("=", 1) for kv in slots_s.split(" ") if kv)}
+            res.update(kv.split("=", 1) for kv in lists_s.split(" ") if kv)
+            effects = eff_s.split("\x1f") if eff_s else []
+            out.append(None if diff_sim.DEPTH_MARKER in effects else (res, effects))
+        return out
+    try:
+        return go(assigns, 20)
+    except subprocess.TimeoutExpired:
+        pass
+    out, deadline = [], time.time() + 40
+    for a in assigns:
+        try:
+            out += go([a], 2) if time.time() < deadline else [None]
+        except subprocess.TimeoutExpired:
+            out.append(None)
+    return out
 
 
 def overlay_dir(refdir: str, canddir: str) -> str:
@@ -134,33 +149,36 @@ def initial(k: str, assign: dict) -> int:
     return assign.get(k, 256 if k == "$c256" else 0)
 
 
-def confirm(refdir: str, canddir: str, fn: str, assign: dict, hidden: set) -> tuple[bool, dict]:
-    """Run both sides concretely on `assign`; report whether they differ.
-    A slot only one side mentions keeps its initial value on the other;
-    `hidden` = the slots that may differ (`mcverify gen` prints them)."""
+def confirm(refdir: str, canddir: str, fn: str, assigns: list, hidden: set):
+    """The first of `assigns` on which the two sides differ, with the
+    differences, or None. A slot only one side mentions keeps its initial
+    value on the other; `hidden` = the slots that may differ (`mcverify gen`
+    prints them). A run that does not finish is no witness."""
     tmp = overlay_dir(refdir, canddir)
     try:
-        rs, re_ = run_eval(refdir, fn, assign)
-        if diff_sim.DEPTH_MARKER in re_:
-            return False, {}  # the reference does not finish: no witness
-        cs, ce = run_eval(tmp, fn, assign)
-    except subprocess.TimeoutExpired:
-        return False, {}
+        sides = [run_evals(d, fn, assigns) for d in (refdir, tmp)]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    diffs = {}
-    for k in sorted(set(rs) | set(cs)):
-        if k in hidden:
+    for assign, r, c in zip(assigns, *sides):
+        if r is None or c is None:
             continue
-        if diff_sim.is_root(k):
-            a, b = (diff_sim.parse_lean_list(x.get(k, assign.get(k, "[]"))) for x in (rs, cs))
-        else:
-            a, b = rs.get(k, initial(k, assign)), cs.get(k, initial(k, assign))
-        if a != b:
-            diffs[k] = {"ref": a, "cand": b}
-    if re_ != ce:
-        diffs["<effects>"] = {"ref": re_, "cand": ce}
-    return bool(diffs), diffs
+        (rs, re_), (cs, ce) = r, c
+        diffs = {}
+        for k in sorted(set(rs) | set(cs)):
+            if k in hidden:
+                continue
+            if diff_sim.is_root(k):
+                a, b = (diff_sim.parse_lean_list(x.get(k, assign.get(k, "[]")))
+                        for x in (rs, cs))
+            else:
+                a, b = rs.get(k, initial(k, assign)), cs.get(k, initial(k, assign))
+            if a != b:
+                diffs[k] = {"ref": a, "cand": b}
+        if re_ != ce:
+            diffs["<effects>"] = {"ref": re_, "cand": ce}
+        if diffs:
+            return assign, diffs
+    return None
 
 
 def list_roots(d: str, fn: str) -> list[str]:
@@ -184,33 +202,26 @@ def list_fields(dirs: list[str]) -> dict:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def random_witness(refdir: str, canddir: str, fn: str, names: list, assign: dict,
-                   hidden: set, trials: int = 64) -> tuple[dict, dict] | None:
-    """Search random states for a concrete difference. `assign`: the scores
-    of a `bv_decide` counterexample (it fixes scores but not the initial
-    lists, which are uninterpreted), kept in half of the trials."""
-    roots = list_roots(refdir, fn)
+def witness(refdir: str, canddir: str, fn: str, names: list, assign: dict,
+            hidden: set, trials: int = 400):
+    """A state on which the two sides differ: `assign` (the scores of a
+    `bv_decide` counterexample; it does not fix the initial lists, which are
+    uninterpreted), else random states, half of them with those scores."""
+    tmp = overlay_dir(refdir, canddir)
+    try:
+        roots = sorted(set(list_roots(refdir, fn)) | set(list_roots(tmp, fn)))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     fields = list_fields([refdir, canddir])
     rng = random.Random(0)
-    edge = [0, 1, -1, 2, -2, 10, 100, 2**31 - 1, -2**31]
-    deadline = time.time() + 60
+    states = [dict(assign)]
     for i in range(trials):
-        if time.time() > deadline:
-            return None
-        pick = [lambda: rng.randint(-3, 8), lambda: rng.choice(edge),  # noqa: B023
-                lambda: rng.randint(-2**31, 2**31 - 1)][i % 3]
-        a = {n: pick() for n in names if n != "$c256" and n not in diff_sim.RESULT} \
-            if i else {}
-        if assign and i % 2:
-            a = dict(assign)
-        for r in roots:
-            fs = fields.get(r)
-            xs = [({f: pick() for f in fs} if fs else pick()) for _ in range(rng.randint(0, 5))]
-            a[r] = diff_sim.snbt(xs)
-        differ, diffs = confirm(refdir, canddir, fn, a, hidden)
-        if differ:
-            return a, diffs
-    return None
+        a = diff_sim.random_state(rng, names, roots, fields, small=i % 3 == 0)
+        if i % 2:
+            a.update(assign)
+        a.update({r: diff_sim.snbt(a[r]) for r in roots})
+        states.append(a)
+    return confirm(refdir, canddir, fn, states, hidden)
 
 
 _CALL = re.compile(r"function mcaml:([\w/.-]+)")
@@ -366,6 +377,19 @@ def check_mode(refdir: str, canddir: str, fn: str, budget: int, keep: bool,
     return res
 
 
+# What a finished proof may rest on: Lean's three standard axioms and the
+# results of `native_decide` / `bv_decide`'s compiled checks.
+AXIOMS = re.compile(r"propext|Classical\.choice|Quot\.sound|Lean\.(ofReduceBool|trustCompiler)|"
+                    r"[\w.]*\._native\.[\w.]*ax\w*")
+
+
+def axioms_ok(text: str) -> bool:
+    """The file's last command is `#print axioms verified`: its output shows
+    that the theorem exists and depends on nothing else (`sorryAx`)."""
+    m = re.search(r"'verified' depends on axioms: \[([^\]]*)\]", text)
+    return bool(m) and all(AXIOMS.fullmatch(a.strip()) for a in m.group(1).split(","))
+
+
 def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
     if g.returncode == 3:
         return {"verdict": "unsupported", "reason": g.stdout.strip()[len("UNSUPPORTED: "):]}
@@ -377,7 +401,7 @@ def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
         # fails. A concrete witness still makes it a real refutation.
         why = names[0]
         names = names[1:]
-        w = random_witness(refdir, canddir, fn, names, {}, hidden)
+        w = witness(refdir, canddir, fn, names, {}, hidden)
         if w:
             return {"verdict": "refuted", "inputs": w[0], "diffs": w[1],
                     "reason": "effect sequences differ" if g.returncode == 4 else why}
@@ -395,7 +419,7 @@ def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
     if keep:
         res["file"] = out
     errors = [l for l in text.splitlines() if ": error" in l]
-    if rc == 0 and not errors and "sorryAx" not in text:
+    if rc == 0 and not errors and axioms_ok(text):
         res["verdict"] = "proved"
         if not keep:
             os.unlink(out)
@@ -416,14 +440,11 @@ def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
         for n in names:  # runtime constants hold their value
             if n == "$c256":
                 assign[n] = 256
-        differ, diffs = confirm(refdir, canddir, fn, assign, hidden)
-        if not differ:
-            w = random_witness(refdir, canddir, fn, names, assign, hidden)
-            if w:
-                assign, diffs = w
-                differ = True
-        res.update(verdict="refuted" if differ else "unconfirmed",
-                   inputs=assign, diffs=diffs)
+        w = witness(refdir, canddir, fn, names, assign, hidden)
+        if w:
+            res.update(verdict="refuted", inputs=w[0], diffs=w[1])
+        else:
+            res.update(verdict="unconfirmed", inputs=assign, diffs={})
         return res
     if rc == 137 or rc < 0:
         res.update(verdict="timeout", reason=f"lean killed (rc={rc}, likely memory)")

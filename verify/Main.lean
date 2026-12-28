@@ -15,6 +15,10 @@ import Mcf.Print
       a TAB and the executed effect texts (`say …`, storage writes) joined by
       U+001F.
 
+  mcverify scan DIR FN
+      What the static scan (Mcf/Scan.lean) concludes about FN: the slots it
+      may write, and those it may test while unset.
+
   mcverify gen REFDIR CANDDIR FN OUT.lean [BUDGET]
       Write the proof file for `Verified refFiles candFiles FN`. CANDDIR
       overlays REFDIR (a candidate may replace just FN's file). Exit 3 if
@@ -72,7 +76,9 @@ def initOf (t0 : Parse.Tab) (assign : List (String × String)) :
         | .ok (ls, t') => t := t'; lists := (r, ls) :: lists
         | .error e => throw e
     | none =>
-        if v.toInt?.isNone then throw s!"bad value in '{n}={v}'"
+        -- A list this side never mentions (mcequiv.py runs both sides on
+        -- one state): nothing here can read it.
+        if v.toInt?.isNone && !(n.startsWith "@" && v.startsWith "[") then throw s!"bad value in '{n}={v}'"
   let tab := t
   let sc := fun k =>
     let n := tab.slots[k]?.getD ""
@@ -143,6 +149,20 @@ def cmdEval (dir fn : String) : IO UInt32 := do
         IO.println (" ".intercalate outs ++ "\t" ++ "\u001f".intercalate said ++ "\t" ++
           " ".intercalate lists)
         (← IO.getStdout).flush
+    return 0
+
+/-- The static scan's claims about FN, for `fuzz.py scan`. -/
+def cmdScan (dir fn : String) : IO UInt32 := do
+  match Parse.resolveOne (← loadDir dir) fn with
+  | .error e => unsupported e
+  | .ok (p, t, bodies) =>
+    let E := fun g => ((bodies.find? (·.1 == g)).map (·.2)).getD .nil
+    let clob := fun g => (Scan.total E (E g)).1.writes
+    let (u, reach) := Scan.total E p
+    let walks := (p :: (reach.map E)).map (Scan.runWalk t.slots.size clob)
+    let names := fun (ks : List Nat) => " ".intercalate (ks.eraseDups.map (t.slots[·]!))
+    IO.println s!"writes: {names u.writes}"
+    IO.println s!"tests: {names (walks.flatMap fun s => s.tests.map (·.slot))}"
     return 0
 
 def leanFiles (fs : List (String × String)) : String :=
@@ -278,8 +298,9 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | ["slots", dir, fn] => cmdSlots dir fn
   | ["eval", dir, fn] => cmdEval dir fn
+  | ["scan", dir, fn] => cmdScan dir fn
   | ["gen", r, c, fn, out] => cmdGen r c fn out none
   | ["gen", r, c, fn, out, b] => cmdGen r c fn out (some b)
   | _ =>
-    IO.eprintln "usage: mcverify (slots DIR FN | eval DIR FN | gen REFDIR CANDDIR FN OUT.lean [BUDGET])"
+    IO.eprintln "usage: mcverify (slots DIR FN | eval DIR FN | scan DIR FN | gen REFDIR CANDDIR FN OUT.lean [BUDGET])"
     return 2

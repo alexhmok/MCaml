@@ -47,6 +47,8 @@ DEPTH_MARKER = "<recursion depth exhausted>"  # Mcf.depthMarker
 EDGE = [0, 1, -1, 2, -2, 3, 7, 10, 100, 255, 256, 65536,
         2**31 - 1, -2**31, 2**31 - 2, -2**31 + 1]
 
+RESULT = ("@return/frame.val",)  # Parse.retName
+
 
 def is_root(tok):
     """`@sid/name` is a storage list; `@sid/rec.f` a scalar field slot."""
@@ -71,6 +73,27 @@ def fields_of(d):
             for sid, name, fld in pat.findall(open(os.path.join(d, f)).read()):
                 out.setdefault(f"@{sid}/{name}", set()).add(fld)
     return {k: sorted(v) for k, v in out.items()}
+
+
+def random_state(rng, names, roots, fields, small=False):
+    """A random initial state: small ints (indices, tags, loop bounds), edge
+    values and full-range scores; lists of 0-5 elements, mostly compounds
+    with some of the accessed `fields`, or ints."""
+    t = {}
+    for n in names:
+        if n == "$c256" or n in RESULT:
+            continue
+        k = rng.random()
+        t[n] = (rng.randint(-3, 5) if k < .5 or small else rng.choice(EDGE) if k < .8
+                else rng.randint(-2**31, 2**31 - 1))
+    if "param_1" in t:
+        t["param_1"] = rng.randint(-1, 4)
+    for r in roots:
+        fs = fields.get(r)
+        t[r] = [({f: rng.randint(-2, 6) for f in fs if rng.random() < .8}
+                 if fs and rng.random() < .85 else rng.randint(-5, 9))
+                for _ in range(rng.randint(0, 5))]
+    return t
 
 
 def snbt(xs):
@@ -156,9 +179,6 @@ def sim_list(w, root):
     if not isinstance(v, list):
         return v
     return [dict((k, int(x)) for k, x in e.items()) if isinstance(e, dict) else int(e) for e in v]
-
-
-RESULT = ("@return/frame.val",)  # Parse.retName
 
 
 def sim_run(d, fn, names, roots, trial, chain_limit):

@@ -286,6 +286,17 @@ def hasResult : Cmd → Bool
   | .set .. | .add .. | .remove .. | .get .. | .op .. | .test .. | .sget .. => true
   | _ => false
 
+/-- `data modify` returns 1, or fails when it changes nothing: not
+    modelled (on a scalar field it parses to `.set`, whose result is the
+    value). `toks`: the command under `store … run` / `return run`. -/
+partial def dataWrite (toks : List String) : Bool :=
+  match toks with
+  | "data" :: m :: _ => m != "get"
+  | "execute" :: rest => match rest.dropWhile (· != "run") with
+      | _ :: r => dataWrite r
+      | [] => false
+  | _ => false
+
 def effectHeads : List String := ["setblock", "fill", "summon", "kill"]
 
 mutual
@@ -308,7 +319,7 @@ partial def parseCmd (macroOk : Bool) : List String → P Cmd
       match terminal c with
       | .call .. => pure (.retCall c)
       | t =>
-          if !hasResult t then
+          if !hasResult t || dataWrite rest then
             fail "return run <this command> is unsupported (its result is not modelled)"
           pure (.retRun c)
   | ["function", f] => do pure (.call (← fnName f) false [] .nil)
@@ -374,7 +385,7 @@ partial def parseExec (macroOk : Bool) (acc : List Sub) : List String → P Cmd
       let c ← parseCmd macroOk rest
       let stores := acc.any (fun | .storeResult _ | .storeSuccess _ | .storeElem .. => true | _ => false)
       if stores then
-        if !hasResult (terminal c) then
+        if !hasResult (terminal c) || dataWrite rest then
           fail "execute store … run <this command> is unsupported (its result is not modelled)"
       pure (.exec acc.reverse c)
   | "store" :: mode :: "score" :: n :: o :: rest => do
@@ -440,8 +451,8 @@ def parseFile (text : String) : P (List Cmd × Bool) := do
       -- interprets: in a score name or a message they are read per call.
       let isText := fun (t : String) => t == "say" || t == "tellraw" || t == "schedule" ||
         effectHeads.contains t
-      if (body.splitOn " ").any isText then
-        fail s!"macro argument in a line with opaque text is unsupported: {l}"
+      if ((body.splitOn " ").dropWhile (!isText ·)).any fun t => (t.splitOn "$(").length > 1 then
+        fail s!"macro argument in opaque text is unsupported: {l}"
       for part in (body.splitOn "$(").dropLast do
         if !part.endsWith "[" then fail s!"macro argument outside a list index: {l}"
     -- Exactly one space separates arguments: an empty token matches no

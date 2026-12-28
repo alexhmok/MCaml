@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "`data modify` returns 1 (or fails when nothing changes), not the value it writes"
+}
