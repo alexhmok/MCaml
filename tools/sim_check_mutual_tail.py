@@ -100,6 +100,8 @@ def main() -> int:
         ("arr_test", (), 1234, 0),
         ("closure_test", (), 14, 1),
         ("ref_test", (), 22, 0),
+        ("hop_deep", (60,), 900, 0),       # tail calls through apply
+        ("known_conds_test", (), 79, None),
     ]
     for name, args, want, frames in cases:
         w = run(name, args)

@@ -110,17 +110,16 @@ this file tracks the larger program of work.
   other functions lower to `return run function mcaml:<callee>`
   (`src/mutual_tail.ml`, `MCAML_NO_MUTUAL_TAIL=1` to disable). Was:
   save/restore frame helpers on the NBT stack; deep mutual recursion hit
-  the chain limit. Follow-ups: tail `IApply` (closure calls) still use
-  frames; arm outlining keeps runs containing the dispatch inline.
+  the chain limit. Tail calls through
+  a closure are frameless too since 2026-12-28. Follow-up: arm outlining keeps runs containing the dispatch inline.
 - **3b. Non-tail call cost** — DONE for non-recursive calls
   (lane/3b-call-cost): call-graph slot windows (`src/call_windows.ml`,
   `MCAML_NO_CALL_WINDOWS=1` to disable) make a caller's slots disjoint
   from everything its callees write, so only calls inside a recursive
-  SCC still save/restore through NBT. Open: recursive calls (s2's tree
-  recursion still makes 5683 frame-helper calls per checker run), e.g.
-  dropping the
-  per-call lazy-init line once in-game `append` on a missing list is
-  confirmed.
+  SCC still save/restore through NBT. Recursive calls
+  (2026-12-28): branch conditions are reset instead of saved and the
+  per-call list initialisation is gone (fib -9%, tree walks -6%
+  commands). Open: two calls in a row still push and pop a frame each.
 - **3c. No GC.** Regions only (DYNMEM_PLAN §3.3 decided against `free`).
   Long-running programs allocating outside a region grow without bound.
   Upgrade path per the plan: tracing GC over the same objpool IR.

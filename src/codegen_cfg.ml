@@ -229,6 +229,23 @@ let slots_live_across_call
     live []
   |> List.sort compare
 
+(* Inside a guarded block every guard condition's value is known: 1 for
+   an `if`, 0 for an `unless` (booleans are 0/1). A saved slot that is
+   one of them is set again after the call — one command instead of a
+   save and a restore through the frame. Returns (slots that still need
+   the frame, slots with their known values). *)
+let no_guard_remat = pass_disabled "MCAML_NO_GUARD_REMAT"
+
+let split_known (prefix : (vreg * polarity) list) (slots : string list)
+  : string list * (string * int) list =
+  if no_guard_remat then (slots, [])
+  else
+    List.partition_map (fun s ->
+      match List.assoc_opt s prefix with
+      | Some Pos -> Right (s, 1)
+      | Some Neg -> Right (s, 0)
+      | None -> Left s) slots
+
 (* 3b: a call that needed a save/restore helper before slot windows but
    needs no save now. If it is guarded it still goes through a frameless
    [_callN] helper holding just the dispatch (param sets + call), as the
@@ -289,7 +306,10 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
         push_cmds st prefix (cmd_tail_jump f args)
       else begin
         let helper = fresh_helper_name st in
-        add_helper st helper (cmd_call_helper_body_narrow ~slots ~target:f ~args);
+        let slots, known = split_known prefix slots in
+        add_helper st helper
+          (cmd_call_helper_body ~slots ~known
+             ~call_cmds:(cmd_tail_jump f args));
         push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
       end;
       if st.recursive_call f then mark_last_hot st;
@@ -351,7 +371,10 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
         push_cmds st prefix (cmd_apply cl args)
       else begin
         let helper = fresh_helper_name st in
-        add_helper st helper (cmd_apply_helper_body ~slots ~cl ~args);
+        let slots, known = split_known prefix slots in
+        add_helper st helper
+          (cmd_call_helper_body ~slots ~known
+             ~call_cmds:(cmd_apply cl args));
         push_cmd st prefix (Printf.sprintf "function mcaml:%s" helper)
       end;
       push_ret_copy st prefix d_opt
@@ -443,7 +466,10 @@ let emit_term (st : state) (prefix : (vreg * polarity) list) (t : terminator) : 
          frame, which also stops mid-loop tick_guard yields from
          replaying every ancestor's exit arm during unwind. *)
       let cmds =
-        match List.rev (cmd_tail_jump target args) with
+        let jump = match args with
+          | cl :: args when f = apply_target -> cmd_apply cl args
+          | _ -> cmd_tail_jump target args in
+        match List.rev jump with
         | dispatch :: rest_rev ->
             List.rev (("return run " ^ dispatch) :: rest_rev)
         | [] -> []

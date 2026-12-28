@@ -80,6 +80,7 @@ _GUARD = re.compile(
 _SAVE = re.compile(
     r'frames\[-1\]\.(\w+) int 1 run scoreboard players get (\S+) ')
 _TAIL = re.compile(r'(^|\brun )return run function ')
+_KNOWN_SET = re.compile(r'scoreboard players set (\$r\d+) vars (-?\d+)$')
 _SLOT_WRITE = re.compile(
     r'(?:scoreboard players (?:set|operation|add|remove|reset) '
     r'|store (?:result|success) score )(\$r\d+) ')
@@ -255,6 +256,19 @@ class Debugger:
             self._save_maps[helper] = m
         return self._save_maps[helper]
 
+    def known_after(self, helper: str) -> dict:
+        """Slots [helper] sets to a constant after its call: branch
+        conditions, whose value is known without saving it."""
+        res, called = {}, False
+        for l in sim.load(helper):
+            if _CALLEE.search(l):
+                called = True
+            elif called:
+                m = _KNOWN_SET.match(l)
+                if m:
+                    res[m.group(1)] = int(m.group(2))
+        return res
+
     def pushes_frame(self, helper: str) -> bool:
         if helper not in self._pushes:
             self._pushes[helper] = any(
@@ -309,6 +323,9 @@ class Debugger:
                 break
         field = self.save_map(top.name).get(slot)
         if field is None:
+            known = self.known_after(top.name).get(slot)
+            if known is not None:
+                return known
             if not self.clobbered(top.name, slot):
                 return self.world.scores.get(slot, 0)
             return '<not preserved across call>'

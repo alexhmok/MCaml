@@ -33,6 +33,12 @@
 let o0 =
   try Sys.getenv "MCAML_O0" = "1" with Not_found -> false
 
+(* [TTail (apply_target, closure :: args)]: a tail call through a closure
+   value (Mutual_tail). Not a function name: codegen lowers it to the
+   shared `apply` dispatcher, and any scan of [TTail] targets must take
+   it as reaching every lambda, like [IApply]. *)
+let apply_target = "$apply"
+
 let pass_disabled (env_name : string) : bool =
   o0 || (try Sys.getenv env_name = "1" with Not_found -> false)
 
