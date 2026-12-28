@@ -33,7 +33,11 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(os.path.dirname(HERE), ".mcserver")
 VERSION = os.environ.get("MCVERIFY_MC_VERSION", "26.3")
-JAVA = os.environ.get("MCVERIFY_JAVA", "/opt/homebrew/opt/openjdk/bin/java")
+# Homebrew's openjdk is not on PATH (macOS's /usr/bin/java is then a stub
+# that only prints an error); elsewhere take the `java` on PATH.
+_BREW_JAVA = "/opt/homebrew/opt/openjdk/bin/java"
+JAVA = os.environ.get("MCVERIFY_JAVA") or (
+    _BREW_JAVA if os.path.exists(_BREW_JAVA) else "java")
 MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 PACK = "mcverify"          # datapack folder name inside the world
 
@@ -70,6 +74,25 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def unavailable(version: str = VERSION) -> str | None:
+    """Why a server of [version] cannot be started here (no Java, or its jar
+    is not downloaded), or None. Downloads nothing."""
+    try:
+        ok = subprocess.run([JAVA, "-version"], capture_output=True).returncode == 0
+    except OSError:
+        ok = False
+    if not ok:
+        return (f"no working Java at '{JAVA}' (install a JDK, or set "
+                "MCVERIFY_JAVA=/path/to/java)")
+    if not os.path.exists(os.path.join(ROOT, f"server-{version}.jar")):
+        return (f"the Minecraft {version} server jar is not in {ROOT}; "
+                f"`MCVERIFY_MC_VERSION={version} python3 "
+                "verify/server/mcserver.py start` downloads it from Mojang and "
+                "starts it (which accepts the Minecraft EULA, "
+                "https://aka.ms/MinecraftEULA)")
+    return None
 
 
 def ensure_jar(version: str = VERSION) -> str:
@@ -158,6 +181,7 @@ class Server:
         self.dir = os.path.join(ROOT, version)
         self.state_file = os.path.join(self.dir, "mcverify_state.json")
         self.rcon: Rcon | None = None
+        self.proc: subprocess.Popen | None = None   # if we started it
 
     # ---------- setup ----------
     def _configure(self) -> dict:
@@ -221,11 +245,17 @@ class Server:
 
     # ---------- lifecycle ----------
     def _pid(self) -> int | None:
+        if self.proc is not None and self.proc.poll() is not None:
+            return None     # our child, exited (and now reaped)
         try:
             pid = json.load(open(self.state_file)).get("pid")
             if pid:
                 os.kill(pid, 0)
-                return pid
+                # A server that died without `stop` leaves its pid behind,
+                # and the OS may have given it to another process.
+                ps = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                                    capture_output=True, text=True).stdout
+                return pid if f"server-{self.version}.jar" in ps else None
         except (OSError, ValueError, FileNotFoundError):
             pass
         return None
@@ -240,6 +270,7 @@ class Server:
                 [JAVA, f"-Xmx{self.heap}", f"-Xms{self.heap}", "-jar", jar, "--nogui"],
                 cwd=self.dir, stdin=subprocess.DEVNULL, stdout=log,
                 stderr=subprocess.STDOUT, start_new_session=True)
+            self.proc = p
             state["pid"] = p.pid
             with open(self.state_file, "w") as f:
                 json.dump(state, f)
@@ -284,22 +315,26 @@ class Server:
 
     def stop(self):
         pid = self._pid()
+        asked = False
         if self.rcon:
             try:
                 self.rcon.cmd("stop")
+                asked = True
             except OSError:
                 pass
             self.rcon.close()
             self.rcon = None
         if pid:
-            for _ in range(60):
-                try:
-                    os.kill(pid, 0)
-                except OSError:
+            if not asked:       # not connected, still booting, or stuck
+                os.kill(pid, signal.SIGTERM)    # vanilla saves and exits
+            for _ in range(150):
+                if self._pid() is None:
                     break
-                time.sleep(0.5)
+                time.sleep(0.2)
             else:
                 os.killpg(pid, signal.SIGKILL)
+                if self.proc is not None:
+                    self.proc.wait()
 
     def __enter__(self):
         return self.start()
@@ -315,12 +350,15 @@ class Server:
 
     def install_functions(self, files: dict[str, str]) -> None:
         """Replace the pack's functions with `files` (name -> text) and
-        /reload. Function names are `mcaml:<name>`."""
+        /reload. Function names are `mcaml:<name>`; a name may be a path
+        (`fib/call1`, MCAML_NESTED_FILES=1)."""
         fdir = self.function_dir()
         shutil.rmtree(fdir, ignore_errors=True)
         os.makedirs(fdir)
         for name, text in files.items():
-            with open(os.path.join(fdir, name + ".mcfunction"), "w") as f:
+            path = os.path.join(fdir, name + ".mcfunction")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
                 f.write(text)
         out = self.cmd("reload")
         self.cmd("scoreboard objectives add vars dummy")

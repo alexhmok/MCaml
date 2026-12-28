@@ -222,9 +222,10 @@ this file tracks the larger program of work.
   once 1d lands, errors from the whole-program passes (inline /
   closure_spec / monomorphize / closure_layout — internal-error
   invariants plus `MCAML_STRICT_HOT`) are not reported.
-- **6e. REPL.** DONE (sim backend: `tools/repl.py`, tested by
-  `tools/test_repl.py`; RCON backend still open). Accumulate defs, wrap each expression in a temp entry
-  function, recompile, run in sim, print `$ret`. Later the same loop over
+- **6e. REPL.** DONE (`tools/repl.py`, tested by `tools/test_repl.py`;
+  `--server` runs on a real vanilla server over RCON,
+  `tools/repl_server.py`). Accumulate defs, wrap each expression in a temp entry
+  function, recompile, run in sim, print `$ret`; or the same loop over
   RCON (shares 5b's plumbing).
 - **6f. Formatter.** Lexer must preserve comments first; then an AST
   pretty-printer (strip_locs-aware). **DONE** — `mcamlfmt` (src/mcfmt.ml,

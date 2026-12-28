@@ -488,6 +488,10 @@ arguments, `data modify storage`, `$(key)` macro substitution,
 "run" a function file-by-file, and assert on `$ret` values and `say`
 output.
 
+`python3 tools/repl.py` evaluates expressions interactively in the
+simulator, or with `--server` on a real headless Minecraft server (see
+`tools/README.md`).
+
 The regression gate is:
 
 ```sh
