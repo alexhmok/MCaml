@@ -479,7 +479,23 @@ usually ends `unconfirmed`.
 
 ## Results so far
 
-@@RESULTS@@
+Current checker and compiler (2026-12-28):
+
+* `mcequiv.py cases`: 73/73 as expected.
+* `selfcheck.py` over the 11 canary builds: all 817 functions supported,
+  **817 proved**. (`suite/run_all` needs more than the default 600 s.)
+* `diff_sim.py` over the same 817 functions, 40 trials each: 0 mismatches.
+  Trials that hit the sim's chain limit are skipped.
+* `fuzz.py mutants`, 7600 new seeds (2300 of them mutated compiler output):
+  2989 `proved`, each attacked in sim.py, **0 wrong**, 0 errors.
+* `fuzz.py server`: 4400 random programs on a real 26.3 server, 0 mismatches.
+* `fuzz.py model` (1500 programs) and `scan` (800): 0 bad.
+* `test_accept.py` 4/4, `test_mcequiv.py` 6/6.
+
+The fuzzers did find wrong `proved` verdicts in earlier versions of the
+checker (user scores tested while unset, a command hidden behind a lone
+carriage return, selectors that read scores, and others). Each has a case.
+
 Older results (before the side conditions and fuzzers):
 
 * `mcequiv.py cases`: 25/25 as expected (incl. `call_modular_ok`/`_bad`:
