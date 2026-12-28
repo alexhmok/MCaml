@@ -5,7 +5,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 S=$1
 rm -rf "$S"; mkdir -p "$S"
 build() { name=$1; shift; mkdir -p "$S/$name"
-  (cd "$REPO" && cat "$@" | MCAML_NO_TICK_SPLIT=1 MCAML_NO_TICK_GUARD=1 ./mcaml -o "$S/$name" >/dev/null 2>&1) || echo "FAIL $name"; }
+  (cd "$REPO" && cat "$@" | MCAML_NO_TICK_SPLIT=1 MCAML_NO_TICK_GUARD=1 "${MCAML_BIN:-_build/default/src/main.exe}" -o "$S/$name" >/dev/null) || { echo "FAIL $name"; exit 1; }; }
 build suite lib/math.mcaml scripts/tests/mc_test_suite.mcaml
 build d lib/math.mcaml scripts/tests/mc_test_suite_phase_d.mcaml
 build e lib/math.mcaml scripts/tests/mc_test_suite_phase_e.mcaml

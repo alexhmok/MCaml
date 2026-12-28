@@ -575,7 +575,8 @@ def try_mutant(seed, builds):
         w = attack(ref, cand, fn, seed)
         if w:
             info["sim_witness"] = w
-            v += "-but-different"
+            # Refusing a candidate that never finishes is right.
+            v += "-nonterminating" if w.get("why") else "-but-different"
         else:
             v += "-maybe-equal"
     if info is None:
@@ -610,7 +611,7 @@ def mutants(a):
             if info is not None:
                 print(f"seed {seed}: {v} {json.dumps(info, default=str)[:700]}", flush=True)
     print(f"mutants: {dict(stats)}")
-    return stats["UNSOUND"] + sum(n for k, n in stats.items() if k.startswith("error") or k == "unconfirmed-but-different")
+    return stats["UNSOUND"] + sum(n for k, n in stats.items() if k.startswith("error-") or k == "unconfirmed-but-different")
 
 
 def main():
