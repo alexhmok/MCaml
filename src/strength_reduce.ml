@@ -745,6 +745,7 @@ let may_reenter ?fn_table (cfg : cfg_func) : bool =
          Phase 3 often reaches [g] before this function: that jump
          reaches [h] just like a call would. *)
       || (match b.term with
+          | TTail (h, _) when h = apply_target -> true
           | TTail (h, _) when h <> g.fname -> reaches h
           | _ -> false)) g.blocks
   in

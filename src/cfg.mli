@@ -1,5 +1,8 @@
 val o0 : bool
 val pass_disabled : string -> bool
+(* [TTail] target standing for a tail call through a closure value; its
+   first argument is the closure. *)
+val apply_target : string
 type label = int
 type vreg = string
 type aid = string

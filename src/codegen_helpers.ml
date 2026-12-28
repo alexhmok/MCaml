@@ -503,32 +503,28 @@ let cmd_tail_jump (f : string) (args : string list) : string list =
    indexed by the position of the slot in the list — at restore time we
    walk the same list in the same order, so the indices line up.
 
-   When [slots = []] this still produces a valid helper (lazy-init + push
-   + zero saves + param_sets + call + zero restores + pop), but in that
-   case the caller should prefer to skip the helper entirely and emit a
-   direct call. Codegen_cfg does this.
+   [known] slots are set to a constant after the call instead of being
+   saved; with [slots = []] the helper pushes no frame at all.
 
    The helper body sequence is:
-     lazy-init storage list
-     push empty frame
+     push empty frame (`append` creates the list if it is missing:
+     measured on 26.3, verify/tests/sim_semantics/t_s_append_new)
      save each named slot into frames[-1].fK
      <call_cmds>
      restore each named slot from frames[-1].fK
      pop frame
+     set each known slot
 
    Factored as [call_cmds] rather than a fixed "param_i := arg_i; function
    mcaml:<target>" shape so the same save/restore scaffolding can wrap
-   IApply's staged-args dispatch too (F5: [cmd_apply_helper_body] below) —
+   IApply's staged-args dispatch too (F5) —
    physical scoreboard slots are a single global namespace, so a call
    through a runtime closure value can clobber a live caller slot exactly
    like an ordinary call can, and needs the identical protection. *)
-let cmd_call_helper_body_generic
+let cmd_call_helper_body
     ~(slots : string list)
+    ~(known : (string * int) list)
     ~(call_cmds : string list) : string list =
-  let init =
-    "execute unless data storage mcaml:stk frames run \
-     data modify storage mcaml:stk frames set value []"
-  in
   let push = "data modify storage mcaml:stk frames append value {}" in
   let saves =
     List.mapi (fun i s ->
@@ -541,24 +537,9 @@ let cmd_call_helper_body_generic
         (Printf.sprintf "mcaml:stk frames[-1].f%d" i)) slots
   in
   let pop = "data remove storage mcaml:stk frames[-1]" in
-  [init; push] @ saves @ call_cmds @ restores @ [pop]
-
-let cmd_call_helper_body_narrow
-    ~(slots : string list)
-    ~(target : string)
-    ~(args : string list) : string list =
-  let call = Printf.sprintf "function mcaml:%s" target in
-  cmd_call_helper_body_generic ~slots
-    ~call_cmds:(cmd_param_sets args @ [call])
-
-(* IApply save/restore variant (F5): identical framing to
-   [cmd_call_helper_body_narrow], with [cmd_apply]'s idx+$apply_arg-bank
-   staging in place of "param_i := arg_i; function mcaml:<target>". *)
-let cmd_apply_helper_body
-    ~(slots : string list)
-    ~(cl : string)
-    ~(args : string list) : string list =
-  cmd_call_helper_body_generic ~slots ~call_cmds:(cmd_apply cl args)
+  let sets = List.map (fun (s, k) -> cmd_score_set s k) known in
+  if slots = [] then call_cmds @ sets
+  else (push :: saves) @ call_cmds @ restores @ (pop :: sets)
 
 (* ---- Phase C region enter / exit + truncation helpers ---- *)
 

@@ -82,7 +82,10 @@ let rename_params env params =
 (* Rename Expressions *)
 let rec g env e =
   match e with
-  | Var x -> Var (try M.find x env with Not_found -> x)
+  | Var x ->
+      Var (match M.find_opt x env with
+           | Some x' -> Srcloc.rename_use ~src:x x'
+           | None -> x)
   | Let (x, e1, e2) ->
       let x' = new_name x in
       let env' = M.add x x' env in
@@ -103,7 +106,10 @@ let rec g env e =
      names are never added to [env] (only Let/For/Match/param binders
      are), so [f] can only be found here if it shadows a local. *)
   | App(f, args) ->
-      App((try M.find f env with Not_found -> f), List.map (g env) args)
+      let f = match M.find_opt f env with
+        | Some f' -> Srcloc.rename_use ~src:f f'
+        | None -> f in
+      App (f, List.map (g env) args)
   | Lambda (params, body) ->
       let (params', env') = rename_params env params in
       Lambda (params', g env' body)
@@ -169,8 +175,9 @@ and check_dup_binders p =
   in
   match dup names with
   | Some x ->
-      failwith (Printf.sprintf
-        "pattern binds variable '%s' more than once" x)
+      Srcloc.at_name x (fun () ->
+        failwith (Printf.sprintf
+          "pattern binds variable '%s' more than once" x))
   | None -> ()
 
 and rename_pattern env p =
@@ -216,10 +223,10 @@ let h env d =
          validation (Capitalized, unique) happens at registration in
          typing.ml where the error messages have full context. *)
   | Val (name, e) ->
-      validate_toplevel_name "val" name;
+      Srcloc.at_name name (fun () -> validate_toplevel_name "val" name);
       Val (name, g env e) (* We don't rename global values in this MVP *)
   | Fun (name, params, ret, body) ->
-      validate_toplevel_name "fun" name;
+      Srcloc.at_name name (fun () -> validate_toplevel_name "fun" name);
       (* 1. Rename parameters *)
       let (params', env') = rename_params env params in
 

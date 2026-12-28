@@ -35,15 +35,15 @@ this file tracks the larger program of work.
 
 ## 1. Diagnostics (remaining)
 
-- **1a. Value atoms carry no location.** `Var`/literals aren't wrapped, so
-  `Undefined variable: b` is reported at the enclosing compound
-  expression's position. Option: wrap `Var` too and see through it at
-  every shape match on `Var` children (many — e.g. `Deref (Var r)`,
-  `RefSet (Var r, _)`, App arg `Var` checks in knormal); or store a
-  per-binder use-site table in alpha. Gate with `MCAML_NO_LOCS`.
-- **1b. Errors raised in knormal** get the nearest enclosing `Loc`, which
-  is sometimes the surrounding `let` (the let-rhs peel arms drop the
-  rhs's own Loc).
+- **1a. Positions of variables — DONE.** Names carry no `Loc`; their
+  position is found by the identity of the token's string
+  (`Srcloc.loc_of_name`), so no shape match changed. An unknown variable,
+  a wrong argument, condition, operand or returned value is reported at
+  itself. Literals still take the enclosing expression's position.
+- **1b. Errors after typing — DONE.** Lowering errors point at the
+  offending name or let right-hand side; errors only the CFG passes can
+  raise (regions, `array_make` length) and errors about declarations
+  (types, vals, function names) used to have no position and now do.
 - **1c. Internal-sounding messages.** ~140 `failwith` sites in
   alpha/knormal/codegen/closure_layout read like compiler internals
   ("match lowering: no refutable column"). Sweep the user-reachable ones
@@ -63,8 +63,11 @@ this file tracks the larger program of work.
   for_lift's typing oracle no longer keeps bindings, so callers report
   no follow-on errors. Whole-program phases (parse, for_lift,
   build_sigs, codegen) still stop at the first error._
-- **1e. Warnings.** No warning channel at all (unused bindings, unused
-  match arms beyond redundancy errors, shadowing). Add once 1d exists.
+- **1e. Warnings — DONE** (`src/warn.ml`, `-w SPEC` / `MCAML_WARN`): unused
+  names, definitions no entry reaches, and a `cmd!` that needs `@s`/`~`
+  but may run after a pause; unused parameters and shadowing are opt-in.
+  The language server shows the first kind. Possible additions: a
+  discarded non-unit result, a ref that is set but never read.
 
 ## 2. Silent miscompilation / soundness holes
 
@@ -107,17 +110,16 @@ this file tracks the larger program of work.
   other functions lower to `return run function mcaml:<callee>`
   (`src/mutual_tail.ml`, `MCAML_NO_MUTUAL_TAIL=1` to disable). Was:
   save/restore frame helpers on the NBT stack; deep mutual recursion hit
-  the chain limit. Follow-ups: tail `IApply` (closure calls) still use
-  frames; arm outlining keeps runs containing the dispatch inline.
+  the chain limit. Tail calls through
+  a closure are frameless too since 2026-12-28. Follow-up: arm outlining keeps runs containing the dispatch inline.
 - **3b. Non-tail call cost** — DONE for non-recursive calls
   (lane/3b-call-cost): call-graph slot windows (`src/call_windows.ml`,
   `MCAML_NO_CALL_WINDOWS=1` to disable) make a caller's slots disjoint
   from everything its callees write, so only calls inside a recursive
-  SCC still save/restore through NBT. Open: recursive calls (s2's tree
-  recursion still makes 5683 frame-helper calls per checker run), e.g.
-  dropping the
-  per-call lazy-init line once in-game `append` on a missing list is
-  confirmed.
+  SCC still save/restore through NBT. Recursive calls
+  (2026-12-28): branch conditions are reset instead of saved and the
+  per-call list initialisation is gone (fib -9%, tree walks -6%
+  commands). Open: two calls in a row still push and pop a frame each.
 - **3c. No GC.** Regions only (DYNMEM_PLAN §3.3 decided against `free`).
   Long-running programs allocating outside a region grow without bound.
   Upgrade path per the plan: tracing GC over the same objpool IR.
@@ -222,9 +224,10 @@ this file tracks the larger program of work.
   once 1d lands, errors from the whole-program passes (inline /
   closure_spec / monomorphize / closure_layout — internal-error
   invariants plus `MCAML_STRICT_HOT`) are not reported.
-- **6e. REPL.** DONE (sim backend: `tools/repl.py`, tested by
-  `tools/test_repl.py`; RCON backend still open). Accumulate defs, wrap each expression in a temp entry
-  function, recompile, run in sim, print `$ret`. Later the same loop over
+- **6e. REPL.** DONE (`tools/repl.py`, tested by `tools/test_repl.py`;
+  `--server` runs on a real vanilla server over RCON,
+  `tools/repl_server.py`). Accumulate defs, wrap each expression in a temp entry
+  function, recompile, run in sim, print `$ret`; or the same loop over
   RCON (shares 5b's plumbing).
 - **6f. Formatter.** Lexer must preserve comments first; then an AST
   pretty-printer (strip_locs-aware). **DONE** — `mcamlfmt` (src/mcfmt.ml,

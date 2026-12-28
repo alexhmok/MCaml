@@ -389,8 +389,13 @@ Results (2026-12-08):
 build with `tools/pack_datapack.py`, loads it into a real server, and
 checks: no load errors; the load tag ran (objective, `$c256`, chain-length
 rule = 10000000 under that version's name); every canary entry point
-matches sim.py; both cross-tick loops finish. `MCVERIFY_PACKER=<path>`
-tests another packer script. Results (2026-12-08):
+matches sim.py, after a paused run has resumed on real game ticks; both
+cross-tick loops and the graph-viz animations finish. `--zip` packs a
+.zip; `--env K=V …` compiles the suites with extra variables instead of
+taking a build root (small `MCAML_TICK_COMMANDS` forces pauses).
+`MCVERIFY_PACKER=<path>` tests another packer script. The nested layout's
+results (2026-12-28) are in tools/MANUAL_TEST.md step 9. Results for the
+packer (2026-12-08):
 
 | Version (data format) | old packer | fixed packer |
 |---|---|---|

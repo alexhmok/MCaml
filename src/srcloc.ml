@@ -60,6 +60,66 @@ let with_loc (l : t) (f : unit -> 'a) : 'a =
        | _ -> last_exn := Some (e, l));
       Printexc.raise_with_backtrace e bt
 
+(* ---- positions of names -------------------------------------------------
+
+   Value atoms carry no [Ast.Loc] (dozens of shape matches look at bare
+   [Var]s), so a name's position is kept beside the AST: the string an
+   ID or STRING token carries is the very object the parser stores in
+   the tree, so a table keyed by PHYSICAL identity (bucketed by content,
+   since the GC moves strings) recovers it. alpha gives every renamed
+   use its own copy of the new name and registers it here. Diagnostics
+   only: no pass may branch on it. *)
+let names : (string, (string * t) list) Hashtbl.t = Hashtbl.create 256
+
+let note_name (s : string) (l : t) : unit =
+  let prev = try Hashtbl.find names s with Not_found -> [] in
+  Hashtbl.replace names s ((s, l) :: prev)
+
+let loc_of_name (s : string) : t option =
+  match Hashtbl.find_opt names s with
+  | None -> None
+  | Some l -> Option.map snd (List.find_opt (fun (s', _) -> s' == s) l)
+
+(* A use of [src] renamed to [name]: a fresh string at [src]'s position. *)
+let rename_use ~(src : string) (name : string) : string =
+  match loc_of_name src with
+  | None -> name
+  | Some l ->
+      let s = Bytes.to_string (Bytes.of_string name) in
+      note_name s l;
+      s
+
+let forget_names () : unit = Hashtbl.reset names
+
+(* [with_loc] at a name's own position, looked up only if [f] raises. *)
+let at_name (s : string) (f : unit -> 'a) : 'a =
+  match f () with
+  | v -> v
+  | exception e ->
+      let bt = Printexc.get_raw_backtrace () in
+      (match !last_exn with
+       | Some (e', _) when e' == e -> ()
+       | _ ->
+           (match loc_of_name s with
+            | Some l -> last_exn := Some (e, l)
+            | None -> ()));
+      Printexc.raise_with_backtrace e bt
+
+(* Positions for errors found after lowering, where no AST is left to
+   point at: keyed by whatever name survives (an alpha-unique binder, a
+   function). *)
+let sites : (string, t) Hashtbl.t = Hashtbl.create 16
+
+let note_site (key : string) (l : t option) : unit =
+  match l with
+  | Some l when not (Hashtbl.mem sites key) -> Hashtbl.replace sites key l
+  | _ -> ()
+
+let at_site (key : string) (f : unit -> 'a) : 'a =
+  match Hashtbl.find_opt sites key with
+  | Some l -> with_loc l f
+  | None -> f ()
+
 let keep_last_exn (f : unit -> 'a) : 'a =
   let saved = !last_exn in
   let restore () = last_exn := saved in
@@ -140,4 +200,6 @@ let reset () : unit =
   default_file := "<stdin>";
   current := None;
   last_exn := None;
+  Hashtbl.reset names;
+  Hashtbl.reset sites;
   Hashtbl.reset derived_from

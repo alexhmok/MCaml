@@ -32,10 +32,9 @@ val cmd_apply : string -> string list -> string list
 val apply_dispatch_body : int list -> string list
 val apply_dispatch_trampoline_body : int -> int -> string -> string list
 val cmd_tail_jump : string -> string list -> string list
-val cmd_call_helper_body_narrow :
-  slots:string list -> target:string -> args:string list -> string list
-val cmd_apply_helper_body :
-  slots:string list -> cl:string -> args:string list -> string list
+val cmd_call_helper_body :
+  slots:string list -> known:(string * int) list ->
+  call_cmds:string list -> string list
 val cmd_region_enter : int -> string list
 val cmd_region_exit_primitive : int -> string list
 val cmd_region_exit_list_int : int -> string -> string list

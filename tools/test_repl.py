@@ -5,14 +5,27 @@ Each session is fed to the REPL on stdin (non-TTY: no prompts) and its
 stdout is compared line by line with the expected transcript. A line
 ending in `...` only has to match as a prefix.
 
-    python3 tools/test_repl.py
+    python3 tools/test_repl.py             # sim backend, and what of the
+                                           # --server backend needs no server
+    python3 tools/test_repl.py --server [--mc-version V]
+                                           # the sessions on a real server
+
+An expected line written as a pair is (sim backend, server backend); None
+means the backend prints no such line. Without a real server, the server
+backend runs the sessions against FakeServer: mcserver.Server's interface
+over sim.py. That covers the waiting, clearing and log reading, not
+vanilla's behaviour.
 """
+import argparse
+import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LEGACY = os.environ.get("MCAML_YIELD_UNWIND") == "0"
 REPL = os.path.join(REPO, "tools", "repl.py")
 
 LIB = """\
@@ -79,7 +92,8 @@ fun count(n: int, acc: int): int = if n = 0 then acc else count(n - 1, acc + 1)
 count(30000, 0)
 """, [
         "[say] hello",
-        "[tellraw] hi there",
+        ("[tellraw] hi there", None),
+        (None, "(note: tellraw output goes to players only; ..."),
         "- : int = 42",
         "defined fun sum_to",
         "- : int = 500500",
@@ -142,9 +156,11 @@ loop(0)
 """, [
         "defined fun f",
         "- : int = 10",
-        "error: maxCommandChainLength 500 exceeded in ...",
+        ("error: maxCommandChainLength 500 exceeded in ...",
+         "error: maxCommandChainLength 500 exceeded; evaluation stopped"),
         "defined fun loop",
-        "error: maxCommandChainLength 500 exceeded in ...",
+        ("error: maxCommandChainLength 500 exceeded in ...",
+         "error: maxCommandChainLength 500 exceeded; evaluation stopped"),
         "- : int = 2",
     ]),
     ("ticks", ["--max-ticks", "3"], """\
@@ -154,30 +170,208 @@ loop(0)
         "defined fun loop",
         "error: still running after 3 ticks (--max-ticks); evaluation stopped",
     ]),
+    # Every input starts from the same state, also after one that was
+    # stopped while paused; a pause inside a caller resumes the caller.
+    ("state", ["--max-ticks", "40"], """\
+val g = [| 1; 2 |]
+fun bump(): int = g[0] := g[0] + 10; g[0]
+bump()
+bump()
+fun count(n: int, acc: int): int = if n = 0 then acc else count(n - 1, acc + 1)
+count(1000000, 0)
+let a = count(30000, 0) in cmd! "say between"; let b = count(30000, 5) in a + b
+bump()
+fun later(): unit = cmd! "say later"
+cmd! "schedule function mcaml:later 1t"; 7
+""", [
+        "defined val g",
+        "defined fun bump",
+        "- : int = 11",
+        "- : int = 11",
+        "defined fun count",
+        "error: still running after 40 ticks (--max-ticks); evaluation stopped",
+        "[say] between",
+        "(note: yielded across ...",
+        # The legacy scheduler's yield returns to the caller early.
+        "- : int = " + ("30005" if LEGACY else "60005"),
+        "- : int = 11",
+        "defined fun later",
+        "[say] later",
+        "(note: yielded across 1 tick(s); ...",
+        "- : int = 7",
+    ]),
+]
+
+# On the real server only: what neither the sim nor FakeServer models.
+SERVER_SESSIONS = [
+    ("vanilla", [], """\
+cmd! "bogus command"; 3
+fun tick(): unit = cmd! "say t"; cmd! "execute unless score $n vars matches 2.. run schedule function mcaml:tick 3t"; cmd! "scoreboard players add $n vars 1"
+tick()
+cmd! "data modify storage other:id k set value {{a:1}}"; cmd! "summon marker"
+cmd! "execute if data storage other:id k run say stale storage"; cmd! "execute if entity @e[type=marker] run say stale entity"; 1
+""", [
+        "error: Minecraft {mc} rejects mcaml:__repl_eval, line 1 "
+        "`bogus command`: ...",
+        "defined fun tick",
+        "[say] t", "[say] t", "[say] t",
+        "(note: yielded across 6 tick(s); ...",
+        "- : int = 1",
+    ]),
 ]
 
 
-def run_session(name, argv, stdin, expected, subst) -> list:
-    argv = [a.format(**subst) for a in argv]
-    stdin = stdin.format(**subst)
-    expected = [e.format(**subst) for e in expected]
-    r = subprocess.run([sys.executable, REPL] + argv, input=stdin,
-                       capture_output=True, text=True, timeout=300)
-    got = r.stdout.splitlines()
-    fails = []
-    if r.returncode != 0:
-        fails.append(f"{name}: exit {r.returncode}: {r.stderr.strip()[-500:]}")
+def compare(name, got, expected, server: bool, subst) -> list:
+    expected = [e[server] if isinstance(e, tuple) else e for e in expected]
+    expected = [e.format(**subst) for e in expected if e is not None]
     for i in range(max(len(got), len(expected))):
         g = got[i] if i < len(got) else "<missing>"
         e = expected[i] if i < len(expected) else "<none>"
         ok = (g.startswith(e[:-3]) if e.endswith("...") else g == e)
         if not ok:
-            fails.append(f"{name}: line {i + 1}: got {g!r}, want {e!r}")
-            break
+            return [f"{name}: line {i + 1}: got {g!r}, want {e!r}"]
+    return []
+
+
+def run_session(name, argv, stdin, expected, subst, server=()) -> list:
+    argv = [a.format(**subst) for a in argv] + list(server)
+    r = subprocess.run([sys.executable, REPL] + argv,
+                       input=stdin.format(**subst),
+                       capture_output=True, text=True, timeout=600)
+    fails = []
+    if r.returncode != 0:
+        fails.append(f"{name}: exit {r.returncode}: {r.stderr.strip()[-500:]}")
+    return fails + compare(name, r.stdout.splitlines(), expected,
+                           bool(server), subst)
+
+
+class FakeServer:
+    """The commands repl_server.py sends, answered by a sim.World."""
+
+    def __init__(self, sim, work):
+        self.sim = sim
+        self.dir = work
+        self.fns = os.path.join(work, "fns")
+        self.now = 1000                 # game time
+        self.events: dict = {}          # function -> game time it fires at
+        self.w = sim.World()
+        self.rcon = None
+        self.log("server up")
+
+    def log(self, text):
+        with open(os.path.join(self.dir, "stdout.log"), "a") as f:
+            f.write(f"[00:00:00] [Server thread/INFO]: {text}\n")
+
+    def install_functions(self, files):
+        for name, text in files.items():
+            path = os.path.join(self.fns, name + ".mcfunction")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+    def call(self, fn):
+        w = self.w
+        self.sim.DIR = self.fns
+        self.sim.run_function(w, fn)
+        for text in w.say:
+            self.log(f"[Not Secure] [Rcon] {text}")
+        if w.chain_aborts:
+            self.log("Command execution stopped due to limit (executed …)")
+        for f in w.scheduled:
+            self.events[f"mcaml:{f}"] = self.now + 1
+        w.say.clear(), w.chain_aborts.clear(), w.scheduled.clear()
+
+    def cmd(self, c):
+        w, a = self.w, c.split()
+        if a[0] == "say":
+            self.log(f"[Not Secure] [Rcon] {c[4:]}")
+        elif c.startswith("scoreboard players reset *"):
+            w.scores.clear()
+        elif c.startswith("scoreboard players get"):
+            v = w.scores.get(a[3])
+            return "none is set" if v is None else f"{a[3]} has {v} [vars]"
+        elif c == "time query gametime":
+            return f"The time is {self.now}"
+        elif c == "tick step 1":
+            self.now += 1
+            for f in [f for f, t in self.events.items() if t <= self.now]:
+                del self.events[f]
+                self.call(f.partition(":")[2])
+        elif c.startswith("schedule clear"):
+            return ("Removed 1 schedules" if self.events.pop(a[2], None)
+                    else "There are no schedules")
+        elif c.startswith("schedule function"):
+            self.events[a[2]] = self.now + int(a[3][:-1])
+        elif a[0] == "function":
+            self.call(a[1].partition(":")[2])
+        elif a[0] == "gamerule":
+            w.chain_limit = int(a[2])
+            return "Gamerule is now set to"
+        elif c.startswith("data get storage"):
+            return f"Storage has: {json.dumps(w.storage.get(a[3], {}))}"
+        elif c.startswith("data remove storage"):
+            w.storage.get(a[3], {}).pop(a[4].strip('"'), None)
+        elif a[0] in ("scoreboard", "kill"):
+            self.sim._exec_line(w, c, 0)
+        else:
+            raise AssertionError(f"FakeServer: {c}")
+        return ""
+
+
+def fake_server_tests(subst) -> list:
+    """The server backend without a server."""
+    sys.path[:0] = [os.path.join(REPO, "tools"), os.path.join(REPO, "sim")]
+    import repl
+    import repl_server
+    import sim
+    fails = []
+    for name, argv, stdin, expected in SESSIONS:
+        opt = dict(zip(argv[::2], argv[1::2]))
+        ticks = int(opt.get("--max-ticks", 100))
+        with tempfile.TemporaryDirectory(prefix="mcaml_repl_fake_") as work:
+            backend = repl_server.ServerBackend(
+                "fake", int(opt.get("--chain-limit", 10_000_000)), ticks, 60,
+                server=FakeServer(sim, work))
+            out = io.StringIO()
+            r = repl.Repl(os.path.join(REPO, "mcaml"), None, ticks, out=out,
+                          server=backend)
+            try:
+                if "--include" in opt:
+                    p = opt["--include"].format(**subst)
+                    r.base_defs.append(repl.Definition(f'include "{p}"', p, 1))
+                r.loop(io.StringIO(stdin.format(**subst)))
+            finally:
+                r.close()
+            fails += compare(f"fake server: {name}",
+                             out.getvalue().splitlines(), expected, True, subst)
+    keys = repl_server.top_keys(
+        '{a: 1, "b c": {x: 2, y: [1, 2]}, d: "q:, {", e: [I; 1, 2]}')
+    if keys != ["a", '"b c"', "d", "e"]:
+        fails.append(f"top_keys: {keys}")
+    log = ("x\n[1] [W/ERROR]: Failed to load function mcaml:f/call1\n"
+           "Caused by: E: Whilst parsing command on line 2: Unknown thing\n")
+    bad = repl_server.ServerBackend.rejected(log, {"f/call1": "say a\nboo\n"})
+    if bad != ["mcaml:f/call1, line 2 `boo`: Unknown thing"]:
+        fails.append(f"rejected: {bad}")
+    # No Java / no jar: exit 2, a message naming it, nothing downloaded.
+    for env, argv, want in (
+            ({"MCVERIFY_JAVA": "/nonexistent/java"}, [], "no working Java at"),
+            ({"MCVERIFY_JAVA": "true"}, ["--mc-version", "0.0-none"],
+             "the Minecraft 0.0-none server jar is not in")):
+        p = subprocess.run([sys.executable, REPL, "--server"] + argv,
+                           input="1\n", capture_output=True, text=True,
+                           timeout=60, env={**os.environ, **env})
+        if p.returncode != 2 or want not in p.stderr or p.stdout:
+            fails.append(f"--server unavailable: exit {p.returncode}, "
+                         f"{p.stdout!r}, {p.stderr!r}")
     return fails
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--server", action="store_true")
+    ap.add_argument("--mc-version", default="26.3")
+    a = ap.parse_args()
     work = tempfile.mkdtemp(prefix="mcaml_repl_test_")
     lib = os.path.join(work, "lib.mcaml")
     lib2 = os.path.join(work, "lib2.mcaml")
@@ -185,19 +379,41 @@ def main() -> int:
         f.write(LIB)
     with open(lib2, "w") as f:
         f.write("fun quad(x: int): int = 4 * x\n")
-    subst = {"lib": lib, "lib2": lib2}
+    subst = {"lib": lib, "lib2": lib2, "mc": a.mc_version}
+    server = (["--server", "--mc-version", a.mc_version] if a.server else ())
+    sessions = (SERVER_SESSIONS if server else []) + SESSIONS
+    shared = None
     fails = []
     try:
-        for name, argv, stdin, expected in SESSIONS:
-            fails += run_session(name, argv, stdin, expected, subst)
+        for name, argv, stdin, expected in sessions:
+            fails += run_session(name, argv, stdin, expected, subst, server)
+            # The first session starts and stops its own server; the others
+            # share one, so they also cover attaching to a running server.
+            if server and shared is None:
+                sys.path.insert(0, os.path.join(REPO, "verify", "server"))
+                import mcserver
+                shared = mcserver.Server(a.mc_version)
+                if shared._pid() is not None:
+                    print("note: a test server was already running")
+                    shared = False
+                else:
+                    shared.start()
+        if shared and shared._pid() is None:
+            fails.append("a session stopped a server it had not started")
+        if not server:
+            fails += fake_server_tests(subst)
     finally:
+        if shared:
+            shared.stop()
         for p in (lib, lib2):
             os.unlink(p)
         os.rmdir(work)
     for f in fails:
         print("FAIL " + f)
     print(f"REPL {'PASSED' if not fails else 'FAILED'} "
-          f"({len(SESSIONS)} scripted sessions)")
+          f"({len(sessions)} scripted sessions"
+          + (f" on a Minecraft {a.mc_version} server)" if server else
+             "; server backend checked without a server)"))
     return 0 if not fails else 1
 
 

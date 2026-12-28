@@ -80,6 +80,8 @@ _GUARD = re.compile(
 _SAVE = re.compile(
     r'frames\[-1\]\.(\w+) int 1 run scoreboard players get (\S+) ')
 _TAIL = re.compile(r'(^|\brun )return run function ')
+_WRAPPER = re.compile(r'__w\d+$')
+_KNOWN_SET = re.compile(r'scoreboard players set (\$r\d+) vars (-?\d+)$')
 _SLOT_WRITE = re.compile(
     r'(?:scoreboard players (?:set|operation|add|remove|reset) '
     r'|store (?:result|success) score )(\$r\d+) ')
@@ -215,13 +217,17 @@ class Debugger:
         """Fold a newly entered file into the logical stack, recording how
         to undo it on exit:
           - a `return run function` tail call replaces the top frame (a
-            tail self-call keeps the original call's entry event);
+            tail self-call keeps the original call's entry event), except
+            out of a `__w<N>` file;
           - a helper file of the top frame's function (_callN, __body,
             __contN) joins that frame;
           - anything else starts a new frame."""
         fs = self.fstack
         b = base_fn(p.name)
-        if fs and p.tail:
+        # The scheduler's `__w<N>` file only stands in for a non-tail
+        # `function … with storage` line, so its `return run` is a call.
+        if fs and p.tail and not _WRAPPER.search(
+                layout.unnest(fs[-1].phys[-1].name)):
             old = fs[-1]
             nf = Frame(b, old.entry_ev if old.fn == b else p.entry_ev)
             nf.phys.append(p)
@@ -254,6 +260,19 @@ class Debugger:
                     m[g.group(2)] = g.group(1)
             self._save_maps[helper] = m
         return self._save_maps[helper]
+
+    def known_after(self, helper: str) -> dict:
+        """Slots [helper] sets to a constant after its call: branch
+        conditions, whose value is known without saving it."""
+        res, called = {}, False
+        for l in sim.load(helper):
+            if _CALLEE.search(l):
+                called = True
+            elif called:
+                m = _KNOWN_SET.match(l)
+                if m:
+                    res[m.group(1)] = int(m.group(2))
+        return res
 
     def pushes_frame(self, helper: str) -> bool:
         if helper not in self._pushes:
@@ -295,7 +314,8 @@ class Debugger:
         clobbers the scoreboard slots until the helper restores them),
         otherwise the live scoreboard — including inside a helper that is
         still saving, before its call."""
-        top = fr.phys[-1]
+        top = next((p for p in reversed(fr.phys)
+                    if not _WRAPPER.search(layout.unnest(p.name))), fr.phys[-1])
         if not re.search(r'_call\d+$', layout.unnest(top.name)) or not top.called:
             return self.world.scores.get(slot, 0)
         # Index into mcaml:stk frames: one per frame-pushing helper below
@@ -309,6 +329,9 @@ class Debugger:
                 break
         field = self.save_map(top.name).get(slot)
         if field is None:
+            known = self.known_after(top.name).get(slot)
+            if known is not None:
+                return known
             if not self.clobbered(top.name, slot):
                 return self.world.scores.get(slot, 0)
             return '<not preserved across call>'

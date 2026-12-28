@@ -114,7 +114,7 @@ wrapper file that writes the input to `storage mcaml:heap <aid>`,
 calls the function, and reads back from the result aid. Out of scope
 for v1.
 
-## REPL (sim backend)
+## REPL
 
 `python3 tools/repl.py [--include lib/math.mcaml]` evaluates MCaml
 expressions without leaving the terminal: definitions (`fun`, `val`,
@@ -141,6 +141,22 @@ packer's 10,000,000) or after `--max-ticks` (default 100) replayed
 `schedule` ticks. Each evaluation starts from a fresh world. Scripted
 use: `python3 tools/repl.py < session.txt` (no prompts when stdin is not
 a terminal).
+
+`--server [--mc-version V] [--max-seconds S]` runs the same programs on a
+real headless vanilla server over RCON instead of the sim: the repo's test
+server (`verify/server/mcserver.py`, own flat world), started for the
+session and stopped at exit, or used and left running if it already runs.
+It needs Java and the server jar; if one is missing the REPL says so and
+exits 2 (it downloads nothing itself). Scores, storage and entities are
+cleared before each input (blocks and game rules are not), paused runs and
+functions a `cmd!` schedules are waited for on real game ticks (up to
+`--max-ticks`, and `--max-seconds` of wall clock, default 60), and a
+command vanilla rejects is reported with its text; the sim ignores
+commands it does not know. `say` output is shown; `tellraw` output is
+**not**: it goes to players only, so the server keeps no trace of it.
+Don't run `verify/diff_server.py` against the same server at the same
+time. `python3 tools/test_repl.py --server` runs the scripted sessions on
+the real server (not in CI).
 
 ## Graph algorithm visualization demo
 
