@@ -537,18 +537,44 @@ let append_reset (name : string)
    `schedule ... 1t ; return 0`, corrupting any caller that
    depended on the unrolled body running to completion.
    [Cfg.block_is_reachable] is codegen_cfg's emission gate. *)
-(* On a call-graph cycle through a direct call or a tail call to another
-   function (a self tail call is a loop: [has_self_tail]). Calls through
-   closures (the apply dispatcher) are not followed. *)
-let is_recursive fn_table name (cfg : Cfg.cfg_func) : bool =
+(* On a call-graph cycle through a direct call, a tail call to another
+   function (a self tail call is a loop: [has_self_tail]) or a closure
+   application. An [IApply] may reach every lambda the apply dispatcher
+   knows ([closure_layout]), as in Call_windows: an over-approximation
+   that at worst gives a non-recursive function a checkpoint. Not
+   [Codegen.reaches_back], whose blindness to closures the arm outliner
+   relies on. *)
+let is_recursive fn_table ~closure_layout name (cfg : Cfg.cfg_func) : bool =
+  let lambdas =
+    Array.to_list closure_layout.Closure_layout.by_code
+    |> List.map (fun s -> s.Closure_layout.fname)
+  in
+  let seen = Hashtbl.create 16 in
+  let calls (b : Cfg.block) =
+    List.concat_map (function
+      | Cfg.ICall (_, g, _) -> [ g ]
+      | Cfg.IApply _ -> lambdas
+      | _ -> []) b.Cfg.instrs
+  in
+  let rec reaches g =
+    g = name
+    || (not (Hashtbl.mem seen g) && begin
+          Hashtbl.add seen g ();
+          match Hashtbl.find_opt fn_table g with
+          | None -> false
+          | Some (c : Cfg.cfg_func) ->
+              Array.exists (fun (b : Cfg.block) ->
+                List.exists reaches (calls b)
+                || (match b.Cfg.term with
+                    | Cfg.TTail (h, _) -> reaches h
+                    | _ -> false)) c.Cfg.blocks
+        end)
+  in
   Array.exists (fun (b : Cfg.block) ->
     Cfg.block_is_reachable cfg b
-    && (List.exists (function
-          | Cfg.ICall (_, g, _) -> Codegen.reaches_back fn_table name g
-          | _ -> false) b.Cfg.instrs
+    && (List.exists reaches (calls b)
         || (match b.Cfg.term with
-            | Cfg.TTail (g, _) when g <> name ->
-                Codegen.reaches_back fn_table name g
+            | Cfg.TTail (g, _) when g <> name -> reaches g
             | _ -> false))) cfg.Cfg.blocks
 
 (* MCAML_YIELD_UNWIND=1: guarded loops whose trip count is a compile-time
@@ -720,7 +746,7 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
             if f = target then (f, cmds @ [reset]) else (f, cmds)) files
         end
       end else if Yield_unwind.enabled () && not (Tick_guard.disabled ())
-                  && is_recursive fn_table name cfg then begin
+                  && is_recursive fn_table ~closure_layout name cfg then begin
         (* MCAML_YIELD_UNWIND=1: recursion without a loop (non-tail self
            calls, tree walks, mutual tail calls) gets a checkpoint at its
            entry charging one activation's own cost; otherwise a deep

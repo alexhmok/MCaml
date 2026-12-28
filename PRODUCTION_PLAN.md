@@ -144,8 +144,7 @@ this file tracks the larger program of work.
   6. tight loops are chained through K = 4 copies (one checkpoint per K
      iterations): mc_test_suite commands -12%, generated lines +28%.
   Decided (2026-12-15): no concurrency — one task at a time is the model.
-  Open: a resume runs as the server (`@s`/`~` lost across a pause);
-  recursion through closures has no checkpoint.
+  Open: a resume runs as the server (`@s`/`~` lost across a pause).
 
 ## 4. Scale and modularity
 

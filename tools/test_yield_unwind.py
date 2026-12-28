@@ -101,6 +101,24 @@ def ack(m, n):
     return ack(m - 1, ack(m, n - 1))
 
 
+def clo_rec(n, k):
+    if n <= 0:
+        return k
+    r = (clo_rec(n - 1, k) + n if n % 3 == 0
+         else i32(clo_rec(n - 1, k + 1) * 3) % 1009 + k)
+    return i32(r + n)
+
+
+def clo_user(n):
+    return i32(clo_rec(n, 2) * 1000 + clo_rec(n // 2, 5) - n)
+
+
+def clo_loop(n):
+    f = ((lambda x: sum_loop(1, x + n, 0)) if n % 2 == 0
+         else (lambda x: sum_loop(1, x, 0) - n))
+    return i32(f(n) + f(3) * 2)
+
+
 CASES = [
     ("wrapper", (1000,), lambda n: i32(sum_loop(1, n, 0) * 2 + 1)),
     ("wrapper", (50000,), lambda n: i32(sum_loop(1, n, 0) * 2 + 1)),
@@ -116,6 +134,13 @@ CASES = [
     ("ack_lite", (2, 40), ack),
     ("parity", (5001,), lambda n: 2 if n % 2 == 0 else 1),
     ("parity", (5000,), lambda n: 2 if n % 2 == 0 else 1),
+    # Through the apply dispatcher (closures the compiler can't resolve).
+    # clo_rec's only cycle goes through it: without a checkpoint there,
+    # clo_rec(200, 1) ran 19,900 commands in one tick.
+    ("clo_rec", (200, 1), clo_rec),
+    ("clo_user", (150,), clo_user),
+    ("clo_loop", (200,), clo_loop),
+    ("clo_loop", (201,), clo_loop),
 ]
 
 

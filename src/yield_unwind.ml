@@ -71,11 +71,9 @@
    edge case: a chain started by calling a non-entry function directly,
    which inherits the leftover budget of the chain before it.
 
-   Not covered (prototype): recursion without a loop gets no
-   checkpoint (as before); tick_split's `schedule` cuts keep their
-   one-level behaviour; a scheduled resume runs as the server, so code
-   using `@s`/`~` from a `cmd!` loses its executor across a pause; one
-   task at a time ([U]/[R] are global). *)
+   Limits: a scheduled resume runs as the server, so code using
+   `@s`/`~` from a `cmd!` loses its executor across a pause; one task at
+   a time ([U]/[R] are global). *)
 
 (* On by default; MCAML_YIELD_UNWIND=0 keeps the legacy tick_guard (a
    per-loop counter whose yield returns one level) for A/B. *)
