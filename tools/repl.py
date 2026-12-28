@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""MCaml REPL (PRODUCTION_PLAN 6e): evaluate expressions against the sim.
+"""MCaml REPL (PRODUCTION_PLAN 6e): evaluate expressions in the sim, or on
+a real Minecraft server.
 
     python3 tools/repl.py [--include FILE.mcaml ...] [--chain-limit N]
                           [--max-ticks N] [--mcaml PATH]
+                          [--server [--mc-version V] [--max-seconds S]]
 
 Top-level definitions (`fun`, `val`, `type`, `include "..."`) accumulate
 in the session; a definition that fails to compile is not added, and a
@@ -41,6 +43,16 @@ the REPL down) with maxCommandChainLength enforced per top-level run
 `schedule … 1t` is resumed as later ticks, at most --max-ticks of them
 (default 100); `$ret` is then the last value written, see the `$ret`
 cross-tick caveat in CLAUDE.md.
+
+With --server the same compiled program runs on a headless vanilla server
+instead (tools/repl_server.py has the details): in the same fresh state
+(scores, storage and entities cleared, `__globals_init` run), with
+scheduled resumes on real game ticks until $busy is no longer 1.
+`say` output is read back from the server log; `tellraw` output cannot be
+shown (it is sent to players only). The server is the repo's test server
+(verify/server/mcserver.py), started for the session and stopped at exit,
+or used and left running if it already runs; it needs Java and the server
+jar, and is not downloaded from here.
 """
 from __future__ import annotations
 
@@ -49,6 +61,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -147,11 +160,12 @@ class CompileResult:
 
 class Repl:
     def __init__(self, mcaml: str, chain_limit: int | None,
-                 max_ticks: int, out=sys.stdout):
+                 max_ticks: int, out=sys.stdout, server=None):
         self.mcaml = mcaml
         self.chain_limit = chain_limit
         self.max_ticks = max_ticks
         self.out = out
+        self.server = server    # repl_server.ServerBackend; None = the sim
         self.tmp = tempfile.mkdtemp(prefix="mcaml_repl_")
         self.n_compiles = 0
         self.n_inputs = 0
@@ -309,9 +323,15 @@ class Repl:
             if not build.ok:
                 self.say(build.message)
                 return
-        res = self.run(build.outdir)
+        res = (self.server.run(build.outdir, ENTRY) if self.server
+               else self.run(build.outdir))
         for kind, text in res.get("log", []):
             self.say(f"[{kind}] {text}")
+        for note in res.get("notes", []):
+            self.say(f"(note: {note})")
+        if res.get("error"):
+            self.say(f"error: {res['error']}")
+            return
         if res.get("crash"):
             hint = (" (runaway recursion?)" if "RecursionError" in res["crash"]
                     else "")
@@ -319,12 +339,13 @@ class Repl:
             return
         if res.get("abort"):
             a = res["abort"]
-            self.say(f"error: maxCommandChainLength {a['limit']} exceeded "
-                     f"in {a['at']}; evaluation stopped")
+            where = f" in {a['at']}" if a["at"] else ""
+            self.say(f"error: maxCommandChainLength {a['limit']} exceeded"
+                     f"{where}; evaluation stopped")
             return
         if res.get("pending"):
-            self.say(f"error: still running after {self.max_ticks} ticks "
-                     "(--max-ticks); evaluation stopped")
+            self.say(f"error: still running after {res['pending']}; "
+                     "evaluation stopped")
             return
         if res.get("ticks"):
             self.say(f"(note: yielded across {res['ticks']} tick(s); $ret is "
@@ -544,20 +565,34 @@ def run_sim(outdir: str, entry: str, chain_limit: int | None,
         a = w.chain_aborts[0]
         res["abort"] = {"limit": a["limit"], "at": a["at"]}
     elif w.scheduled:
-        res["pending"] = True
+        res["pending"] = f"{max_ticks} ticks (--max-ticks)"
     res.update(ret=w.scores.get("$ret", 0), log=log, ticks=ticks)
     return res
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="MCaml REPL over sim/sim.py")
+    ap = argparse.ArgumentParser(
+        description="MCaml REPL over sim/sim.py, or a real Minecraft server "
+                    "(--server)")
     ap.add_argument("--include", action="append", default=[],
                     metavar="FILE", help="preload FILE (repeatable)")
     ap.add_argument("--chain-limit", type=int, default=None,
                     help="maxCommandChainLength per top-level run "
                          "(default: sim's; 0 = unlimited)")
     ap.add_argument("--max-ticks", type=int, default=100,
-                    help="scheduled ticks to replay before giving up")
+                    help="scheduled ticks to run before giving up "
+                         "(default %(default)s)")
+    ap.add_argument("--server", action="store_true",
+                    help="run on a real headless Minecraft server "
+                         "(verify/server/mcserver.py) instead of the sim; "
+                         "needs Java and the downloaded server jar; say "
+                         "output is shown, tellraw output is not")
+    ap.add_argument("--mc-version", default=None, metavar="V",
+                    help="--server: Minecraft version (default: "
+                         "MCVERIFY_MC_VERSION, else mcserver.py's)")
+    ap.add_argument("--max-seconds", type=float, default=60,
+                    help="--server: wall-clock cap per evaluation "
+                         "(default %(default)s)")
     ap.add_argument("--mcaml", default=os.path.join(REPO, "mcaml"),
                     help="compiler binary (default: ./mcaml of the repo)")
     ap.add_argument("--run-sim", nargs=2, metavar=("OUTDIR", "ENTRY"),
@@ -572,8 +607,26 @@ def main() -> int:
         print(f"repl: compiler not found at {mcaml} (dune build; "
               "ln -s _build/default/src/main.exe mcaml)", file=sys.stderr)
         return 2
-    repl = Repl(mcaml, a.chain_limit, a.max_ticks)
+    server = None
+    if a.server:
+        import repl_server
+        limit = a.chain_limit
+        if limit is None:       # the sim backend's default
+            sys.path.insert(0, os.path.join(REPO, "sim"))
+            import sim
+            limit = sim.World().chain_limit or 0
+        server = repl_server.ServerBackend(a.mc_version, limit, a.max_ticks,
+                                           a.max_seconds)
+    repl = Repl(mcaml, a.chain_limit, a.max_ticks, server=server)
+    # A killed REPL must not leave its server behind.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda n, _f: sys.exit(128 + n))
     try:
+        if server:
+            why = server.start()
+            if why:
+                print(f"repl: --server: {why}", file=sys.stderr)
+                return 2
         for path in a.include:
             p = os.path.abspath(path)
             d = Definition(f'include "{p}"', p, 1)
@@ -583,10 +636,15 @@ def main() -> int:
                 return 1
             repl.base_defs.append(d)
         if sys.stdin.isatty():
-            print("MCaml REPL (sim backend). :help for commands.")
+            print(f"MCaml REPL ({'Minecraft ' + server.version if server else 'sim'}"
+                  " backend). :help for commands.")
         repl.loop(sys.stdin)
     finally:
-        repl.close()
+        try:
+            if server:
+                server.close()
+        finally:
+            repl.close()
     return 0
 
 
