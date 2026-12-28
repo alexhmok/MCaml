@@ -678,6 +678,12 @@ partial def reachAll (files : List (String × String)) (todo seen : List String)
               (p.takeWhile isIdentChar).toString
         reachAll files (next ++ rest) (g :: seen)
 
+/-- `<f>_call<N>`: a save/restore helper around one call. -/
+def isHelper (g : String) : Bool :=
+  match g.splitOn "_call" with
+  | _ :: tl@(_ :: _) => let d := tl.getLast!; !d.isEmpty && d.all Char.isDigit
+  | _ => false
+
 /-- Resolve the reference and the candidate entry points against one shared
     table (reference first, so its ids are stable), plus the bodies of every
     function called as an oracle: (name, reference body, candidate body).
@@ -685,11 +691,14 @@ partial def reachAll (files : List (String × String)) (todo seen : List String)
     `modular`, if it is not the entry point and its file is the same on both
     sides (a modular check: its body is then proved equal to itself, by
     `rfl` when its callees are opaque too, instead of being inlined into
-    every caller). Either way the soundness theorem is the same
+    every caller). With `helpers`, a save/restore helper on a cycle is inlined
+    all the same (the function it calls back is the oracle call), so its
+    caller's proof sees what it saves. Either way the soundness theorem is the same
     (`Verified.sound`): an oracle call means "run the callee's body". -/
-def resolvePair (modular : Bool) (refFiles candFiles : List (String × String)) (f : String) :
+def resolvePair (modular helpers : Bool) (refFiles candFiles : List (String × String)) (f : String) :
     Except String (Cmds × Cmds × Tab × List (String × Cmds × Cmds)) :=
-  let isRec := fun g => onCycle refFiles g || onCycle candFiles g ||
+  let cyc := fun g => onCycle refFiles g || onCycle candFiles g
+  let isRec := fun g => if helpers && isHelper g && cyc g then false else cyc g ||
     (modular && g != f && sameFile refFiles candFiles g)
   match (do
       -- The result slot first: `Mcf.Sem` fixes its id (0).
@@ -711,7 +720,7 @@ def resolvePair (modular : Bool) (refFiles candFiles : List (String × String)) 
     the recursive functions' bodies. -/
 def resolveOne (files : List (String × String)) (f : String) :
     Except String (Cmds × Tab × List (String × Cmds)) :=
-  match resolvePair false files files f with
+  match resolvePair false false files files f with
   | .ok (r, _, t, bs) => .ok (r, t, bs.map fun (g, b, _) => (g, b))
   | .error e => .error e
 

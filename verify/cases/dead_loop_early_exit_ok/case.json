@@ -1,0 +1,5 @@
+{
+  "fn": "sum_to__body",
+  "expect": "proved",
+  "note": "the exit arm first, ending in `return 0`: the same as running off the end"
+}

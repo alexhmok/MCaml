@@ -1,0 +1,5 @@
+{
+  "fn": "sum_to__body",
+  "expect": "proved",
+  "note": "a loop body without the reference's scratch registers: they are dead at exit, though the final states differ"
+}

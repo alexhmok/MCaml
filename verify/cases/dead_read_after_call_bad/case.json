@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "the callee leaves another value in $r1 than the caller assumes"
+}

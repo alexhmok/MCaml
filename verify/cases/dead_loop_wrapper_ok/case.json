@@ -1,0 +1,5 @@
+{
+  "fn": "sum_to",
+  "expect": "proved",
+  "note": "the same rewrite, seen from the loop's wrapper"
+}

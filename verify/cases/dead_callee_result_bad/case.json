@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "the reference keeps $r1 = 7 through the recursive call; the candidate's body clobbers it last",
+  "cost": false
+}

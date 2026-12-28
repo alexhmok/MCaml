@@ -1,0 +1,6 @@
+{
+  "fn": "fib_call1",
+  "expect": "refuted",
+  "note": "a save/restore helper of a recursive function that does not restore $r0: live in its caller",
+  "cost": false
+}

@@ -349,36 +349,51 @@ def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = Fal
 
 def check_lean(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
                wall: int = 600) -> dict:
-    """Check modularly first (calls to functions whose file is the same on
-    both sides stay opaque, see Parse.resolvePair). That needs the two
-    states to be equal at each such call, so if it fails for any reason but
-    a timeout or a concretely confirmed refutation, retry with every
-    non-recursive call inlined."""
-    r = check_mode(refdir, canddir, fn, budget, keep, wall, inline=False)
-    if r["verdict"] in ("proved", "refuted", "timeout", "unsupported") or not r.get("opaque_calls"):
-        return r
-    r2 = check_mode(refdir, canddir, fn, budget, keep, wall, inline=True)
-    r2["modular"] = r["verdict"]
-    return r2
+    """Up to four attempts, each a complete proof attempt of the same theorem:
+    modular (calls to functions whose file is the same on both sides stay
+    opaque, see Parse.resolvePair), which needs the two states to be equal at
+    each such call, then with every non-recursive call inlined; and each of
+    these first with recursive bodies ending in equal states, then with their
+    dead slots free (Mcf/Dead.lean). Stops at a timeout or a concretely
+    confirmed refutation."""
+    first = None
+    for inline in (False, True):
+        for dead in (False, True):
+            if first and (inline and not first["opaque_calls"] or dead and not first["dead_slots"]):
+                continue
+            # The random part of the witness search does not depend on the mode.
+            r = check_mode(refdir, canddir, fn, budget, keep, wall, inline, dead,
+                           trials=0 if first else 400)
+            if first and r["verdict"] == "unsupported":
+                continue  # (a cycle of helpers only)
+            r["mode"] = ("inline" if inline else "modular") + ("+dead" if dead else "")
+            if r["verdict"] in ("proved", "refuted", "timeout", "unsupported"):
+                return r
+            first = first or r
+    return r if "mode" in r else first
 
 
 def check_mode(refdir: str, canddir: str, fn: str, budget: int, keep: bool,
-               wall: int, inline: bool) -> dict:
+               wall: int, inline: bool, dead: bool, trials: int = 400) -> dict:
     os.makedirs(WORK, exist_ok=True)
     # A name of its own: two threads sharing a file would share its verdict.
     fd, out = tempfile.mkstemp(prefix=f"{fn}_", suffix=".lean", dir=WORK)
     os.close(fd)
-    env = dict(os.environ, MCF_INLINE="1" if inline else "0")
+    env = dict(os.environ, MCF_INLINE="1" if inline else "0",
+               MCF_DEAD="1" if dead else "0")
     g = subprocess.run([MCVERIFY, "gen", refdir, canddir, fn, out, str(budget)],
                        capture_output=True, text=True, env=env)
     m = re.search(r"^opaque-calls: (\d+)$", g.stderr, re.M)
     opaque = int(m.group(1)) if m else 0
+    m = re.search(r"^dead-slots: (\d+)$", g.stderr, re.M)
+    freed = int(m.group(1)) if m else 0
     m = re.search(r"^unobserved: (.*)$", g.stderr, re.M)
     hidden = set(m.group(1).split()) if m else set()
-    res = _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden)
+    res = _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden, trials)
     if os.path.exists(out) and os.path.getsize(out) == 0:  # nothing to prove
         os.unlink(out)
     res["opaque_calls"] = opaque
+    res["dead_slots"] = freed
     return res
 
 
@@ -395,7 +410,7 @@ def axioms_ok(text: str) -> bool:
     return bool(m) and all(AXIOMS.fullmatch(a.strip()) for a in m.group(1).split(","))
 
 
-def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
+def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden, trials) -> dict:
     if g.returncode == 3:
         return {"verdict": "unsupported", "reason": g.stdout.strip()[len("UNSUPPORTED: "):]}
     if g.returncode not in (0, 4, 5):
@@ -406,7 +421,7 @@ def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
         # fails. A concrete witness still makes it a real refutation.
         why = names[0]
         names = names[1:]
-        w = witness(refdir, canddir, fn, names, {}, hidden)
+        w = witness(refdir, canddir, fn, names, {}, hidden, trials)
         if w:
             return {"verdict": "refuted", "inputs": w[0], "diffs": w[1],
                     "reason": "effect sequences differ" if g.returncode == 4 else why}
@@ -445,7 +460,7 @@ def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
         for n in names:  # runtime constants hold their value
             if n == "$c256":
                 assign[n] = 256
-        w = witness(refdir, canddir, fn, names, assign, hidden)
+        w = witness(refdir, canddir, fn, names, assign, hidden, trials)
         if w:
             res.update(verdict="refuted", inputs=w[0], diffs=w[1])
         else:
@@ -480,7 +495,7 @@ def run_cases(names: list[str]) -> int:
         elif r["verdict"] in ("unsupported", "error", "unsafe"):
             extra = f" ({r.get('reason','')[:160]})"
         print(f"{'PASS' if ok else 'FAIL'} {name}: {r['verdict']}"
-              f" (expected {spec['expect']}, {r.get('seconds','-')}s){extra}")
+              f" (expected {spec['expect']}, {r.get('seconds','-')}s, {r.get('mode','-')}){extra}", flush=True)
     return 1 if bad else 0
 
 

@@ -1,0 +1,6 @@
+{
+  "fn": "fib",
+  "expect": "refuted",
+  "note": "the same rewrite, seen from fib",
+  "cost": false
+}

@@ -462,7 +462,8 @@ def guessDead (t : Parse.Tab) (bs : Bodies) : List (String × List Nat × List N
     (g, (rd ++ below.filter (!wr.contains ·)).eraseDups)
   let live := (List.range bs.length).foldl (fun l _ => step l) ([] : List (String × List Nat))
   (own.filter (changed ·.1)).map fun (g, rd, wr) =>
-    let mine := if sharesFrame g t (er g) bs then rd ++ wr
+    -- (What a save/restore helper writes, it restores for its caller.)
+    let mine := if sharesFrame g t (er g) bs then wr
       else wr.filter (t.slots[·]! == "$arr_result")
     let u := (both fun b => clob b g).filter fun k =>
       isScratch t.slots[k]! && !mine.contains k

@@ -111,10 +111,10 @@ theorem bodies_agree (n nl : Nat) (bodies : List (String × Cmds × Cmds))
 
 /-- The end-to-end claim about the actual file texts. -/
 def Verified (refFiles candFiles : List (String × String)) (f : String) : Prop :=
-  ∃ (modular : Bool) (ref cand : Cmds) (t : Parse.Tab) (obs : List Nat) (consts : List (Nat × Val))
+  ∃ (modular helpers : Bool) (ref cand : Cmds) (t : Parse.Tab) (obs : List Nat) (consts : List (Nat × Val))
     (roots flds : List Nat) (bodies : List (String × Cmds × Cmds))
     (ds : List (String × List Nat × List Nat)),
-    Parse.resolvePair modular refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
+    Parse.resolvePair modular helpers refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
     Scan.violations t ref cand bodies = [] ∧
     obs = Scan.obsSlots f t ref bodies ∧ consts = constSlots t.slots ∧
     roots = List.range t.roots.size ∧ flds = fieldIds t ∧
@@ -128,16 +128,16 @@ def Verified (refFiles candFiles : List (String × String)) (f : String) : Prop 
     large enough `d`. -/
 theorem Verified.sound {refFiles candFiles : List (String × String)} {f : String}
     (h : Verified refFiles candFiles f) :
-    ∃ (modular : Bool) (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds)),
-      Parse.resolvePair modular refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
+    ∃ (modular helpers : Bool) (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds)),
+      Parse.resolvePair modular helpers refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
       Scan.violations t ref cand bodies = [] ∧
       ∀ d, ObsEq t.slots.size t.roots.size
         (oracleN t.slots.size t.roots.size (bodyOf true bodies) d)
         (oracleN t.slots.size t.roots.size (bodyOf false bodies) d)
         ref cand (Scan.obsSlots f t ref bodies) (constSlots t.slots) (List.range t.roots.size)
         (fieldIds t) := by
-  obtain ⟨modular, ref, cand, t, obs, consts, roots, flds, bodies, ds, hr, hs, ho, hc, hro, hf, he, hb⟩ := h
-  refine ⟨modular, ref, cand, t, bodies, hr, hs, fun d => ?_⟩
+  obtain ⟨modular, helpers, ref, cand, t, obs, consts, roots, flds, bodies, ds, hr, hs, ho, hc, hro, hf, he, hb⟩ := h
+  refine ⟨modular, helpers, ref, cand, t, bodies, hr, hs, fun d => ?_⟩
   obtain ⟨O, J1, J2, e1, e2⟩ := agree_wrap (bodies_agree _ _ bodies ds hb d)
     (oracleN_tidy _ _ _ _) (oracleN_tidy _ _ _ _)
   rw [e1, e2]

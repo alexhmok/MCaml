@@ -1,0 +1,5 @@
+{
+  "fn": "fib",
+  "expect": "proved",
+  "note": "a recursive function that keeps its last operand in another register"
+}

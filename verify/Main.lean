@@ -172,7 +172,8 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
   -- unless `MCF_INLINE=1` (`mcequiv.py` retries that way when a modular
   -- check fails: it needs the states at each call to be equal).
   let modular := (← IO.getEnv "MCF_INLINE") != some "1"
-  match Parse.resolvePair modular refAll candAll fn with
+  let useDead := (← IO.getEnv "MCF_DEAD") == some "1"
+  match Parse.resolvePair modular useDead refAll candAll fn with
   | .error e => unsupported e
   | .ok (r, c, t, bodies) =>
     -- For mcequiv.py: how many oracle calls are to non-recursive functions.
@@ -211,7 +212,9 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       s!"({bodies[i]!.1.quote}, rb{i}_0, {cname i})") ++ "]"
     -- `MCF_DEAD=1`: recursive functions may leave their scratch slots
     -- different (`mcequiv.py` retries that way).
-    let ds := if (← IO.getEnv "MCF_DEAD") == some "1" then Scan.guessDead t bodies else []
+    let guess := Scan.guessDead t bodies
+    IO.eprintln s!"dead-slots: {(guess.map (·.2.2.length)).foldl (· + ·) 0}"
+    let ds := if useDead then guess else []
     let D := deadOf bodies ds
     let deadThm := if nb == 0 then "" else
       "theorem deads : " ++ " ∧ ".intercalate ((List.range nb).map fun i =>
@@ -279,7 +282,7 @@ def dead : Dead := deadOf bodies ds
 
 /-- Everything the parser/resolver must produce, checked in ONE
     `native_decide` (each one compiles code). -/
-theorem checks : Parse.resolvePair {modular} refFiles candFiles {fn.quote} = .ok (ref, cand, tab, bodies) ∧
+theorem checks : Parse.resolvePair {modular} {useDead} refFiles candFiles {fn.quote} = .ok (ref, cand, tab, bodies) ∧
     Scan.violations tab ref cand bodies = [] ∧
     obs = Scan.obsSlots {fn.quote} tab ref bodies ∧ consts = constSlots tab.slots ∧
     roots = List.range tab.roots.size ∧ flds = fieldIds tab ∧
@@ -294,7 +297,7 @@ theorem bodiesOk : BodiesOk {n} {nl} bodies dead := by
 {bodiesOkPf}
 
 theorem verified : Verified refFiles candFiles {fn.quote} :=
-  ⟨{modular}, ref, cand, tab, obs, consts, roots, flds, bodies, ds, checks.1, checks.2.1, checks.2.2.1,
+  ⟨{modular}, {useDead}, ref, cand, tab, obs, consts, roots, flds, bodies, ds, checks.1, checks.2.1, checks.2.2.1,
     checks.2.2.2.1, checks.2.2.2.2.1, checks.2.2.2.2.2.1,
     by rw [checks.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2]; exact equiv,
     by rw [checks.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2]; exact bodiesOk⟩

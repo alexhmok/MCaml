@@ -1,0 +1,6 @@
+{
+  "fn": "sum_to__body",
+  "expect": "proved",
+  "note": "the exit arm before the recursive call, whose entry state then differs where the call does not happen",
+  "cost": false
+}

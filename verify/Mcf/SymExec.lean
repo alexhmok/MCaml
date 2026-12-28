@@ -638,29 +638,156 @@ def pruneHypsWith (cache : HypCache) : TacticM Unit := withMainContext do
 def pruneHyps : TacticM Unit := do
   pruneHypsWith (← IO.mkRef {})
 
+theorem funext2 {f g : Val → Nat → α} (h : ∀ j k, f j k = g j k) : f = g :=
+  funext fun j => funext (h j)
+
+/-- The pointwise equations `∀ j k, c j k = …` in the context. -/
+def pointwiseHyps : TacticM (Array FVarId) := withMainContext do
+  let mut out := #[]
+  for d in ← getLCtx do
+    if !d.isImplementationDetail && d.userName.toString.startsWith "hc" then out := out.push d.fvarId
+  return out
+
+/-- Merge variables with syntactically equal definitions (`e = v`, `e = w`,
+    or the pointwise form): merging two oracle results makes everything
+    computed from them alike. -/
+def mergeDefs : TacticM Unit := do
+  for _ in [0:4096] do
+    let g ← getMainGoal
+    let next ← g.withContext do
+      let mut seen : Std.HashMap Lean.Expr (Lean.Expr × Lean.Expr) := {}
+      let mut hit : Option (Lean.Expr × Lean.Expr) := none
+      for d in ← getLCtx do
+        if hit.isSome || d.isImplementationDetail || !(← isProp d.type) then continue
+        let t ← instantiateMVars d.type
+        let r ← if d.userName.toString.startsWith "hc" && t.isForall then
+            forallTelescope t fun xs eq => do
+              let some (_, l, b) := eq.eq? | return none
+              unless l.getAppFn.isFVar && l.getAppArgs == xs do return none
+              pure (some (← mkLambdaFVars xs b, l.getAppFn, true))
+          else match t.eq? with
+            | some (_, l, r) =>
+                -- (nested: a `←` inside `&&` would run before the tests)
+                if r.isFVar && !l.isFVar && !l.containsFVar r.fvarId! then
+                  if (← r.fvarId!.getUserName).toString.startsWith "v" then pure (some (l, r, false))
+                  else pure none
+                else pure none
+            | none => pure none
+        let some (key, v, isPw) := r | continue
+        match seen.get? key with
+        | none => seen := seen.insert key (v, d.toExpr)
+        | some (w, h) =>
+          if v == w then continue
+          -- `v = w`, from `e = v` and `e = w`.
+          let prf ← if isPw then
+              forallTelescope t fun xs _ => do
+                let mut p ← mkEqTrans (mkAppN d.toExpr xs) (← mkEqSymm (mkAppN h xs))
+                for i in (List.range xs.size).reverse do
+                  p ← mkFunExt (← mkLambdaFVars #[xs[i]!] p)
+                pure p
+            else mkEqTrans (← mkEqSymm d.toExpr) h
+          hit := some (← mkEq v w, prf)
+      return hit
+    let some (ty, prf) := next | return
+    let g' ← g.withContext do
+      let (h, g1) ← (← g.assert `hmg ty prf).intro1P
+      return (← substCore g1 h (symm := false) (tryToSkip := true)).2
+    replaceMainGoal [g']
+
 /-- Side proof of `sa = sb` (two explicit callee entry states) in the
     main goal's context: per component, `bv_decide` with `secs`. Leaves the
     goal list as it found it; `none` (state restored) on failure. -/
 def proveStEq (sa sb : Lean.Expr) (secs : Nat) : TacticM (Option Lean.Expr) := do
   let g ← getMainGoal
   let saved ← saveState
+  let cur ← IO.mkRef ""
   let r ← g.withContext do
     let mv ← mkFreshExprMVar (← mkEq sa sb)
     try
       setGoals [mv.mvarId!]
-      evalTactic (← `(tactic| simp only [St.mk.injEq, List.cons.injEq, and_true, true_and, and_self]))
+      evalTactic (← `(tactic| simp only [St.mk.injEq, List.cons.injEq, LSt.mk.injEq, and_true,
+        true_and, and_self]))
       splitGoal
       let gs ← getGoals
       for sg in gs do
         setGoals [sg]
+        -- A storage list's contents: equal at every element and field.
+        if let some (ty, _, _) := (← instantiateMVars (← sg.getType)).eq? then
+          if ty.isArrow then
+            let (_, sg') ← (← sg.apply (← mkConstWithFreshMVarLevels ``funext2)).head!.introNP 2
+            setGoals [sg']
+            simpWith #[``cond_self_p] #[] (← pointwiseHyps) #[]
+            if (← getGoals).isEmpty then continue
         pruneHyps
+        if (← IO.getEnv "MCF_DEBUG_LOG").isSome then
+          cur.set (toString (← ppGoal (← getMainGoal)))
         let t := Syntax.mkNumLit (toString secs)
         evalTactic (← `(tactic| bv_decide (config := { timeout := $t })))
+      pure (some (← instantiateMVars mv))
+    catch e =>
+      if (← IO.getEnv "MCF_DEBUG_LOG").isSome then
+        dbgLog s!"proveStEq failed: {(← e.toMessageData.toString).take 60} on\n{← cur.get}"
+      pure none
+  match r with
+  | some prf => setGoals [g]; return some prf
+  | none => restoreState saved; return none
+
+/-- Side proof of `a = b` (two values); `none` (state restored) on failure. -/
+def proveValEq (a b : Lean.Expr) (secs : Nat) : TacticM (Option Lean.Expr) := do
+  let g ← getMainGoal
+  let saved ← saveState
+  let r ← g.withContext do
+    let mv ← mkFreshExprMVar (← mkEq a b)
+    try
+      setGoals [mv.mvarId!]
+      pruneHyps
+      let t := Syntax.mkNumLit (toString secs)
+      evalTactic (← `(tactic| bv_decide (config := { timeout := $t })))
       pure (some (← instantiateMVars mv))
     catch _ => pure none
   match r with
   | some prf => setGoals [g]; return some prf
   | none => restoreState saved; return none
+
+/-- Prove `a = b` for two different variables and merge them (then
+    everything computed from them alike, `mergeDefs`). -/
+def mergeVals (a b : Lean.Expr) (secs : Nat) : TacticM Bool := do
+  unless a.isFVar && b.isFVar && a != b do return false
+  let some prf ← proveValEq a b secs | return false
+  let g ← getMainGoal
+  let g' ← g.withContext do
+    let (h, g1) ← (← g.assert `hmv (← mkEq a b) prf).intro1P
+    return (← substCore g1 h (symm := false) (tryToSkip := true)).2
+  replaceMainGoal [g']
+  mergeDefs
+  return true
+
+/-- The conjuncts `a = b` of the goal. -/
+partial def conjEqs (t : Lean.Expr) : List (Lean.Expr × Lean.Expr × Lean.Expr) :=
+  if t.isAppOfArity ``And 2 then conjEqs (t.getArg! 0) ++ conjEqs (t.getArg! 1)
+  else match t.eq? with
+    | some (ty, a, b) => [(ty, a, b)]
+    | none => []
+
+/-- With storage and oracle results around, equal values with different
+    names hide equal reads of a callee's lists (at the "same" index): merge
+    the values the goal equates, one by one. -/
+def mergeGoalVals (secs : Nat) : TacticM Unit := do
+  let hasLists ← withMainContext do
+    let mut st := false
+    let mut pw := false
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      if d.type.isConstOf ``St then st := true
+      if d.userName.toString.startsWith "hc" then pw := true
+    return st && pw
+  unless hasLists do return
+  let mut failed := 0
+  for _ in [0:512] do
+    let eqs ← withMainContext do return conjEqs (← instantiateMVars (← (← getMainGoal).getType))
+    let todo := eqs.filter fun (ty, a, b) => !ty.isArrow && a.isFVar && b.isFVar && a != b
+    let some (_, a, b) := todo[failed]? | return
+    unless ← mergeVals a b secs do failed := failed + 1
 
 /-- Ackermann congruence on NAMED oracle results: for defining equations
     `ha : O g sa = va`, `hb : O g sb = vb` (`generalizeState` names every
@@ -680,8 +807,9 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
             out := out.push (d.fvarId, lhs, rhs)
       return out
     let mut found : Option (FVarId × FVarId × Lean.Expr) := none
+    let mut again := false
     for i in [0:defs.size] do
-      if found.isSome then break
+      if found.isSome || again then break
       for k in [i+1:defs.size] do
         let (ha, a, _) := defs[i]!
         let (hb, b, _) := defs[k]!
@@ -689,11 +817,18 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
         unless a.getAppFn == b.getAppFn && a.getArg! 0 == b.getArg! 0 do continue
         let sa := a.getArg! 1
         let sb := b.getArg! 1
-        unless sa.getArg! 1 == sb.getArg! 1 && sa.getArg! 3 == sb.getArg! 3 do
+        unless sa.getArg! 3 == sb.getArg! 3 do
           failed := failed.insert (ha, hb); continue
         match ← proveStEq sa sb secs with
         | some prf => found := some (ha, hb, prf); break
-        | none => failed := failed.insert (ha, hb)
+        | none =>
+          let mut merged := false
+          for (la, lb) in (listElems (sa.getArg! 1)).zip (listElems (sb.getArg! 1)) do
+            if la.isAppOfArity ``LSt.mk 3 && lb.isAppOfArity ``LSt.mk 3 then
+              if ← mergeVals (la.getArg! 0) (lb.getArg! 0) secs then merged := true; break
+          if merged then again := true; break
+          failed := failed.insert (ha, hb)
+    if again then failed := {}; continue
     match found with
     | none => return
     | some (ha, hb, prf) =>
@@ -711,6 +846,8 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
         let r ← substCore g3 h (symm := false) (tryToSkip := true)
         pure r.2
       replaceMainGoal [g']
+      failed := {}  -- (`substCore` renews the hypotheses)
+      mergeDefs
 
 /-- Ackermann for oracle calls (modular checking, `Parse.resolvePair`):
     two calls `O g S₁`, `O g S₂` of the same function on states that differ
@@ -861,6 +998,7 @@ elab "mc_finish" : tactic => do
   -- 1b. Merge oracle calls on provably equal states (named results first).
   oracleCongrDefs 10
   oracleCongr 10
+  mergeGoalVals 10
   dbgLog "finish: oracleCongr done"
   -- 2. Ackermann: equal indices ⇒ equal initial-storage reads.
   withMainContext do
@@ -901,6 +1039,24 @@ elab "mc_finish" : tactic => do
           mkLambdaFVars #[h] (← mkExpectedTypeHint (← mkCongrArg f h) (← mkEq reads[i]! reads[k]!))
         goal ← goal.assert (Name.mkSimple s!"hack{n}") ty (← instantiateMVars mv)
         n := n + 1
+    -- The same for the lists a callee left: `(getL v.ls r).has x f`.
+    let mut crs : Array (Lean.Expr × Lean.Expr × Lean.Expr × Lean.Expr) := #[]
+    for e in exprs do
+      for x in ← collectSubterms e (fun x => (x.isAppOfArity ``LSt.has 3 || x.isAppOfArity ``LSt.val 3)
+          && !x.hasLooseBVars) do
+        let r := (x.appFn!.appFn!, x.getArg! 2, x.getArg! 1, x)
+        unless crs.contains r do crs := crs.push r
+    let mut extra := 0
+    for i in [0:crs.size] do
+      for k in [i+1:crs.size] do
+        let (h1, f1, x1, r1) := crs[i]!
+        let (h2, f2, x2, r2) := crs[k]!
+        unless h1 == h2 && f1 == f2 && x1 != x2 && extra < 300 do continue
+        extra := extra + 1
+        let mv ← withLocalDeclD `h (← mkEq x1 x2) fun h => do
+          mkLambdaFVars #[h] (← mkCongrFun (← mkCongrArg h1 h) f1)
+        goal ← goal.assert (Name.mkSimple s!"hack{n}") (← mkArrow (← mkEq x1 x2) (← mkEq r1 r2)) mv
+        n := n + 1
     let (_, g') ← goal.introNP n
     replaceMainGoal [g']
   -- 3. Substitute away trivial definitions (`x = v`, `5#32 = v`, `sc 3 = v`):
@@ -923,6 +1079,13 @@ elab "mc_finish" : tactic => do
     -- Trivial conjuncts (`True`, `x = x`, `(bif c then a else a) = a`)
     -- close before the cone of influence is computed.
     if ← closeSyntactic g then continue
+    -- A list's contents (`BodyRel` compares whole states).
+    if let some (ty, _, _) := (← instantiateMVars (← g.getType)).eq? then
+      if ty.isArrow then
+        let (_, g') ← (← g.apply (← mkConstWithFreshMVarLevels ``funext2)).head!.introNP 2
+        setGoals [g']
+        simpWith #[``cond_self_p, ``true_and_p, ``and_true_p] #[] (← pointwiseHyps) #[]
+        if (← getGoals).isEmpty then continue
     try
       evalTactic (← `(tactic| (simp only [cond_self_p, true_and_p, and_true_p]; done)))
       continue

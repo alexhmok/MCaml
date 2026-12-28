@@ -1,0 +1,5 @@
+{
+  "fn": "sum_to__body",
+  "expect": "refuted",
+  "note": "assumes the wrapper's constants, which nothing guarantees to a caller of the body"
+}
