@@ -42,7 +42,7 @@ own sources and the bytes of every reachable file on both sides
 `selfcheck.py` never use them (they exist to exercise the checker).
 
 `selfcheck.py` takes a directory of build directories (one per program, e.g.
-from `verify/work/build_all.sh`) and proves each function equivalent to
+from `verify/build_all.sh`) and proves each function equivalent to
 itself: it exercises the parser, the model and the prover on real compiler
 output. Lean takes a lot of memory per process (270 MB for a small function,
 ~4 GB at 1300 reachable lines, ~10 GB for `suite/run_all`), so checks are
