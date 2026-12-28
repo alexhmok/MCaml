@@ -62,11 +62,12 @@ let is_builtin_app (f : string) (args : expr list) : bool =
   | _ -> false
 
 (* [ret], the return type of [f], is that of its body. [unify] never lets
-   a variable stand for unit, but a local function's own open return type
-   may be it: that is what an annotation would say. *)
+   a variable stand for unit, but a local function's or lambda's own open
+   return type may be it: that is what an annotation would say. *)
 let unify_ret f ret tbody =
   match resolve ret, resolve tbody with
-  | TVar r, TUnit when Hashtbl.mem shown_as f -> set_tvar r (Some TUnit)
+  | TVar r, TUnit when Hashtbl.mem shown_as f || Hashtbl.mem lambda_parent f ->
+      set_tvar r (Some TUnit)
   | _ -> unify ret tbody
 
 let return_mismatch f ret tbody =

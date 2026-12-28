@@ -215,10 +215,7 @@ let rec check_tuple_elem (ty : typ) : unit =
   | TRef _ ->
       raise (Error "tuple element: ref fields would break purity — \
                     rejected")
-  | TFun _ ->
-      raise (Error "tuple element: closures cannot be stored in a \
-                    tuple in v1 — pass as a function argument, \
-                    let-bind it, or return it instead")
+  | TFun _ -> ()
 
 let wilds n = List.init n (fun _ -> PWild)
 

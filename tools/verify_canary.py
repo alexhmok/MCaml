@@ -44,6 +44,7 @@ SUITES = [
     (["scripts/tests/test_call_windows.mcaml"], "build_call_windows", "tools/sim_check_call_windows.py"),
     (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
     (["scripts/tests/test_syntax.mcaml"], "build_syntax", "tools/sim_check_syntax.py"),
+    (["scripts/tests/test_closures_in_data.mcaml"], "build_clodata", "tools/sim_check_closures_in_data.py"),
 ]
 
 
@@ -83,6 +84,21 @@ def canary_hash(outdir: str) -> str:
 # (pins source locations: "<stdin>:<line>:<col>:"), or a list of
 # substrings, one per expected stderr line, in order.
 BROKEN = [
+    # Functions in data.
+    ("field is not a function", b"type b = { n : int }\nfun f (b: b) : int =\n  b.n(2)\n",
+     "<stdin>:3:5: Type Error: 'n' is not a function"),
+    ("field call arity", b"type b = { act : int -> int }\nfun f (b: b) : int =\n  b.act(3, 4)\n",
+     "<stdin>:3:5: Type Error: App act: expected 1 argument(s), got 2"),
+    ("field function type", b"type b = { act : int -> int }\n"
+     b"fun f () : int =\n  { act = fun (x: bool) -> 2 }.act(3)\n",
+     "<stdin>:3:11: Type Error: record type b: field act type mismatch"),
+    ("comparing functions", b"fun f (g: int -> int, h: int -> int) : bool =\n  g = h\n",
+     "<stdin>:2:5: Type Error: Type mismatch in binary operation"),
+    ("function in data leaves a region", b"type b = { act : int -> int }\n"
+     b"fun f () : int =\n  let b = region (fun () -> { act = fun (x: int) -> x }) in\n  b.act(3)\n",
+     "cannot return a value of type b"),
+    ("aliased darr", b"fun f () : int =\n  let a = array_make(2, 0) in\n  let n = a in\n  array_get(n, 1)\n",
+     "<stdin>:4:3: array_get: the array must be named directly"),
     # OCaml surface syntax (desugar.ml) and local functions.
     ("guard not counted", b"fun f (x: int) : int =\n  match x with n when n > 0 -> 1\n",
      "<stdin>:2:3: Type Error: match is not exhaustive"),
@@ -188,11 +204,6 @@ BROKEN = [
      b"  let g = fun (i: int) -> a[i] in g(0)\n",
      "<stdin>:3:27: a lambda in 'f' uses the array 'a' from its "
      "surroundings"),
-    ("call through unknown local",
-     b"fun f () : int =\n  let g = fun (x: int) -> fun (y: int) -> x + y in\n"
-     b"  let h = g(1) in h(2)\n",
-     "<stdin>:3:19: cannot call 'h': the compiler cannot tell which "
-     "function it holds"),
     ("deref non-name",
      b"fun f () : int = let r = ref 1 in !(if true then r else r)\n",
      "<stdin>:1:37: `!` can only be applied to a name bound by"),

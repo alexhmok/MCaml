@@ -7,7 +7,7 @@ Types are plain values:
   ('ref', 'int'|'bool')
   ('adt', name)                              (monomorphic, declared per program)
   ('opt',)                                   (`int op`, the polymorphic decl at int)
-  ('rec', name)  ('tup', (t1, t2, ...))      (int/bool components)
+  ('rec', name)  ('tup', (t1, t2, ...))      (int/bool/fn components)
   ('fn', n)                                  (n int args -> int)
 
 A Node is (kind, type, attrs, children): attrs are non-node data (names,
@@ -105,12 +105,18 @@ def type_str(t):
     if tag == "opt":
         return "int op"
     if tag == "tup":
-        return "(" + " * ".join(type_str(x) for x in t[1]) + ")"
+        return "(" + " * ".join(comp_str(x) for x in t[1]) + ")"
     if tag == "fn":
         if t[1] == 1:
             return "int -> int"
         return "(" + ", ".join(["int"] * t[1]) + ") -> int"
     raise ValueError(t)
+
+
+def comp_str(t):
+    """A type as one component of a tuple or constructor."""
+    s = type_str(t)
+    return f"({s})" if isinstance(t, tuple) and t[0] == "fn" else s
 
 
 def adt_of(t):
@@ -217,6 +223,8 @@ def print_expr(n):
         return "{ " + "; ".join(f"{f} = {P(x)}" for f, x in zip(a, c)) + " }"
     if k == "field":                     # a = (field,), c = [e]
         return f"({P(c[0])}).{a[0]}"
+    if k == "callf":                     # a = (field,), c = [record] + args
+        return f"({P(c[0])}).{a[0]}(" + ", ".join(P(x) for x in c[1:]) + ")"
     if k == "nil":
         return "[]"
     if k == "cons":
@@ -237,7 +245,7 @@ def print_program(p):
         cs = []
         for cn, fts in ctors:
             if fts:
-                cs.append(f"{cn} of " + " * ".join(type_str(t) for t in fts))
+                cs.append(f"{cn} of " + " * ".join(comp_str(t) for t in fts))
             else:
                 cs.append(cn)
         out.append(f"type {name} = " + " | ".join(cs))

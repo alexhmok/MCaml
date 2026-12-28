@@ -4582,6 +4582,10 @@ dead code: if lambdas were literal-argument-only, every lambda would
 be statically visible at its unique call site and F3 would classify
 100% of them `Known`, making F5 (a required task) unreachable.
 
+(SUPERSEDED 2026-12-28: storing lambdas in tuples, records, ADT fields
+and lists is allowed; such calls always go through `apply`, and the ban
+on leaving a region stays. SPEC §14.6.)
+
 OUT OF SCOPE for v1: storing a lambda inside a `Tuple`/`Record` literal
 or an ADT constructor application field — REJECTED at typing via
 decision 1's `check_field_type`/`check_record_field_type`/

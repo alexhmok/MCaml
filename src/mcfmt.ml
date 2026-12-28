@@ -546,7 +546,7 @@ let prec cx (e : expr) : int =
       if unary_kind cx a e <> UNone then p_prefix else fst (binop_info op)
   | Cons _ -> if list_literal e <> None then p_atom else p_cons
   | Ref _ | Deref _ -> p_prefix
-  | Index1 _ | Index2 _ | Field _ -> p_postfix
+  | Index1 _ | Index2 _ | Field _ | Sugar (CallField _) -> p_postfix
   | Int i when i < 0 -> p_prefix
   | Float f when Float.sign_bit f -> p_prefix
   | _ -> p_atom
@@ -577,7 +577,7 @@ let rec start_of cx (e : expr) : int option =
   | Cons (l, _) when list_literal ie = None -> left_start cx a l 1
   | RefSet (l, _) | Index1 (l, _) | Index2 (l, _, _)
   | Sugar (Append (l, _) | Bit (_, l, _)) -> left_start cx a l 1
-  | Field (l, _) -> left_start cx a l 2
+  | Field (l, _) | Sugar (CallField (l, _, _)) -> left_start cx a l 2
   | App (_, l :: _) when is_pipe cx a ie -> left_start cx a l 2
   | _ -> a
 
@@ -787,6 +787,9 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | Field (x, f) ->
       let dx = postfix_left cx c x in
       dx ^^ text ("." ^ f)
+  | Sugar (CallField (x, f, args)) ->
+      let dx = postfix_left cx c x in
+      dx ^^ text ("." ^ f) ^^ call_args cx akx args
   | App (f, arg :: rest) when is_pipe cx a ie ->
       let dl = pp cx (sub ?start:c.start p_pipe FOp) arg in
       let dr =
@@ -796,13 +799,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       in
       dl ^^ group (nest 2 (line ^^ text "|> " ^^ dr))
   | App (f, args) ->
-      let starts =
-        match akx with
-        | Some k when tok cx (k + 1) = Some LPAREN ->
-            elem_starts cx (Some (k + 1)) COMMA (List.length args)
-        | _ -> List.map (fun _ -> None) args
-      in
-      text f ^^ args_doc (elems_body cx args starts COMMA soft false)
+      text f ^^ call_args cx akx args
   | Tuple es ->
       let starts = elem_starts cx akx COMMA (List.length es) in
       args_doc (elems_body cx es starts COMMA soft false)
@@ -939,6 +936,16 @@ and postfix_left cx c x =
   let st = c.start in
   if needs then text "(" ^^ nest 1 (pp cx (sub ?start:st p_seq FEnd) x) ^^ text ")"
   else pp cx (sub ?start:st p_postfix FOp) x
+
+(* The parenthesized arguments after the name at token [akx]. *)
+and call_args cx akx args =
+  let starts =
+    match akx with
+    | Some k when tok cx (k + 1) = Some LPAREN ->
+        elem_starts cx (Some (k + 1)) COMMA (List.length args)
+    | _ -> List.map (fun _ -> None) args
+  in
+  args_doc (elems_body cx args starts COMMA soft false)
 
 and args_doc body = group (text "(" ^^ nest 2 body ^^ soft ^^ text ")")
 

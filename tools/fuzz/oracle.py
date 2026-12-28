@@ -209,6 +209,9 @@ class Eval:
             return ("rec", vals)
         if k == "field":
             return E(c[0], env)[1][a[0]]
+        if k == "callf":
+            fv = E(c[0], env)[1][a[0]]
+            return self.apply(fv, [E(x, env) for x in c[1:]])
         if k == "nil":
             return ()
         if k == "cons":

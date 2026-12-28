@@ -994,7 +994,18 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      codegen_cfg's loud F5-deferred stub. The apply always runs
      (mirrors App's own None-dest case below) since dispatching through
      a closure may have effects even when the result is unused. *)
-  | App (f, args) when Hashtbl.mem closure_env f ->
+  | App (("array_get" | "array_set") as f, _) ->
+      (* The arms above took every use on a name bound to array_make. *)
+      Srcloc.at_name f @@ fun () ->
+      failwith (Printf.sprintf
+        "%s: the array must be named directly: a `let` bound to \
+         array_make(..), or a darr parameter, not another name for it" f)
+
+  (* Typing let the call through, so an [f] that is no top-level function
+     is a local of function type: a lambda, a parameter, a pattern
+     variable, a field read, any call's result. *)
+  | App (f, args) when Hashtbl.mem closure_env f
+                       || not (Hashtbl.mem Typing.fun_sigs f) ->
       let rec bind_args args acc = match args with
         | [] -> KApply (dest, f, List.rev acc)
         | h :: t ->
@@ -1002,32 +1013,6 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
             KSeq (normalize_to (Some tmp) h, bind_args t (tmp :: acc))
       in
       bind_args args []
-
-  | App (f, _args) when not (Hashtbl.mem Typing.fun_sigs f) ->
-      (* Defensive: [f] is neither a registered top-level function/
-         lambda-helper nor a closure_env-tracked local. After the
-         decision-8 follow-up, lambda literals, TFun params, HOF-factory
-         returns, closure-holding ref derefs, and plain aliases of any
-         of those all seed closure_env — what remains here is a local
-         TFun-typed binding knormal still can't prove closure-typed
-         without a real type environment (e.g. the result of calling a
-         closure that itself returns a closure, or a polymorphic
-         function instantiated at TFun). Fail loudly rather than
-         silently emitting a bogus KCall against a nonexistent global
-         function named after a local vreg. *)
-      let u = Srcloc.user_var f in
-      Srcloc.at_name f @@ fun () ->
-      failwith (Printf.sprintf
-        "cannot call '%s': the compiler cannot tell which function it \
-         holds. A local can be called when it is bound to a lambda, is a \
-         function parameter, is the result of a function whose declared \
-         return type is a function, is `!r` of a ref holding a function, \
-         or is an alias of one of these; calling the function returned \
-         by another local closure (e.g. `let h = g(1) in h(2)` where g \
-         is itself a local) is not supported — write a named top-level \
-         function with annotated parameter and return types that \
-         returns the closure, and call that"
-        u)
 
   | App (f, args) ->
       let rec bind_args args acc = match args with

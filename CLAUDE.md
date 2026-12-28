@@ -188,8 +188,8 @@ checks the debug-info / `MCAML_NO_LOCS` byte-identity invariants.
 Findings are shrunk (`shrink.py`) into `<out>/<kind>-<seed>.mcaml` +
 `.txt`; `--seed S --count N [--time T] --jobs J --out DIR`, `--print S`
 shows a program. The generator stays inside documented limits (refs and
-local arrays only in non-reentrant functions, bounded recursion, no
-closures in data) — a type error on a generated program is a generator
+local arrays only in non-reentrant functions, bounded recursion, only
+lambdas in data) — a type error on a generated program is a generator
 bug unless it names a compiler-synthesized function. Fixed-bug repros go
 in `tools/fuzz/regress/*.mcaml` with `(* expect: f(a, b, c) ret=N [say=…] *)`
 lines, checked under every config by `fuzz.py --regress`;

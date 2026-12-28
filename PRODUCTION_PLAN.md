@@ -171,7 +171,7 @@ this file tracks the larger program of work.
 - **4d. Standard library.** Only `lib/math.mcaml`. Lists/options/arrays
   helpers would follow 4a (otherwise every helper bloats every pack).
 - **4e. Deferred language items** (from the 2026-07-11 limitations
-  report): strings as a feature, closures in data fields, G4c,
+  report): strings as a feature, closures in data fields (DONE), G4c,
   region-in-non-entry.
 
 ## 5. Verification

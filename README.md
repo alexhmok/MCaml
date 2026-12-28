@@ -242,10 +242,25 @@ Closures also flow through factory returns
 runtime, so an overwritten ref calls the latest value), and plain
 aliases (`let h = f`); a lambda may also *capture* a closure-valued
 local (`let g = make_adder(5) in fun (y: int) -> g(y)`), provided the
-function producing it has annotated parameter and return types. Still
-rejected, loudly: storing a closure in a tuple/record/ADT field, and
-call-position locals the compiler can't prove closure-typed (e.g. the
-result of a closure that itself returns a closure).
+function producing it has annotated parameter and return types.
+
+Functions can be kept in records, tuples, constructors and lists, and
+`b.action(4)` calls one held in a record field:
+
+```ocaml
+type button = { cost : int; action : int -> int }
+type step = Done of int | Step of (int -> step)   (* parentheses needed *)
+
+fun total(l: button list, x: int): int = match l with
+  | [] -> 0
+  | b :: t -> b.action(x) + b.cost + total(t, x)
+```
+
+A function read back out of data is always dispatched at run time, and
+the build prints a `[closure] … ESCAPING` note for it. Measured with one
+captured variable, such a call costs about 24 commands more than a
+direct one, plus up to one for every other function the program
+dispatches (the dispatcher tries them in order). Such data cannot leave a `region`.
 
 Explicit partial application works on top-level functions: an
 under-applied call evaluates the supplied arguments once and yields a

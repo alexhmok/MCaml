@@ -137,6 +137,7 @@ and sugar =
   | Function of (pattern * expr) list           (* function p -> e | ... *)
   | Append of expr * expr                       (* a @ b *)
   | Bit of bitop * expr * expr
+  | CallField of expr * string * expr list   (* e.f(args) *)
   | Lnot of expr
 
 type def =
@@ -200,7 +201,8 @@ let sub_exprs (e : expr) : expr list =
        | Downto (_, a, b, c) -> [a; b; c]
        | Update (a, fs) -> a :: List.map snd fs
        | Function arms -> List.map snd arms
-       | Lnot a -> [a])
+       | Lnot a -> [a]
+       | CallField (a, _, es) -> a :: es)
 
 (* Every subexpression satisfying [p] with its location, preorder. *)
 let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
@@ -289,7 +291,8 @@ let rec strip_locs (e : expr) : expr =
          | Downto (i, a, b, c) -> Downto (i, r a, r b, r c)
          | Update (a, fs) -> Update (r a, List.map (fun (f, v) -> (f, r v)) fs)
          | Function arms -> Function (List.map (fun (p, b) -> (p, r b)) arms)
-         | Lnot a -> Lnot (r a))
+         | Lnot a -> Lnot (r a)
+         | CallField (a, f, es) -> CallField (r a, f, List.map r es))
 
 let strip_locs_def (d : def) : def =
   match d with

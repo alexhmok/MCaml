@@ -233,6 +233,14 @@ let note_unresolved_closure_use (info : def_info) (fname : string) (v : vreg) : 
         ) (find_or info.all_defs t [])
     | _ -> ()
 
+(* A closure put in a tuple, record, constructor or list is called through
+   whatever reads it back, so always by dispatch. *)
+let note_stored (info : def_info) (fname : string) (v : vreg) : unit =
+  match resolve_origin info v with
+  | Some (lam_fname, _) ->
+      note_escape lam_fname fname "stored in a data structure"
+  | None -> ()
+
 (* ---- same-function case ---- *)
 
 let rewrite_same_function (cfg : cfg_func) : unit =
@@ -243,6 +251,9 @@ let rewrite_same_function (cfg : cfg_func) : unit =
           (match resolve_origin info cl with
            | Some (lam_fname, caps) -> note_resolved lam_fname; ICall (dopt, lam_fname, caps @ args)
            | None -> note_unresolved_closure_use info cfg.fname cl; i)
+      | IAdtAlloc (_, _, vs) as i ->
+          List.iter (note_stored info cfg.fname) vs; i
+      | ICons (_, h, _) as i -> note_stored info cfg.fname h; i
       | other -> other
     ) b.instrs
   ) cfg.blocks
@@ -304,6 +315,10 @@ let only_directly_applied (callee : cfg_func) (idx : int) : string option =
              appearing in args (forwarded as a plain value) disqualifies. *)
           List.iter check_use args;
           ignore cl
+      | IAdtAlloc _ | ICons _ ->
+          if !reason = None
+             && List.exists (Hashtbl.mem aliases) (instr_uses i) then
+            reason := Some "stored in a data structure"
       | _ -> List.iter check_use (instr_uses i)
     ) b.instrs;
     (match b.term with
@@ -736,7 +751,7 @@ let check_hot_loop (cfg : cfg_func) : unit =
                       (Printf.sprintf
                          "mcaml: MCAML_STRICT_HOT=1: %s is invoked via \
                           apply-dispatch inside hot loop %s — specialize \
-                          it (avoid ref-storage, multi-hop forwarding, or \
+                          it (avoid ref or data storage, multi-hop forwarding, or \
                           self-tail forwarding) or move the call outside \
                           the loop"
                          who loop_name)

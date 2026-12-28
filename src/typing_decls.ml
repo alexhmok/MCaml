@@ -93,11 +93,7 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
       raise (Error (Printf.sprintf
         "type %s, constructor %s: ref fields would break purity — \
          rejected" decl cname))
-  | TFun _ ->
-      raise (Error (Printf.sprintf
-        "type %s, constructor %s: closures cannot be stored as an ADT \
-         field in v1 — pass as a function argument, let-bind it, or \
-         return it instead" decl cname))
+  | TFun _ -> ()   (* a handle like any other; called through `apply` *)
 
 (* [declared]: the name was entered by [register_types] already. *)
 let register_type_decl ?(declared = false) (name : string)
@@ -180,11 +176,7 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
       raise (Error (Printf.sprintf
         "type %s, field %s: ref fields would break purity — rejected"
         decl fname))
-  | TFun _ ->
-      raise (Error (Printf.sprintf
-        "type %s, field %s: closures cannot be stored as a record \
-         field in v1 — pass as a function argument, let-bind it, or \
-         return it instead" decl fname))
+  | TFun _ -> ()   (* a handle like any other; called through `apply` *)
 
 let register_record_decl ?(declared = false) (name : string) (fields : (string * typ) list)
     : unit =
