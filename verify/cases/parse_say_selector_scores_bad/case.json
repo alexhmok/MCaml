@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "a selector in a message reads scores"
+}

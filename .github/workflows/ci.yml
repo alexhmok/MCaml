@@ -145,3 +145,12 @@ jobs:
 
       - name: Case suite
         run: python3 verify/mcequiv.py cases
+
+      # Fixed seeds: the Lean model and the static scan against sim.py on
+      # random programs, then a short hunt for a wrong `proved`.
+      - name: Fuzz (model, scan, mutants)
+        working-directory: verify
+        run: |
+          python3 fuzz.py model --seed 1 --count 400
+          python3 fuzz.py scan --seed 1 --count 400
+          python3 fuzz.py mutants --seed 1 --count 60 --jobs 3

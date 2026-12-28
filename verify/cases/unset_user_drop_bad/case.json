@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "the dropped tests pass for every value, not for an unset score",
+  "cost": false
+}

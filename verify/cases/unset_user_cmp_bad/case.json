@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "an unset operand fails both comparisons",
+  "cost": false
+}

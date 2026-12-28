@@ -34,6 +34,20 @@ python3 verify/diff_sim.py /tmp/ref [--depth N]            # Lean model vs sim.p
 python3 verify/selfcheck.py BUILDS [--jobs N] [--mem MB]      # prove every function ≡ itself
 ```
 
+To use proved rewrites in a real build, go through `accept.py`:
+
+```
+python3 verify/accept.py PROG.mcaml REWRITES_DIR -o OUT
+```
+
+It proves every replaced file, recompiles the program with
+`MCAML_REWRITES=REWRITES_DIR` (the compiler swaps the files in BEFORE tick
+splitting and the scheduler, so checkpoints and prices are computed from the
+new code; a rewrite may not call a function the original does not), and then
+compares that build with the ordinary one in sim.py, resumed ticks included.
+The last step is a test on random arguments, not a proof: the scheduler is
+outside the model.
+
 `check` skips Lean when it can: if no file FN reaches differs between the two
 sides, the verdict is `proved` with `"identical": true`; `proved`/`refuted`
 verdicts are cached in `verify/.cache/`, keyed by a hash of the checker's
@@ -51,10 +65,16 @@ reaches, checks start largest first while their estimates fit in `--mem`
 (default 3/4 of physical memory), up to `--jobs` (default: CPU count) at
 once, and one larger than `--mem` runs alone.
 
-Verdicts: `proved`, `refuted` (counterexample confirmed by running both
-sides), `unconfirmed` (solver counterexample that concrete execution does not
-reproduce: a modelling problem, never a rejection), `timeout` (escalate),
-`effects_mismatch`, `unsupported`, `error`.
+Verdicts:
+
+| Verdict | Meaning |
+|---|---|
+| `proved` | the theorem below was checked by Lean and rests only on the expected axioms |
+| `refuted` | a concrete state on which the two sides differ, confirmed by running both |
+| `unsafe` | a side condition of `Mcf/Scan.lean` fails (below) |
+| `costlier` | proved, but the candidate used more commands in 60 sampled runs (`--no-cost` or `"cost": false` skips this) |
+| `unconfirmed` | the solver found a counterexample that no concrete run reproduces; not accepted |
+| `effects_mismatch`, `unsupported`, `timeout`, `error` | not accepted |
 
 ## What is proved
 
@@ -98,9 +118,32 @@ Observable = every slot either side mentions except the scratch set
 `$r<N>`, `$arr_result`, `$arr_set_val`, `$fmul_t`, `$code`, `$apply_arg_*`,
 the hidden macro-argument slots `$macro:*`, and the macro-argument record
 `mcaml:tmp args` (dead at function exit by MCaml's runtime conventions).
-`param_N` is observable (conservative). Preconditions: `$c256 = 256`; every
-slot is SET on entry; every storage list the program touches exists and
-has non-negative length.
+Two exceptions make scratch observable: registers, in a function that shares
+its caller's frame (`_call<N>`, `__arm<N>`, or any that reads a register it
+did not set), and `$arr_result`, when the reference itself writes it (the
+getters). `param_N` is observable (conservative). The function's **return
+value** is observable too, as the slot `@return/frame.val`: 0 when it
+returns nothing, fails or returns 0, which vanilla's `if function` and
+`store result` cannot tell apart. Preconditions: `$c256 = 256`; every slot
+is SET on entry; every storage list the program touches exists and has
+non-negative length.
+
+### Side conditions (Mcf/Scan.lean)
+
+The preconditions are assumptions about callers, so `Verified` also requires
+`Scan.violations = []`, a static check that the candidate leans on them no
+more than the reference does:
+
+* **registers**: it writes no `$r<N>` the reference does not write (call
+  windows: callers do not save registers they know the callee leaves alone);
+* **unset scores**: it tests, `get`s or displays no score that may be unset
+  unless the reference does so under the same conditions (`param_N` counts
+  as set where the reference reads it);
+* **lists**: it reads or writes no list the reference never touches, and
+  drops no test that a list exists.
+
+The scan is trusted: it is a definition, not a theorem. `fuzz.py scan`
+checks its claims against sim.py with scores really unset.
 
 Limits of the recursive rule: the oracle is uninterpreted, so two calls
 agree only when called in syntactically equal states, and `BodyEq` asks
@@ -178,18 +221,23 @@ proof shows nothing otherwise).
 ### Trusted base
 
 * the Lean kernel;
-* `Mcf/Sem.lean` — the semantics, checked against the decompiled server
+* `Mcf/Sem.lean`: the semantics, checked against the decompiled server
   (see "Validation against the decompiled server");
 * `Mcf/Parse.lean` + `native_decide`: the generated file checks
   `resolvePair refFiles candFiles FN = .ok (ref, cand, tab, bodies)` with
   `native_decide`, which trusts Lean's compiler (`#print axioms verified`
   lists the `native_decide` axioms). Replacing it with kernel `decide` is a
   possible hardening step;
-* `norm` in `oracleN` rebuilds each callee's entry state with the slot and
-  list counts of the table; that this is the identity on reachable states
-  (`step` preserves lengths) is argued, not yet proved.
+* `Mcf/Scan.lean`: that the side conditions above are the right ones;
+* `mcequiv.py`, for reading Lean's output: `proved` needs exit code 0, no
+  error, and `#print axioms verified` listing only `propext`,
+  `Classical.choice`, `Quot.sound` and the native-computation axioms.
 
-Not trusted: `Mcf/Print.lean`, `mcverify`'s generator, `mcequiv.py`,
+`norm` in `oracleN` rebuilds each callee's entry state with the slot and
+list counts of the table; `Mcf/Norm.lean` proves that this is the identity
+on every state a run reaches.
+
+Not trusted: `Mcf/Print.lean`, `mcverify`'s generator,
 `mc_symexec`/`mc_finish` (all of their output is re-checked). Which calls
 become oracle calls (`Parse.onCycle`, a textual call-graph scan, and
 modular mode's `sameFile`) is not trusted either: any choice is sound,
@@ -229,6 +277,14 @@ Storage: lists (`mcaml:heap`, `mcaml:objpool cells`, `mcaml:stk frames`,
 `data remove …[i]`, element and field paths with literal, negative, slot or
 macro indices; scalar record fields (`mcaml:tmp args.idx`) as slots.
 
+Refused on purpose, because vanilla rejects the file or means something else
+(each has a case under `cases/parse_*` or a note there): non-canonical
+integers, double spaces, line continuations, uppercase function names,
+spaces inside a literal, the holder `*`, macro arguments anywhere but a list
+index, tellraw text that is not strict JSON, the result of a command whose
+result is not modelled (`say`, `data modify`, …), and a scheduled function
+whose files differ between the two sides.
+
 World: `setblock`, `fill`, `summon`, `kill`, `say`, `tellraw` (score
 components are read), `schedule function` — opaque effects in the log.
 
@@ -250,7 +306,7 @@ Minecraft's EULA forbids redistributing them; see "Reproducing" below).
 | A failing INTERMEDIATE `if/unless` yields no sources: nothing runs and **no store fires** (target keeps its value) | `commands.execution.tasks.BuildContexts.execute` | `fired` flag |
 | A final command that throws reports `(false, 0)` to the callback; a terminal `if score` passes with result 1, else throws | Brigadier `ContextChain.runExecutable`; `ExecuteCommand.addConditional` | `.exec subs none` |
 | `return run X`, once reached, discards the frame BEFORE `X` runs (the function returns even if `X` fails); a skipped `return run` (earlier condition false) does nothing | `server.commands.ReturnCommand$ReturnFromCommandCustomModifier` | `.retRun` |
-| `execute if/unless score` on an UNSET score is false (so `unless` passes); `operation`/`add` create unset scores as 0; `scoreboard players get` on unset throws | `ExecuteCommand.checkScore`, `ScoreboardCommand.getScore`, `Scoreboard.getOrCreatePlayerScore` | NOT modelled: precondition "every slot set on entry" |
+| `execute if/unless score` on an UNSET score is false (so `unless` passes); `operation`/`add` create unset scores as 0; `scoreboard players get` on unset throws | `ExecuteCommand.checkScore`, `ScoreboardCommand.getScore`, `Scoreboard.getOrCreatePlayerScore` | precondition "every slot set on entry", with the unset-score side condition |
 | `execute store … storage <path> int 1` swallows a failing store (missing parent, index out of range, field on a non-compound): the command still succeeds | `ExecuteCommand.storeData` (catches `CommandSyntaxException`) | `swrite` gate |
 | `data get storage <path> 1` on a missing path or a non-numeric tag throws: `store result` sees 0, `store success` 0 | `DataCommands.getData`, `NbtPathArgument.NbtPath.get` | `sread` |
 | List index `[i]`: negative counts from the end (`size + i`); out of range = no match | `NbtPathArgument.IndexedElementNode` | `nidx`, `Idx.fromEnd`, `inRange` |
@@ -404,7 +460,27 @@ packer (2026-12-08):
 | 1.21.10 (88) | 31/31 | 31/31 |
 | 1.21.4 (61) | not run | 31/31 |
 
+## Fuzzing (`fuzz.py`)
+
+```
+python3 verify/fuzz.py model   --seed S --count N   # Lean model vs sim.py, random programs
+python3 verify/fuzz.py server  --seed S --count N   # both vs a real vanilla server
+python3 verify/fuzz.py scan    [--builds ROOT]      # static scan vs runs with unset scores
+python3 verify/fuzz.py mutants [--builds ROOT]      # try to get a wrong `proved`
+```
+
+`mutants` changes a random or compiled program, asks for a verdict, and
+attacks every `proved` with sim.py; a difference is a soundness bug.
+
+Known limits: a candidate may create an unset score as 0 where the reference
+leaves it unset; the cost check is a sample; `store … run function` is
+unsupported; a rewrite whose register use differs across a recursive call
+usually ends `unconfirmed`.
+
 ## Results so far
+
+@@RESULTS@@
+Older results (before the side conditions and fuzzers):
 
 * `mcequiv.py cases`: 25/25 as expected (incl. `call_modular_ok`/`_bad`:
   a rewrite before an unchanged, opaque callee). Proved: relu as `max(0,x)` (2

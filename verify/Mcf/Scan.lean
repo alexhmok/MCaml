@@ -12,10 +12,13 @@ import Mcf.Parse
   2. Unset scores. The model gives every slot a value; the game does not. An
      unset score reads as 0 in `operation`/`add`/`remove` (which creates
      it), which the model covers (it quantifies over all values), but it
-     fails every condition and `scoreboard players get`. The assumption is
-     that the REFERENCE never reads an unset score; a candidate may test a
-     slot only where it is known to be set, or where the reference reads it
-     too without having set it (`unsetViolations`).
+     fails every condition and `scoreboard players get`. A candidate may
+     test a slot only where it is known to be set, or where the reference
+     reads it too without having set it (`unsetViolations`). For slots the
+     compiler sets before use (`compilerSet`) that is evidence that the slot
+     is set. Any other score (named in a `cmd!`) may be tested unset on
+     purpose, so there the unset score must behave like some VALUE, which
+     the theorem covers (`actsLikeValue`).
   3. Storage lists. The model assumes every list exists; the candidate may
      only touch lists the reference touches (`rootViolations`), and keeps
      the reference's existence tests (`existViolations`).
@@ -309,10 +312,62 @@ def existViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List Strin
   if bad.isEmpty then []
   else [s!"uses a list without the reference's test that it exists: {", ".intercalate (bad.map (t.roots[·]!))}"]
 
+/-- Slots compiled code never reads unset. -/
+def compilerSet (n : String) : Bool :=
+  isScratch n || n == "$ret" || n == "$arr_idx" || n == "$objpool_next" || n == "$scratch_next" ||
+  ["param_", "$ref_", "$region_save_"].any fun (p : String) => n.startsWith p
+
+/-- How a program reads slot `k`. -/
+structure Reads where
+  ranges : List (Option Int × Option Int) := []
+  /-- In `operation` / `add` / `remove`, where unset reads as 0. -/
+  arith : Bool := false
+  /-- In a comparison, `get`, a display or an index: unset acts like no value. -/
+  other : Bool := false
+  deriving Inhabited
+
+def Reads.join (a b : Reads) : Reads :=
+  ⟨a.ranges ++ b.ranges, a.arith || b.arith, a.other || b.other⟩
+
+partial def readsOf (k : Nat) (cs : Cmds) : Reads := cs.toList.foldl (fun u c => u.join (go c)) {}
+where
+  idx (i : Idx) : Reads := { other := (idxSlots i).contains k }
+  cond : Cond → Reads
+    | .matches a lo hi => if a == k then { ranges := [(lo, hi)] } else {}
+    | c => { other := (condSlots c).contains k }
+  sub : Sub → Reads
+    | .cond _ c => cond c
+    | .storeElem _ p => idx p.idx
+    | _ => {}
+  go : Cmd → Reads
+    | .add a _ | .remove a _ => { arith := a == k }
+    | .op a o b => { arith := b == k || (o != .assign && a == k) }
+    | .get a => { other := a == k }
+    | .exec subs c => (subs.map sub).foldl Reads.join (go c)
+    | .test subs => (subs.map sub).foldl Reads.join {}
+    | .retRun c | .retCall c => go c
+    | .call _ _ binds b =>
+        ({ other := binds.any (·.2 == k) } : Reads).join (readsOf k b)
+    | .rcall _ _ binds => { other := binds.any (·.2 == k) }
+    | .sget p => idx p.idx
+    | .sremove _ i => idx i
+    | .effect _ rs => { other := rs.contains k }
+    | .set .. | .ret _ | .sset .. | .sappend .. => {}
+
+/-- Some value fails every condition on the slot and reads as 0 where an
+    unset score does. The candidates are 0 and the neighbours of the range
+    ends: if any value is outside every range, one of these is. -/
+def actsLikeValue (u : Reads) : Bool :=
+  let out := fun (v : Int) => -2147483648 ≤ v && v ≤ 2147483647 && u.ranges.all fun (lo, hi) =>
+    !(lo.all (fun l => decide (l ≤ v)) && hi.all (fun h => decide (v ≤ h)))
+  !u.other && if u.arith then out 0 else
+    (0 :: u.ranges.flatMap fun (lo, hi) => (lo.map (· - 1)).toList ++ (hi.map (· + 1)).toList).any out
+
 /-- Unsafe tests of `cand`, given everything `ref` reads without having set. -/
 def unsafeTests (t : Parse.Tab) (ref cand : S) : List Nat :=
   (cand.tests.filter fun e =>
     t.slots[e.slot]! != "$c256" &&
+    compilerSet t.slots[e.slot]! &&
     -- A parameter the reference reads at all is one every caller passes.
     !ref.reads.any fun a => a.slot == e.slot &&
       (t.slots[e.slot]!.startsWith "param_" || subset a.ctx e.ctx)).map (·.slot) |>.eraseDups
@@ -325,13 +380,23 @@ def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List Strin
   let cc := fun g => (total ec (ec g)).1.writes
   let refReach := (total er ref).2
   let candReach := (total ec cand).2
+  let same := fun (r c : Cmds) => decide (r = c)
+  -- Everything that runs and is not the same on both sides.
+  let differing := (if same ref cand then [] else [ref, cand]) ++
+    bs.flatMap fun (_, r, c) => if same r c then [] else [r, c]
+  let acts := fun k => actsLikeValue ((differing.map (readsOf k)).foldl Reads.join {})
   let one := fun (fn : String) (r c : S) =>
-    let bad := unsafeTests t r c
+    -- Scores a `cmd!` may test unset, on either side: dropping a test
+    -- that every value passes is as wrong as adding one.
+    let user := (r.tests ++ c.tests).map (·.slot) |>.eraseDups |>.filter fun k =>
+      t.slots[k]! != "$c256" && !compilerSet t.slots[k]! && !acts k
+    let bad := (unsafeTests t r c ++ user).eraseDups
     if bad.isEmpty then []
     else [s!"{fn}may test a score that is not set (a condition on an unset score is false): {quoteAll t bad}"]
   let none' : S := { always := #[], ver := #[] }
   one "" (runWalk n cr ref) (runWalk n cc cand) ++
   (bs.filter fun b => candReach.contains b.1).flatMap fun (g, rb, cb) =>
+    -- (A body that is the same on both sides behaves the same.)
     -- A function only the candidate calls gets no benefit of the doubt.
     one s!"{g}: " (if refReach.contains g then runWalk n cr rb else none') (runWalk n cc cb)
 

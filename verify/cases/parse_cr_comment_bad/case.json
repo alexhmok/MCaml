@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "vanilla ends a line at a lone carriage return: the comment hides a command (measured on 26.3)"
+}

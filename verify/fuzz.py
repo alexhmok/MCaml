@@ -48,7 +48,11 @@ trial = diff_sim.random_state
 
 OUT = os.path.join(HERE, "work", "fuzz")
 S = "scoreboard players "
-SLOTS = ["$r0", "$r1", "$r2", "$ret", "param_0", "param_1", "$ref_a", "$g"]
+SLOTS = ["$r0", "$r1", "$r2", "$ret", "param_0", "param_1", "$ref_a", "$g", "$n"]
+# Slots compiled code never tests unset (Scan.compilerSet); others, named in a
+# `cmd!`, may be tested unset on purpose.
+COMPILER_SET = re.compile(r"\$r\d+$|\$(ret|arr_\w+|fmul_t|code|objpool_next|scratch_next)$|"
+                          r"\$apply_arg_|param_|\$ref_|\$region_save_")
 CONST = [0, 1, -1, 2, 3, 5, 10, -7, 256, 2**31 - 1, -2**31]
 
 
@@ -470,12 +474,16 @@ def attack(ref, cand, fn, seed, trials=150):
     scratch = lambda n: (re.fullmatch(r"\$r\d+|\$arr_result|\$arr_set_val|\$fmul_t|\$code|"  # noqa: E731
                                       r"\$apply_arg_\d+", n) or n.startswith(("$macro:", "@mcaml:tmp/")))
     done = 0
+    # A compiler slot the reference tests is one its callers set.
+    r = diff_sim.subprocess.run([diff_sim.MCVERIFY, "scan", ref, fn], capture_output=True, text=True)
+    is_set = {n for l in r.stdout.splitlines() if l.startswith("tests: ")
+              for n in l.split()[1:] if COMPILER_SET.match(n)}
     for i in range(trials):
         t = trial(rng, names, roots, fields, small=i % 2 == 0)
         gone = set()
         if i % 3 == 0:  # unset scores
             gone = {n for n in names if n[0] != "@" and not n.startswith("$macro:")
-                    and n != "$c256" and rng.random() < .4}
+                    and n != "$c256" and n not in is_set and rng.random() < .5}
 
         def run(d, tr, keep):
             w = Run(d, fn, names, roots, tr, keep)
@@ -493,7 +501,7 @@ def attack(ref, cand, fn, seed, trials=150):
             ret = w.fn_result[1] if w.fn_result and w.fn_result[0] else 0
             return sc, ls, list(w.say), ret
         ro = obs(rw)
-        if gone:
+        if any(COMPILER_SET.match(n) for n in gone):
             # Only states the reference handles without noticing the unset
             # scores: filling them in must not change what it does.
             fine = True

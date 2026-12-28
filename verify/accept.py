@@ -120,6 +120,9 @@ def accept(prog, rewrites, out, budget=10, trials=20):
                 if a != b:
                     return dict(res, reason=f"the final builds differ: {f}{tuple(args)}",
                                 plain=a, final=b)
+        if not runs:
+            return dict(res, reason="the final build could not be compared: no run from "
+                                    f"{entries or 'any entry point'} finishes")
         res.update(accepted=True, entries=entries, final_runs=runs)
         os.makedirs(out, exist_ok=True)
         for f in os.listdir(final):

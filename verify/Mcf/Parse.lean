@@ -238,6 +238,13 @@ def parseLitList (s : String) : P (List Lit) := do
 
 /-! ### World effects -/
 
+/-- Opaque text with a selector that filters on scores (directly, or through
+    a predicate) reads state the effect log does not record. -/
+def opaqueText (text : String) : P String := do
+  if text.contains '@' && ["scores", "predicate"].any fun w => (text.splitOn w).length > 1 then
+    fail "a selector that reads scores is unsupported"
+  return text
+
 /-- Score holders read by `{"score":{"name":"X","objective":"vars"}}`
     components of a `tellraw` text. Anything else that reads game state
     (`nbt`, a non-`vars` objective) is rejected. -/
@@ -269,7 +276,7 @@ def tellrawReads (text : String) : P (List Nat) := do
   for p in parts.drop 1 do
     match p.splitOn "\",\"objective\":\"vars\"}" with
     | n :: _ :: _ =>
-        if n.contains '"' then fail "unsupported tellraw score component"
+        if n.contains '"' || n.startsWith "@" || n.startsWith "*" then fail "unsupported tellraw score component"
         reads := reads ++ [← intern n]
     | _ => fail "unsupported tellraw score component (only objective vars)"
   if (text.splitOn "\"score\"").length != parts.length then
@@ -335,10 +342,11 @@ partial def parseCmd (macroOk : Bool) : List String → P Cmd
       pure (.call s!"{g}|{sid}/{rec}" false [] .nil)
   | "execute" :: rest => parseExec macroOk [] rest
   | "say" :: rest =>
-      if rest.isEmpty then fail "empty say" else pure (.effect (" ".intercalate ("say" :: rest)) [])
+      if rest.isEmpty then fail "empty say" else do
+        pure (.effect (← opaqueText (" ".intercalate ("say" :: rest))) [])
   | toks@("tellraw" :: _) => do
       let t := " ".intercalate toks
-      pure (.effect t (← tellrawReads t))
+      pure (.effect (← opaqueText t) (← tellrawReads t))
   | ["schedule", "function", f, t] => do
       let _ ← fnName f; pure (.effect s!"schedule function {f} {t}" [])
   | ["schedule", "function", f, t, mode] => do
@@ -364,8 +372,12 @@ partial def parseCmd (macroOk : Bool) : List String → P Cmd
   | toks@(h :: _) =>
       if effectHeads.contains h then
         let t := " ".intercalate toks
-        if t.contains '$' then fail s!"unsupported command: {t}"
-        else pure (.effect t [])
+        -- A sign or a text display resolves its text's `score` and `nbt`
+        -- components when it is placed.
+        if t.contains '$' || t.contains '\\' ||
+            ["score", "nbt", "storage"].any (fun w => (t.splitOn w).length > 1) then
+          fail s!"unsupported command: {t}"
+        else do pure (.effect (← opaqueText t) [])
       else fail s!"unsupported command: {" ".intercalate toks}"
   | [] => fail "empty command"
 
@@ -438,6 +450,10 @@ end
 def parseFile (text : String) : P (List Cmd × Bool) := do
   let mut out := #[]
   let mut isMacro := false
+  -- Java's line reader also ends a line at a lone carriage return: it would
+  -- hide a command in a comment or a message.
+  if (text.splitOn "\r").tail.any fun t => !t.isEmpty && !t.startsWith "\n" then
+    fail "a carriage return inside a line is unsupported"
   for raw in text.splitOn "\n" do
     let l := raw.trimAscii.toString
     -- Vanilla joins such a line (even a comment) with the next one.

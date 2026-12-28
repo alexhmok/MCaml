@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "`unless` passes on an unset score, the two `if`s do not",
+  "cost": false
+}
