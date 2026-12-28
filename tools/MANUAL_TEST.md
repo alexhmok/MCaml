@@ -233,44 +233,59 @@ This is the gate that catches what `sim.py` cannot:
    1.21.11), set inputs, `/function mcaml:<entry>`, compare with N-1;
    restore the rule to 10000000 afterwards.
 
-9. **Nested file layout (`MCAML_NESTED_FILES=1`) — not yet validated
-   in-game.** The sim and every repo check pass on the nested layout,
-   but these assumptions about vanilla have only been checked against
-   the wiki, not a live world:
+9. **Nested file layout (`MCAML_NESTED_FILES=1`).** Measured on headless
+   vanilla servers on 2026-12-28 (26.3, 1.21.11, 1.21.6, 1.21.5, 1.21.4;
+   data formats 121, 94, 80, 71, 61): no failures. To repeat it:
 
-   - a function in a subfolder loads and is callable by path
-     (`data/mcaml/function/fib/call1.mcfunction` → `mcaml:fib/call1`),
-     including two levels deep (`mcaml:main/for3/arm2`) and three
-     with tick splitting (`mcaml:prim_step/for25/body/cont1`; arm files are never split);
-   - a file and a folder of the same name coexist (`fib.mcfunction`
-     next to `fib/`);
-   - macro calls by path work: `function mcaml:rt/arr3_get with storage
-     mcaml:tmp args`;
-   - `schedule function mcaml:<path> 1t` resolves a folder path (the
-     tick-guard yield and `__cont` chains use it);
-   - the zip has no directory entries (it never had; nested folders are
-     the first time that matters) and still loads.
-
-   Procedure: compile the graph demo nested and with outlining (it uses
-   every helper kind — calls, arms, lifted loops, `rt/` getters and
-   setters), then repeat steps 2–6 and the graph-viz run.
-
-   ```sh
-   cat scripts/demos/graph_world.mcaml scripts/demos/graph_algos.mcaml \
-     | MCAML_NESTED_FILES=1 MCAML_OUTLINE_ARMS=1 ./mcaml -o build/
-   python3 tools/pack_datapack.py --input build/ --name mcaml_graph \
-       --output <save>/datapacks/mcaml_graph.zip
+   ```
+   MCAML_NESTED_FILES=1 MCAML_OUTLINE_ARMS=1 MCAML_CANARY_DIR=DIR \
+       python3 tools/verify_canary.py
+   python3 verify/diff_server.py packed DIR --zip        # and without --zip
+   python3 verify/diff_server.py packed --zip --env MCAML_NESTED_FILES=1 \
+       MCAML_OUTLINE_ARMS=1 MCAML_TICK_COMMANDS=2000 MCAML_TICK_BUDGET=100
+   python3 verify/server/mcserver.py stop
    ```
 
-   Expect 27 files at `data/mcaml/function/` (plus the synthesized
-   `init`), `/reload` with no "Unknown function" errors in the log, and
-   identical algorithm animations to a flat build. Then compile
-   `scripts/tests/test_full_chain.mcaml` with `MCAML_TICK_BUDGET=12`
-   (forces a `schedule`d chain `mcaml:dot/for1__arr1_arr2/cont1` →
-   `cont2`) both nested and flat, run `/function mcaml:main_test` in
-   each, wait a few ticks, and compare `/scoreboard players list *` —
-   the two must match. (`$ret` itself is not meaningful across ticks;
-   see CLAUDE.md's `$ret` caveat.)
+   (`--mc 1.21.4` before `packed` picks another version; stop that one with
+   `MCVERIFY_MC_VERSION=1.21.4`.) `packed` packs each canary build as a
+   user would, loads it, runs its entry points to their end across real
+   game ticks, compares scores and `say` lines with sim.py, and lists the
+   kinds of nested path that ran.
+
+   | Build (nested) | Pack | Versions | Entry points, of them paused | Failures |
+   |---|---|---|---|---|
+   | arms outlined | zip | all five | 101, 3 | 0 |
+   | arms outlined | folder | 26.3 | 101, 3 | 0 |
+   | arms, `MCAML_TICK_COMMANDS=2000 MCAML_TICK_BUDGET=100` | zip | all five | 93, 15 | 0 |
+   | `MCAML_TICK_COMMANDS=60 MCAML_TICK_BUDGET=6` | zip | 26.3 | 90, 57 | 0 |
+   | `MCAML_YIELD_UNWIND=0 MCAML_TICK_BUDGET=50 MCAML_LOOP_ITER_LIMIT=200` | zip | 26.3 | 91, 7 | 0 |
+
+   That confirms, for vanilla:
+
+   - functions in subfolders load and are callable by path, up to four
+     folders deep (`mcaml:via_call_for/for18/body/cont1/s0`), including
+     arm, call, closure, loop and `rt/` helpers;
+   - a file and a folder of the same name coexist (`fib.mcfunction` next
+     to `fib/`), in a folder pack and in a zip;
+   - macro calls by path (`function mcaml:rt/arr3_get with storage
+     mcaml:tmp args`, setters and pool getters too);
+   - `schedule function mcaml:<path> 1t`: `rt/__resume`, and with
+     `MCAML_YIELD_UNWIND=0` the yields and `cont<N>` chains;
+     `test_full_chain` at `MCAML_O0=1 MCAML_TICK_BUDGET=12` ends with the
+     same scores nested and flat, under both schedulers (26.3);
+   - paused runs resume through nested records (`{k:"main/s0"}`) with the
+     same `$ret` as an unpaused build, also when the server is stopped and
+     restarted in the middle of the pause (26.3, one program);
+   - a zip without directory entries loads;
+   - the six graph-viz animations run to the end with the arrays and
+     scores sim.py computes.
+
+   **Not checked:** a game client or single-player world (a headless
+   server has the same function loader and scheduler, but nobody typed
+   `/function` in chat or looked at the animations; the blocks they place
+   were not compared); versions between those listed; with the small
+   budgets, the entry points that need over 3000 ticks (`packed` names
+   them).
 
 ## Troubleshooting
 

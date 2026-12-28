@@ -17,11 +17,18 @@ server and compare with sim.py and the Lean model.
       by verify/work/canary_isolated.py), each from a clean state: full
       score + say comparison, server vs sim.py.
 
-  diff_server.py [--mc VERSION] packed BUILD_ROOT
+  diff_server.py [--mc VERSION] packed [BUILD_ROOT] [--env K=V ...] [--zip]
       Package every canary build with tools/pack_datapack.py, load it into
       the world, and check: no load errors; the #minecraft:load tag ran
       (objective, $c256, chain-length game rule under the version's name);
-      every canary entry point matches sim.py; cross-tick loops finish.
+      every canary entry point matches sim.py, a paused or yielding run
+      after it has resumed on real game ticks; cross-tick loops finish.
+      --zip packs a .zip instead of a folder. --env compiles the suites
+      with these variables into a temporary folder instead of taking
+      BUILD_ROOT (e.g. MCAML_NESTED_FILES=1 MCAML_TICK_COMMANDS=2000
+      forces pauses); $ret must then also equal a default build's, unless
+      the build uses the legacy yields. The function paths that ran are
+      summarized by shape.
       MCVERIFY_PACKER=<path> tests another packer script (e.g. an old one).
 
   diff_server.py ticks BUILD_DIR --start FN --until SLOT=VAL
@@ -88,8 +95,16 @@ CLOCK_SLOTS = {"$budget_now", "$budget_tick"}
 
 # ---------------------------------------------------------------- helpers
 def load_dir(d):
-    return {f[:-len(".mcfunction")]: open(os.path.join(d, f)).read()
-            for f in os.listdir(d) if f.endswith(".mcfunction")}
+    """Function name (a path in an MCAML_NESTED_FILES=1 build) -> text."""
+    out = {}
+    for root, _, names in os.walk(d):
+        for n in names:
+            if n.endswith(".mcfunction"):
+                p = os.path.join(root, n)
+                name = os.path.relpath(p, d)[:-len(".mcfunction")]
+                with open(p) as f:
+                    out[name.replace(os.sep, "/")] = f.read()
+    return out
 
 
 def storage_roots(files):
@@ -137,11 +152,12 @@ class Ground:
             self.s.cmd(f"data remove storage {sid} {key}")
 
     def run(self, fn):
-        """Run a function; return the `say` lines it produced."""
+        """Run a function (None: just sync with the log); return the `say`
+        lines it produced."""
         tag = f"__mcv_{time.time_ns()}"
         off = os.path.getsize(self.log)
         self.s.cmd(f"say {tag}_begin")
-        out = self.s.cmd(f"function mcaml:{fn}")
+        out = self.s.cmd(f"function mcaml:{fn}") if fn else ""
         self.s.cmd(f"say {tag}_end")
         for _ in range(200):
             with open(self.log) as f:
@@ -150,8 +166,7 @@ class Ground:
             if f"{tag}_end" in text:
                 break
             time.sleep(0.01)
-        lines = [m.group(1) if m.group(1) is not None else m.group(2)
-                 for l in text.splitlines() if (m := SAY_RE.search(l))]
+        lines = chat_lines(text)
         # maxCommandChainLength: vanilla logs this when a run used up its
         # quota (also when the quota ran out exactly on the last command).
         body = text[text.index(f"{tag}_begin"):text.index(f"{tag}_end")]
@@ -291,7 +306,8 @@ def canary_entries(checker_src: str) -> list[str]:
     """Entry functions a tools/sim_check_*.py checker runs: literal
     `run_function(w, "x")` calls plus `("x", <int>)` expectation tuples."""
     names = re.findall(r'run_function\(\s*\w+,\s*"([A-Za-z0-9_]+)"', checker_src)
-    names += re.findall(r'\("([A-Za-z0-9_]+)",\s*-?[\d_]+\)', checker_src)
+    names += re.findall(r'\("([A-Za-z0-9_]+)",\s*(?:\(\),\s*)?-?[\d_]+[,)]',
+                        checker_src)
     out = []
     for n in names:
         if n != "__globals_init" and n not in out:
@@ -353,14 +369,87 @@ def packer_init_lines() -> list[str]:
     return [l for l in pack_datapack.INIT_MCFUNCTION.splitlines() if l.strip()]
 
 
-def sim_packed_world(d, entries, init_lines):
+def sim_packed_world(d, entries, init_lines, files):
+    """entries run one after the other, each on a later tick than the end
+    of the one before; [settled] = the ticks before the last one started."""
     sim.DIR = d
     w = sim.World()
     for line in init_lines:
         sim._exec_line(w, line, 0)
+    w.settled = 1
     for fn in entries:
         sim.run_function(w, fn)
+        if fn != entries[-1]:
+            w.settled += run_out(w, files) or 0
     return w
+
+
+MAX_ROUNDS = 3000
+
+
+def run_out(w, files, max_rounds=MAX_ROUNDS):
+    """Run what a sim run left scheduled for the next tick (a pause's
+    resume, legacy yields and split chunks), round by round. Returns the
+    number of ticks, None if there are more than max_rounds. Longer delays are a cmd!'s animation: left alone."""
+    soon = set(re.findall(r"schedule function mcaml:(\S+) 1t\b",
+                          "\n".join(files.values())))
+    ticks = 0
+    while todo := [f for f in dict.fromkeys(w.scheduled) if f in soon]:
+        ticks += 1
+        if ticks > max_rounds:
+            return None
+        w.scheduled.clear()
+        for f in todo:
+            sim.run_function(w, f)
+    return ticks
+
+
+def step_ticks(g, n):
+    """Let exactly n game ticks run (as fast as the server can)."""
+    if n:
+        end = gametime(g) + n
+        g.s.cmd("tick rate 1000")
+        g.s.cmd(f"tick step {n}")
+        t0 = time.time()
+        while gametime(g) < end:
+            if time.time() - t0 > 180:
+                raise RuntimeError("the server stopped ticking")
+            time.sleep(0.005)
+        g.s.cmd("tick rate 20")
+
+
+def chat_lines(text):
+    return [m.group(1) if m.group(1) is not None else m.group(2)
+            for l in text.splitlines() if (m := SAY_RE.search(l))]
+
+
+def compile_suites(root, env):
+    """Compile every canary suite under [root] with extra variables."""
+    import verify_canary as vc
+    for srcs, outdir, _ in vc.SUITES:
+        text = "\n".join(open(os.path.join(REPO, p)).read() for p in srcs)
+        r = subprocess.run([os.path.join(REPO, "mcaml"), "-o",
+                            os.path.join(root, os.path.basename(outdir))],
+                           input=text, capture_output=True, text=True,
+                           cwd=REPO, env={**os.environ, **env})
+        if r.returncode:
+            sys.exit(f"{srcs[-1]} does not compile with {env}: {r.stderr}")
+
+
+def shape(name):
+    """`main/for3/arm2` -> `F/for#/arm#`: the kind of path, to show
+    which kinds a run covered."""
+    head, *rest = name.split("/")
+    if head == "rt":
+        return "rt/" + re.sub(r"\d+", "#", re.sub(r"^__g_\w+_", "__g_*_", rest[0]))
+    kinds = []
+    for c in rest:
+        m = re.match(r"(for|lam)\d+(__)?", c)
+        kinds.append((m.group(1) + "#" + ("__aids" if m.group(2) else "")) if m
+                     else re.sub(r"\d+$", "#", c)
+                     if re.fullmatch(r"(call|arm|cont|body|yield|[skweub])\d*", c)
+                     else "aids")
+    return "/".join(["F"] + kinds)
 
 
 def log_since(g, off):
@@ -401,32 +490,107 @@ def mode_packed(a, g):
     user would, load it into the world, and check: no load errors; the
     #minecraft:load tag ran (objective, $c256, chain-length game rule under
     this version's name); every canary entry point matches sim.py started
-    from the same init; the cross-tick loops finish on the real scheduler."""
+    from the same init, run to its end across real ticks; the cross-tick
+    loops finish on the real scheduler."""
+    import tempfile
     sys.path.insert(0, os.path.join(REPO, "tools"))
+    if not a.env:
+        if not a.build_root:
+            sys.exit("packed: give a BUILD_ROOT or --env")
+        return packed_run(a, g, a.build_root, None)
+    env = dict(kv.split("=", 1) for kv in a.env)
+    with tempfile.TemporaryDirectory(prefix="mcaml_packed_") as td:
+        root, ref = os.path.join(td, "build"), os.path.join(td, "default")
+        compile_suites(root, env)
+        # A legacy yield leaves its caller's $ret meaningless.
+        if env.get("MCAML_YIELD_UNWIND") == "0":
+            ref = None
+        else:
+            compile_suites(ref, {})
+        return packed_run(a, g, root, ref)
+
+
+GRAPH_ALGOS = ["bfs", "dfs", "dijkstra", "prim", "kruskal", "ek"]
+
+
+def graph_animation(g, files, d, algo, init_lines):
+    """One graph-viz animation from start to finish on the server's
+    scheduler (each step schedules the next 20-40 ticks later) vs sim.py:
+    scores and every result array. Returns (what ran, differences)."""
+    start = f"{algo}_start"
+    w = sim_packed_world(d, ["__globals_init", "graph_spawn", start], init_lines,
+                         files)
+    while run_out(w, files) is not None and w.scheduled:
+        todo, w.scheduled[:] = list(dict.fromkeys(w.scheduled)), []
+        for f in todo:
+            sim.run_function(w, f)
+    g.run("graph_spawn")
+    step_ticks(g, w.settled)
+    g0 = gametime(g)
+    g.run(start)
+    while g.get("$graph_done") != 1:
+        if gametime(g) - g0 > 20000:
+            return None, {"$graph_done": (g.get("$graph_done"), 1)}
+        step_ticks(g, 40)
+    ticks = gametime(g) - g0
+    step_ticks(g, 100)
+    gv, sv = g.all_scores(), dict(w.scores)
+    diffs = {k: (gv.get(k), sv.get(k)) for k in sorted(set(gv) | set(sv))
+             if gv.get(k) != sv.get(k) and k not in CLOCK_SLOTS}
+    arrays = 0
+    for aid, want in w.storage.get("mcaml:heap", {}).items():
+        if isinstance(want, list) and all(isinstance(x, int) for x in want):
+            out = g.s.cmd(f"data get storage mcaml:heap {aid}")
+            got = [int(x) for x in re.findall(r"-?\d+", out.partition(": ")[2])]
+            if len(want) > 100:     # vanilla abbreviates long lists
+                continue
+            arrays += 1
+            if got != want:
+                diffs[aid] = (got, want)
+    return f"{ticks} ticks, {len(gv)} scores and {arrays} arrays", diffs
+
+
+def packed_run(a, g, build_root, ref_root):
     import verify_canary as vc
+    import zipfile
     init_lines = packer_init_lines()
     world_packs = os.path.join(g.s.dir, "world", "datapacks")
-    dest = os.path.join(world_packs, PACKED)
+    dest = os.path.join(world_packs, PACKED + (".zip" if a.zip else ""))
+    packed_id = os.path.basename(dest)
     g.s.cmd(f'datapack disable "file/{mcserver.PACK}"')
-    bad = total = 0
+    bad = total = paused = 0
+    ran = set()         # paths of nested helpers that ran
+    real_run = sim.run_function
+
+    def recording(w, name, *rest, **kw):
+        ran.add(name)
+        return real_run(w, name, *rest, **kw)
     fmt = mcserver.data_pack_format(g.s.version)
     print(f"== Minecraft {g.s.version} (data format {fmt})")
     try:
         for _srcs, outdir, checker in vc.SUITES:
-            d = os.path.join(a.build_root, os.path.basename(outdir))
+            d = os.path.join(build_root, os.path.basename(outdir))
             if not os.path.isdir(d):
                 continue
             name = os.path.basename(d)
             packer = os.environ.get("MCVERIFY_PACKER",
                                     os.path.join(REPO, "tools", "pack_datapack.py"))
             r = subprocess.run([sys.executable, packer,
-                                "--input", d, "--name", PACKED, "--output", dest + "/"],
+                                "--input", d, "--name", PACKED,
+                                "--output", dest + ("" if a.zip else "/")],
                                capture_output=True, text=True)
             if r.returncode != 0:
                 print(f"PACK FAIL {name}: {r.stderr.strip()}")
                 bad += 1
                 continue
+            if a.zip:
+                with zipfile.ZipFile(dest) as z:
+                    dirs = [n for n in z.namelist() if n.endswith("/")]
+                if dirs:
+                    print(f"  note: {name}'s zip has directory entries: {dirs[:3]}")
             files = load_dir(d)
+            sched = sorted(set(re.findall(r"schedule function (\S+)",
+                                          "\n".join(files.values()))))
             # Clean slate, then /reload: the load tag must do all the setup.
             g.s.cmd("scoreboard players reset * vars")
             g.s.cmd("scoreboard objectives remove vars")
@@ -449,7 +613,7 @@ def mode_packed(a, g):
             rule = g.s.gamerule("max_command_sequence_length", "maxCommandChainLength")
             m = re.search(r"(-?\d+)\s*$", rule.strip())
             checks = {
-                "pack enabled": f"file/{PACKED}" in enabled,
+                "pack enabled": f"file/{packed_id}" in enabled,
                 "no load errors": not errs,
                 "objective vars": "[vars]" in g.s.cmd("scoreboard objectives list"),
                 "$c256 = 256": g.get("$c256") == 256,
@@ -470,9 +634,41 @@ def mode_packed(a, g):
                 for sid, key in storage_roots(files):
                     g.s.cmd(f"data remove storage {sid} {key}")
                 g.s.cmd("function #minecraft:load")
-                gs = g.run(e)
+                sim.run_function = recording
+                try:
+                    w = sim_packed_world(d, init + [e], init_lines, files)
+                    ticks = run_out(w, files)
+                except RecursionError:
+                    ticks = None
+                finally:
+                    sim.run_function = real_run
+                if ticks is None:
+                    total -= 1
+                    print(f"  not compared: {name}:{e} (over {MAX_ROUNDS} ticks "
+                          "in the sim)")
+                    continue
+                # The load tag's __globals_init spends from its tick's
+                # budget and can pause: start e on a later tick, as sim does.
+                step_ticks(g, w.settled)
+                off = os.path.getsize(g.log)
+                g.run(e)
+                step_ticks(g, ticks)
+                g.run(None)         # flushes the log
+                gs = [l for l in chat_lines(log_since(g, off))
+                      if not l.startswith("__mcv_")]
                 gv = g.all_scores()
-                w = sim_packed_world(d, init + [e], init_lines)
+                for t in sched:     # an animation's next step
+                    g.s.cmd(f"schedule clear {t}")
+                paused += ticks > 0
+                if ref_root:
+                    rd = os.path.join(ref_root, name)
+                    rfiles = load_dir(rd)
+                    rw = sim_packed_world(rd, init + [e], init_lines, rfiles)
+                    run_out(rw, rfiles)
+                    if gv.get("$ret") != rw.scores.get("$ret"):
+                        bad += 1
+                        print(f"RESULT {name}:{e}: $ret={gv.get('$ret')}, a "
+                              f"default build gives {rw.scores.get('$ret')}")
                 sv = dict(w.scores)
                 diffs = {k: (gv.get(k), sv.get(k)) for k in sorted(set(gv) | set(sv))
                          if gv.get(k) != sv.get(k) and k not in CLOCK_SLOTS}
@@ -482,7 +678,7 @@ def mode_packed(a, g):
                           + ("" if gs == list(w.say) else
                              f"\n   say server={gs[:5]} sim={list(w.say)[:5]}"))
             for build, start, inputs, done, expect in TICK_CASES:
-                if build != name:
+                if build != name or a.env:      # their ticks: default budget
                     continue
                 total += 1
                 g.s.cmd("scoreboard players reset * vars")
@@ -498,15 +694,42 @@ def mode_packed(a, g):
                     print(f"TICKS FAIL {name}:{start}: ticks={ticks} got={got} want={expect}")
                 else:
                     print(f"  ticks {name}:{start}: done after {ticks} real ticks, {got}")
+            for algo in GRAPH_ALGOS if name == "build_graph" and not a.env else []:
+                total += 1
+                g.s.cmd("scoreboard players reset * vars")
+                for sid, key in storage_roots(files):
+                    g.s.cmd(f"data remove storage {sid} {key}")
+                g.s.cmd("function #minecraft:load")
+                sim.run_function = recording
+                try:
+                    what, diffs = graph_animation(g, files, d, algo, init_lines)
+                finally:
+                    sim.run_function = real_run
+                bad += bool(diffs)
+                print(f"  animation {algo}: " + (f"MISMATCH {diffs}" if diffs else
+                      f"finished after {what} match sim.py"))
             print(f"  {name}: pack loads cleanly, load tag ran, "
                   f"{len(entries)} entry point(s) checked")
     finally:
         import shutil
-        shutil.rmtree(dest, ignore_errors=True)
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        elif os.path.exists(dest):
+            os.unlink(dest)
         g.s.cmd("reload")
         g.s.cmd(f'datapack enable "file/{mcserver.PACK}"')
         g.installed = None
-    print(f"{g.s.version}: {total} packed entry points + tick loops, {bad} failures")
+    kinds = {}
+    for n in ran:
+        if "/" in n:
+            kinds.setdefault(shape(n), n)
+    if kinds:
+        print("  nested paths that ran, by shape (example):")
+        for k, n in sorted(kinds.items()):
+            print(f"    {k:24} mcaml:{n}")
+    print(f"{g.s.version}: {total} packed entry points + tick loops"
+          f"{' (zip)' if a.zip else ''}, {paused} of them paused/yielded, "
+          f"{bad} failures")
     return 1 if bad else 0
 
 
@@ -699,7 +922,11 @@ def main():
     c = sub.add_parser("canary")
     c.add_argument("build_root", help="dir holding the canary build_* dirs")
     pk = sub.add_parser("packed")
-    pk.add_argument("build_root", help="dir holding the canary build_* dirs")
+    pk.add_argument("build_root", nargs="?",
+                    help="dir holding the canary build_* dirs")
+    pk.add_argument("--env", nargs="*", default=[], metavar="K=V",
+                    help="compile the suites with these variables instead")
+    pk.add_argument("--zip", action="store_true", help="pack as a .zip")
     t = sub.add_parser("ticks")
     t.add_argument("build_dir")
     t.add_argument("--start", required=True)
