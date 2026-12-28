@@ -758,7 +758,8 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
     let tbody = infer (extra_env @ params) body in
     (* A return-type mismatch is reported at the value returned. *)
     let at_body f =
-      at_expr body (fun () -> at_expr (tail_expr body) f) in
+      Srcloc.at_name name (fun () ->
+        at_expr body (fun () -> at_expr (tail_expr body) f)) in
     at_body (fun () ->
       try unify ret tbody
       with Unify_fail _ ->

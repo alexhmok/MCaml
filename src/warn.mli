@@ -17,13 +17,13 @@ val configure : string -> config -> string -> config
 val check_names : Ast.program -> t list
 val check_definitions : entries:string list -> Ast.program -> t list
 
-(* On the parsed program and the scheduler's final files. *)
-val check_executor :
-  owner:(string -> string option) -> Ast.program ->
-  (string * string list) list -> t list
+(* On the scheduler's final files. *)
+val check_executor : (string * string list) list -> t list
 
 (* What a command takes from whoever runs it ("@s", "~", …), if anything. *)
 val needs_context : string -> string option
+
+val enabled : config -> kind -> bool
 
 (* The enabled ones located in [top_file], in source order. *)
 val select : config -> top_file:string -> t list -> t list

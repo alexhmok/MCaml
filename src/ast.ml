@@ -159,13 +159,14 @@ let sub_exprs (e : expr) : expr list =
   | Record fs -> List.map snd fs
   | Match (a, arms) -> a :: List.map snd arms
 
-(* Location of the first subexpression (preorder) satisfying [p]. *)
-let find_loc (p : expr -> bool) (e : expr) : Srcloc.t option =
+(* Every subexpression satisfying [p] with its location, preorder. *)
+let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
   let rec go loc e =
     match e with
     | Loc (l, e) -> go (Some l) e
-    | e when p e -> loc
-    | e -> List.find_map (go loc) (sub_exprs e)
+    | e ->
+        (if p e then [(e, loc)] else [])
+        @ List.concat_map (go loc) (sub_exprs e)
   in
   go None e
 

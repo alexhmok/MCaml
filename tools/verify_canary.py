@@ -93,6 +93,19 @@ BROKEN = [
      "<stdin>:3:3: Type Error: fun f: declared return type"),
     ("duplicate type", b"type t = A\ntype t = B\n",
      "<stdin>:2:6: Type Error: duplicate type declaration: t"),
+    ("returned literal", b"fun g (n: int) : int =\n  cmd! \"say hi\"; true\n",
+     "<stdin>:1:5: Type Error: fun g: declared return type"),
+    ("second region is the bad one",
+     b"type box = Box of int\nfun f (n: int) : int =\n"
+     b"  let a = region (fun () -> n + 1) in\n"
+     b"  let b = region (fun () -> Box(n)) in\n"
+     b"  match b with Box(k) -> a + k\n",
+     "<stdin>:4:11: in function 'f': a region (fun () -> ...) cannot return"),
+    ("one of two array_makes",
+     b"fun f (k: int) : int =\n  let n = 4 in\n"
+     b"  let a = array_make(n, 0) in\n  let b = array_make(k, 0) in\n"
+     b"  array_get(a, 0) + array_get(b, 0)\n",
+     "<stdin>:1:5: in function 'f': array_make(n, 0) needs"),
     ("capitalized function", b"fun Foo () : int = 1\n",
      "<stdin>:1:5: top-level fun 'Foo'"),
     ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
@@ -343,6 +356,31 @@ WARNINGS = [
      b"  cmd! \"setblock ~ ~ ~ stone\"; bye(); r\n", [],
      ["<stdin>:3:26: warning: this command uses @s",
       "<stdin>:9:8: warning: this command uses ~"]),
+    ("a longer command ending the same way", WARN_LOOP +
+     b"fun f (n: int) : int =\n  cmd! \"tp @s 0 100 0\";\n"
+     b"  let r = loop(1, n, 0) in\n"
+     b"  cmd! \"execute as @a[tag=me] run tp @s 0 100 0\"; r\n", [], []),
+    ("called under execute as/at", WARN_LOOP +
+     b"fun lift () : unit = cmd! \"tp @s ~ ~1 ~\"\n"
+     b"fun f (n: int) : int =\n  let r = loop(1, n, 0) in\n"
+     b"  cmd! \"execute as @a[tag=me] at @s run function mcaml:lift\"; r\n",
+     [], []),
+    ("same text in another function", WARN_LOOP +
+     b"fun f (n: int) : int =\n  cmd! \"say @s\";\n"
+     b"  let r = loop(1, n, 0) in r\n"
+     b"fun hello () : unit = cmd! \"say @s\"\n"
+     b"fun g (n: int) : int =\n  let r = loop(1, n, 0) in hello(); r\n",
+     [], ["<stdin>:6:28: warning: this command uses @s"]),
+    ("same text in both branches", WARN_LOOP +
+     b"fun f (n: int) : int =\n"
+     b"  if n > 3 then (let r = loop(1, n, 0) in cmd! \"say @s\"; r)\n"
+     b"  else (cmd! \"say @s\"; n)\n",
+     [], ["<stdin>:4:48: warning: this command uses @s"]),
+    ("same text after each of two pauses", WARN_LOOP +
+     b"fun f (n: int) : int =\n"
+     b"  let r = loop(1, n, 0) in cmd! \"say @s\";\n"
+     b"  let q = loop(1, n, 1) in cmd! \"say @s\"; r + q\n",
+     [], ["<stdin>:4:33: warning: this", "<stdin>:5:33: warning: this"]),
     ("no pause, no lost executor",
      b"fun f (n: int) : int = cmd! \"say @s\"; n + 1\n", [], []),
 ]
@@ -353,7 +391,8 @@ def check_warnings() -> bool:
     ok = True
     legacy = os.environ.get("MCAML_YIELD_UNWIND") == "0"
     for label, src, args, want in WARNINGS:
-        if legacy and label == "lost executor":
+        if legacy and any("this command" in w or w.endswith(": this")
+                          for w in want):
             continue    # follows the scheduler's checkpoints
         for fatal in (False, True):
             wipe(outdir)

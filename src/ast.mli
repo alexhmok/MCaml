@@ -112,8 +112,8 @@ val tail_expr : expr -> expr
 (* Direct subexpressions, in source order. *)
 val sub_exprs : expr -> expr list
 
-(* Location of the first subexpression (preorder) satisfying [p]. *)
-val find_loc : (expr -> bool) -> expr -> Srcloc.t option
+(* Every subexpression satisfying [p] with its location, preorder. *)
+val find_locs : (expr -> bool) -> expr -> (expr * Srcloc.t option) list
 
 (* Remove every location wrapper, recursively (tests compare AST shapes). *)
 val strip_locs : expr -> expr

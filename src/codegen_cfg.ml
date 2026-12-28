@@ -267,7 +267,7 @@ let frameless_helper (st : state) (prefix : (vreg * polarity) list)
 (* A region's result must be copied out of its arena; only primitives
    and int lists have a copy walker. *)
 let region_ret_error (st : state) (ty : string) =
-  Srcloc.at_site ("region in " ^ st.cfg.fname) @@ fun () ->
+  Srcloc.at_site (Printf.sprintf "region in %s: %s" st.cfg.fname ty) @@ fun () ->
   failwith @@ Printf.sprintf
     "in function '%s': a region (fun () -> ...) cannot return a value \
      of type %s — only int, bool, unit and int list results can leave a \
@@ -599,9 +599,14 @@ let writes_slot (inner : string) (slot : vreg) : bool =
       "players remove "; "players reset ";
       "store result score "; "store success score " ]
 
+(* A `cmd!`'s line keeps the position of its source text, so that
+   Warn.check_executor can point at it. *)
+let wrap_line prefix (s : string) : string =
+  Srcloc.rename_use ~src:s (wrap_cmd prefix s)
+
 let render_flat (entries : entry list) : string list =
   List.map (function
-    | Cmd (g, s, _) -> wrap_cmd (build_guard_prefix g) s
+    | Cmd (g, s, _) -> wrap_line (build_guard_prefix g) s
     | Mark s -> s) entries
 
 let outline_arms (st : state) (entries : entry list) : string list =
@@ -638,7 +643,7 @@ let outline_arms (st : state) (entries : entry list) : string list =
     | [] -> []
     | ([], e) :: rest ->
         let line = match e with
-          | Cmd (_, s, _) -> wrap_cmd (build_guard_prefix extra) s
+          | Cmd (_, s, _) -> wrap_line (build_guard_prefix extra) s
           | Mark s -> s in
         line :: render extra rest
     | ((g1 :: _), _) :: _ ->

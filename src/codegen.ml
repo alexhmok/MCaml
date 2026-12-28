@@ -17,14 +17,25 @@ let compile_def_to_cfg (d : def) : Cfg.cfg_func option =
   match d with
   | Val _ | TypeDecl _ | RecordDecl _ -> None
   | Fun (name, params, _, body) ->
-      (* for the errors only the CFG passes can raise *)
-      Srcloc.note_site ("region in " ^ name)
-        (Ast.find_loc (function Region _ -> true | _ -> false) body);
+      (* Positions for the errors only the CFG passes can raise. A region
+         is told apart by its result type, which is what is rejected; an
+         array_make only if it is the one candidate. *)
+      let regions = Ast.find_locs (function Region _ -> true | _ -> false) body in
+      List.iter (fun (e, l) ->
+        Srcloc.note_site ("region in " ^ name) l;
+        match e with
+        | Region (tr, _) ->
+            Srcloc.note_site
+              (Printf.sprintf "region in %s: %s" name
+                 (Typing_unify.string_of_typ !tr)) l
+        | _ -> ()) regions;
       Srcloc.note_site ("array_make in " ^ name)
-        (Ast.find_loc (function
+        (match Ast.find_locs (function
            | App ("array_make", [n; _]) ->
                (match strip_loc n with Int _ -> false | _ -> true)
-           | _ -> false) body);
+           | _ -> false) body with
+         | [(_, l)] -> l
+         | _ -> Srcloc.loc_of_name name);
       let norm = Knormal.normalize_fun params body in
       let optimized = Tco.optimize_tail name norm in
       Some (Cfg_build.of_kexpr name params optimized)

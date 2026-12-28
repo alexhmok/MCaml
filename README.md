@@ -481,7 +481,7 @@ not checked, and a name starting with `_` is never reported.
 
 `-w SPEC` (or `MCAML_WARN=SPEC`) changes the set: a comma-separated list
 of `none`, `all`, `NAME`, `no-NAME`, and `error`, which makes any warning
-stop the build with exit code 2. For example `-w all,no-shadowing,error`.
+stop the build with exit code 2 (`no-error` undoes it). For example `-w all,no-shadowing,error`.
 
 ### Diagnostics
 
