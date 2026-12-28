@@ -494,6 +494,7 @@ let () =
   let guarded = List.rev !guarded_funs in
 
   (* Phase 4: tick_split.  Phase 5: tick_guard. *)
+  Option.iter (( := ) Cost.chain_limit) (Cli.env_chain_limit ());
   let split = Tick_split.run !all_files in
   banner "PHASE 4: Tick_split.run";
   if List.map fst split = List.map fst !all_files then

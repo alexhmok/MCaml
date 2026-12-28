@@ -2,7 +2,8 @@
 
    Post-pass over the flat [(filename, commands) list] that
    [Codegen_cfg.emit] produces. Walks each main-body file and, when its
-   command count exceeds [MCAML_TICK_BUDGET] (default 50000), cuts the
+   command count exceeds [MCAML_TICK_BUDGET] (default: 50000/65536
+   of the chain limit, [Cost.chain_limit]), cuts the
    file into a chain of continuation files linked by
    [schedule function mcaml:<name>__cont<N> 1t]. Helper files
    ([<fname>_call<N>], [<aid>_get]) are left strictly alone: the §1.5
@@ -19,14 +20,15 @@
    self-loops; plan §1.6) is a follow-up session; this file handles
    only straight-line overflow. *)
 
-let default_budget = 50000
+(* 50000 at the default chain limit (Cost.chain_limit). *)
+let default_budget () = max 2 (Cost.share_of_chain_limit 50000)
 
 let budget () : int =
   try
     let s = Sys.getenv "MCAML_TICK_BUDGET" in
     let n = int_of_string s in
     if n < 2 then 2 else n
-  with Not_found | Failure _ -> default_budget
+  with Not_found | Failure _ -> default_budget ()
 
 (* Name-based helper detection. Mirrors the naming convention of every
    atomic helper file [Codegen_cfg]/[Codegen_helpers] generate. A user

@@ -847,6 +847,9 @@ let () =
   let cli, env_entries =
     try
       let cli = Cli.parse (List.tl (Array.to_list Sys.argv)) in
+      (match cli.Cli.chain_limit with
+       | Some n -> Cost.chain_limit := n
+       | None -> Option.iter (( := ) Cost.chain_limit) (Cli.env_chain_limit ()));
       (cli, Cli.env_entries ())
     with Failure m -> Printf.eprintf "%s\n" m; exit 2
   in

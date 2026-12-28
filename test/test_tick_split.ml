@@ -75,8 +75,21 @@ let check_staging_stays_with_call () =
     [ p0; p1; "function mcaml:g" ]
     (List.filteri (fun i _ -> i < 3) (List.assoc "main__cont1" out))
 
+let check_chain_limit () =
+  Unix.putenv "MCAML_TICK_BUDGET" "";
+  let old = !Cost.chain_limit in
+  let at n = Cost.chain_limit := n; Tick_split.budget () in
+  Fun.protect ~finally:(fun () -> Cost.chain_limit := old) (fun () ->
+    Alcotest.(check int) "default" 50000 (at 65536);
+    Alcotest.(check int) "doubled" 100000 (at 131072);
+    Alcotest.(check int) "never below 2" 2 (at 1);
+    with_budget 7 (fun () ->
+      Alcotest.(check int) "MCAML_TICK_BUDGET wins" 7 (at 131072)))
+
 let suite =
   [ ("tick_split arms", [
+      Alcotest.test_case "budget follows the chain limit" `Quick
+        check_chain_limit;
       Alcotest.test_case "arm file never split" `Quick check_arm_file_never_split;
       Alcotest.test_case "parent counts arm bodies" `Quick
         check_parent_counts_arm_bodies;

@@ -713,7 +713,7 @@ reset. The `$objpool_next = 0` post-run assertion in
 
 20.1. **tick_guard.** Every function containing a live self tail call
 counts its iterations in `$tick_iters_<f>`. When the count reaches
-`MCAML_TICK_COMMANDS / per-iteration cost` (or `MCAML_LOOP_ITER_LIMIT`)
+`MCAML_TICK_COMMANDS / per-iteration cost`, at least 2 (or `MCAML_LOOP_ITER_LIMIT`)
 the loop resets the counter, does `schedule function mcaml:<f> 1t` and
 `return 0`, so the rest of the loop runs next tick with its parameters
 still in `param_N`. The counter is reset on natural exit, so each
@@ -730,7 +730,7 @@ entry and store its result in a ref (read `$ref_<name>_<N>` later).
 simulator does not run `schedule`d work).
 
 20.3. **tick_split.** A file whose estimated command count exceeds
-`MCAML_TICK_BUDGET` (default 50000) is cut into
+`MCAML_TICK_BUDGET` (default 50000, scaled by §20.4) is cut into
 `<file>__cont<N>` continuations chained with `schedule … 1t`; arm files
 are never cut. `U:test_tick_split/"arm file never split"`,
 `"parent counts arm bodies"`, `U:test_srcloc/"tick_split ignores comments"`.
@@ -740,7 +740,11 @@ behaviour unpinned.*
 20.4. **maxCommandChainLength.** Vanilla aborts a chain after a fixed
 number of executed commands (65536 by default; failed `execute` guards
 count). The packager raises the limit to 10,000,000. `sim/sim.py`
-emulates the limit: `CL`.
+emulates the limit: `CL`. `--chain-limit N` (or `MCAML_CHAIN_LIMIT=N`;
+the flag wins) tells the compiler which limit to plan for, default 65536:
+unless set explicitly, `MCAML_TICK_COMMANDS` is 60000/65536 of it and
+`MCAML_TICK_BUDGET` 50000/65536. It is a target, not a bound.
+`U:test_cli`, `U:test_tick_guard`, `U:test_tick_split`.
 
 ## 21. Unpinned rules
 

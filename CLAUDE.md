@@ -242,8 +242,11 @@ MCAML_OUTLINE_ARMS=1 ./mcaml < …             # prototype: move guarded if-arms
                                              # (also --entry f, MCAML_ENTRIES=f,g, or `pub fun f` in the source)
 MCAML_NESTED_FILES=1 ./mcaml < …             # nested layout: helpers in <fname>/… folders, runtime helpers in rt/…
                                              # (only file names and function references change — see layout.ml)
-MCAML_TICK_BUDGET=N ./mcaml < …              # split threshold per file (default 50000)
-MCAML_TICK_COMMANDS=N ./mcaml < …            # per-tick command budget for tick_guard (default 60000);
+./mcaml --chain-limit N < …                  # target world's command-chain limit (also MCAML_CHAIN_LIMIT=N; the
+                                             # flag wins; default 65536). Cost.chain_limit; scales the two budgets below
+MCAML_TICK_BUDGET=N ./mcaml < …              # split threshold per file (default 50000/65536 of the chain limit)
+MCAML_TICK_COMMANDS=N ./mcaml < …            # per-tick command budget for tick_guard (default 60000/65536 of the
+                                             # chain limit);
                                              # each guarded loop's iter limit = N / its per-iter body cost
 MCAML_LOOP_ITER_LIMIT=N ./mcaml < …          # legacy override: uniform per-tick iteration limit for every
                                              # guarded loop, ignoring per-iter cost

@@ -29,6 +29,19 @@ open Cfg
    else needs it. *)
 let k_max_captured = ref 0
 
+(* The command-chain limit (vanilla's maxCommandChainLength) of the world
+   the output will run in: `--chain-limit N` / MCAML_CHAIN_LIMIT, set
+   once by main.ml. Default = vanilla's own default. The tick passes
+   derive their budgets from it with [share_of_chain_limit]; the margin
+   each leaves is proportional, so small limits stay usable. *)
+let default_chain_limit = 65536
+let chain_limit = ref default_chain_limit
+
+(* [share_of_chain_limit k]: a budget of [k] commands at the default
+   limit, scaled to the configured one. *)
+let share_of_chain_limit (k : int) : int =
+  !chain_limit * k / default_chain_limit
+
 (* Same predicate the lowering itself uses — the cost model must agree
    with codegen_helpers on which binops take the 1-command path. *)
 let is_comparison = Codegen_helpers.is_comparison

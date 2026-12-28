@@ -34,10 +34,29 @@ let test_no_entries () =
   let c = parse [ "prog.mcaml" ] in
   Alcotest.(check (list string)) "entries" [] c.Cli.entries
 
+let test_chain_limit () =
+  let get args = (parse args).Cli.chain_limit in
+  let check = Alcotest.(check (option int)) in
+  check "absent" None (get [ "p.mcaml" ]);
+  check "separate" (Some 10000000) (get [ "--chain-limit"; "10000000" ]);
+  check "with =" (Some 5000) (get [ "--chain-limit=5000" ]);
+  Alcotest.(check (option string)) "value is not the input" None
+    (parse [ "--chain-limit"; "5000" ]).Cli.input;
+  List.iter (fun args ->
+    Alcotest.(check bool) (String.concat " " args) true (fails args))
+    [ [ "--chain-limit" ]; [ "--chain-limit"; "0" ]; [ "--chain-limit=-5" ];
+      [ "--chain-limit="; ]; [ "--chain-limit"; "10k" ];
+      [ "--chain-limit=2147483648" ] ];
+  Unix.putenv "MCAML_CHAIN_LIMIT" "7000";
+  Fun.protect ~finally:(fun () -> Unix.putenv "MCAML_CHAIN_LIMIT" "")
+    (fun () -> check "env" (Some 7000) (Cli.env_chain_limit ()));
+  check "empty env" None (Cli.env_chain_limit ())
+
 let suite =
   [ ( "cli",
       [ Alcotest.test_case "options and input" `Quick test_basic;
         Alcotest.test_case "-e value is not the input" `Quick
           test_value_not_positional;
         Alcotest.test_case "malformed options fail" `Quick test_errors;
-        Alcotest.test_case "no entries" `Quick test_no_entries ] ) ]
+        Alcotest.test_case "no entries" `Quick test_no_entries;
+        Alcotest.test_case "--chain-limit" `Quick test_chain_limit ] ) ]
