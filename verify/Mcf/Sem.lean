@@ -494,8 +494,9 @@ structure Init where
 /-! ### Depth-bounded semantics of recursive functions
 
 `mkSt` is an arbitrary non-halted state with `n` slots and `nl` lists and
-an empty effect log; `norm` rebuilds a state in that form (the identity on
-every state execution produces: `step` never changes the lengths). -/
+an empty effect log; `norm` rebuilds a state in that form (`Mcf/Norm.lean`:
+on every state execution produces, only the flag, the log and the result slot
+change; `step` never changes the lengths). -/
 
 @[simp] def mkLs (len0 : Nat → Val) (ih : Nat → Val → Nat → Bool)
     (iv : Nat → Val → Nat → Val) (r : Nat) : Nat → List LSt
@@ -506,21 +507,36 @@ every state execution produces: `step` never changes the lengths). -/
     (iv : Nat → Val → Nat → Val) : St :=
   ⟨initSlots sc 0 n, mkLs len0 ih iv 0 nl, false, []⟩
 
+/-- Slots on entry to a function: the caller's, with nothing returned yet
+    (slot 0, see "Return values"). -/
+def entry (sc : Nat → Val) (k : Nat) : Val := bif k == 0 then 0 else sc k
+
 def norm (n nl : Nat) (s : St) : St :=
-  mkSt n nl (getAt s.sc) (fun r => (getL s.ls r).len) (fun r => (getL s.ls r).has)
+  mkSt n nl (entry (getAt s.sc)) (fun r => (getL s.ls r).len) (fun r => (getL s.ls r).has)
     (fun r => (getL s.ls r).val)
 
 /-- The effect a call past the depth bound of `oracleN` emits. -/
 def depthMarker : String := "<recursion depth exhausted>"
 
+/-- A callee's final state as its caller sees it: exactly `n` slots, and no
+    `halted` flag (`St.sel` keeps the caller's). -/
+def tidy (n : Nat) (r : St) : St := ⟨initSlots (getAt r.sc) 0 n, r.ls, false, r.out⟩
+
+/-- The result of a call that does not happen, or of one past the depth
+    bound (`out` = the depth marker). -/
+def lost (n : Nat) (out : List (Bool × String × List Val)) : St :=
+  ⟨initSlots (fun _ => 0) 0 n, [], false, out⟩
+
 /-- The oracle that runs a recursive function's body `E g` with recursion
-    depth at most `d`. A deeper call changes no state but emits
-    `depthMarker`, so a concrete run (`mcverify eval`) shows that it was
-    cut off. Every terminating execution agrees with `oracleN E d` for all
-    large `d`. -/
+    depth at most `d`. A call that is gated off (`halted` on entry, see
+    `step`'s `.rcall`) does nothing. A call past the bound emits
+    `depthMarker`, so a concrete run (`mcverify eval`) shows that it was cut
+    off; its state is meaningless. Every terminating execution agrees with
+    `oracleN E d` for all large `d`. -/
 def oracleN (n nl : Nat) (E : String → Cmds) : Nat → Oracle
-  | 0 => fun _ s => { s with out := s.out ++ [(true, depthMarker, [])] }
-  | d + 1 => fun g s => runList (oracleN n nl E d) true (E g) (norm n nl s)
+  | 0 => fun _ s => lost n (bif s.halted then [] else [(true, depthMarker, [])])
+  | d + 1 => fun g s => bif s.halted then lost n []
+      else tidy n (runList (oracleN n nl E d) true (E g) (norm n nl s))
 
 /-! ### Observational equality of storage lists (used by `Mcf.Equiv`) -/
 

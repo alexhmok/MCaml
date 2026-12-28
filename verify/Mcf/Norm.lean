@@ -3,7 +3,8 @@ import Mcf.Sem
 /-
   `norm` (Mcf/Sem.lean) rebuilds a callee's entry state from its reads, so
   that `BodyEq`'s arbitrary state `mkSt …` covers it. Here: on every state a
-  run reaches, that only clears the `halted` flag and the effect log, as a
+  run reaches, that only clears the `halted` flag, the effect log and the
+  result slot (0 anyway while a function runs: only `return` writes it), as a
   call does (`oracleN_step`). The reason is that no command changes the
   number of slots or lists.
 -/
@@ -41,13 +42,18 @@ theorem mkLs_getL (pre l : List LSt) :
       List.length_singleton] at this
     simp only [List.length_cons, mkLs, h, this]
 
-theorem norm_eq {n nl : Nat} {s : St} (h : Good n nl s) :
+theorem norm_eq {n nl : Nat} {s : St} (h : Good n nl s) (h0 : getAt s.sc 0 = 0) :
     norm n nl s = ⟨s.sc, s.ls, false, []⟩ := by
   obtain ⟨rfl, rfl⟩ := h
   have h1 := initSlots_getAt [] s.sc
+  have he : entry (getAt s.sc) = getAt s.sc := by
+    funext k
+    cases k with
+    | zero => exact h0.symm
+    | succ _ => rfl
   have h2 := mkLs_getL [] s.ls
   simp only [List.nil_append, List.length_nil] at h1 h2
-  simp only [norm, mkSt, h1, h2]
+  simp only [norm, mkSt, he, h1, h2]
 
 theorem setAt_length (pc : Bool) (l : List Val) (k : Nat) (v : Val) :
     (setAt pc l k v).length = l.length := by
@@ -167,9 +173,35 @@ theorem run_good (O : Oracle) (hn : 0 < n) (p : Cmds) (I : Init) : Good n nl (ru
     | zero => rfl
     | succ _ ih => simp [ih]
 
-theorem oracleN_step (E : String → Cmds) (d : Nat) (g : String) {s : St} (h : Good n nl s) :
+/-- A call that happens, from a state of a run, runs the callee's body on the
+    caller's own slots and lists; its caller gets all of the result but the
+    `halted` flag, which `St.sel` would drop anyway (`sel_halted`). -/
+theorem oracleN_step (hn : 0 < n) (E : String → Cmds) (d : Nat) (g : String) {s : St}
+    (h : Good n nl s) (hs : s.halted = false)
+    (h0 : getAt s.sc 0 = 0) :
     oracleN n nl E (d + 1) g s =
-      runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩ := by
-  simp only [oracleN, norm_eq h]
+      St.haltedTo false (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩) := by
+  have hg : Good n nl (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩) :=
+    runList_good _ hn _ _ _ h
+  have h1 := initSlots_getAt [] (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩).sc
+  simp only [List.nil_append, List.length_nil, hg.1] at h1
+  simp only [oracleN, hs, Bool.cond_false, norm_eq h h0, tidy, h1, St.haltedTo]
+
+theorem sel_halted (pc b : Bool) (r s : St) : St.sel pc (St.haltedTo b r) s = St.sel pc r s := rfl
+
+theorem selSc_false (rs : List Val) (i : Nat) (l : List Val) : selSc false rs i l = l := by
+  induction l generalizing i with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+theorem selLs_false (rs : List LSt) (i : Nat) (l : List LSt) : selLs false rs i l = l := by
+  induction l generalizing i with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+/-- A call that is gated off leaves its caller's state alone. -/
+theorem oracleN_gated (E : String → Cmds) (d : Nat) (g : String) (s s' : St)
+    (h : s'.halted = true) : St.sel false (oracleN n nl E d g s') s = s := by
+  cases d <;> simp [oracleN, h, lost, St.sel, selSc_false, selLs_false]
 
 end Mcf

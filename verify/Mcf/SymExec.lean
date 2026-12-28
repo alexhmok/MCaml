@@ -1,6 +1,8 @@
 import Lean
 import Std.Tactic.BVDecide
 import Mcf.Sem
+import Mcf.Attr
+import Mcf.Dead
 
 /-!
 `mc_symexec`: step-wise symbolic execution with SSA-style sharing.
@@ -315,13 +317,30 @@ simproc_decl addLitP ((_ : BitVec 32) + (_ : BitVec 32)) := fun e => do
   let z := toExpr (BitVec.ofNat 32 (a.toNat + b.toNat))
   return .done { expr := z, proof? := some (mkApp4 (mkConst ``add_lit_p) x y z (← mkEqRefl (mkConst ``true))) }
 
+/-! Oracle calls (Mcf/Dead.lean), with proof terms for the same reason. -/
+theorem wrap_app (n : Nat) (D : Dead) (O : Oracle) (J : Junk) (g : String) (s : St) :
+    wrap n D O J g s = blend n (D g).2 (O g (dull (D g).1 s)) (J g s) := by rw [wrap]
+theorem dull_mk (I : List Nat) (a b c d) :
+    dull I ⟨a, b, c, d⟩ = ⟨maskSc c I 0 a, b, c, []⟩ := by rw [dull]
+theorem hide_mk (n : Nat) (U : List Nat) (a b c d) :
+    hide n U ⟨a, b, c, d⟩ = ⟨initSlots (fun k => bif memN U k then 0 else getAt a k) 0 n, b, false, d⟩ := by
+  rw [hide]
+theorem blend_sc (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) (k : Nat) (h : k < n) :
+    getAt (blend n U r j).sc k = bif memN U k then j k else getAt r.sc k := by
+  simp only [blend]; rw [getAt_initSlots _ 0 n k h, Nat.zero_add]
+theorem blend_ls (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) :
+    (blend n U r j).ls = r.ls := by rw [blend]
+theorem blend_out (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) :
+    (blend n U r j).out = r.out := by rw [blend]
+
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
 syntax "mc_step_simp" : tactic
 macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
       simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
         applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, bindArgs, fdiv, fmod, St.sel, selSc, selLs, St.haltedTo_mk, St.orHalted_mk, St.keepRet_mk,
+        applyStores, bindArgs, fdiv, fmod, wrap_app, mc_dead, dull_mk, maskSc, memN,
+        blend_sc, blend_ls, blend_out, Nat.reduceLT, St.sel, selSc, selLs, St.haltedTo_mk, St.orHalted_mk, St.keepRet_mk,
         sread, swrite, pathExists, locIdx, locOk, normIdx, nidx, inRange,
         LSt.write, LSt.wfield, LSt.append, LSt.del, LSt.reset, Elt.has, Elt.val,
         lookupF, Lit.toElt, litHas, litVal, List.map_cons, List.map_nil, List.length_cons,
@@ -657,7 +676,7 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
         if d.isImplementationDetail then continue
         let t ← instantiateMVars d.type
         if let some (_, lhs, rhs) := t.eq? then
-          if rhs.isFVar && isOracleApp lhs && !lhs.containsFVar rhs.fvarId! then
+          if rhs.isFVar && isOracleApp lhs && (← inferType rhs).isConstOf ``St && !lhs.containsFVar rhs.fvarId! then
             out := out.push (d.fvarId, lhs, rhs)
       return out
     let mut found : Option (FVarId × FVarId × Lean.Expr) := none
@@ -779,6 +798,38 @@ def oracleCongr (secs : Nat) : TacticM Unit := do
           pure g3
       replaceMainGoal [g']
 
+/-- Drop the defining equations of junk (`J g s = v`): `v` is arbitrary, and
+    the equation would keep the whole entry state in its cone. -/
+def dropJunk : TacticM Unit := withMainContext do
+  let mut hs := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? then
+      if rhs.isFVar && isOracleApp lhs && !(← inferType rhs).isConstOf ``St then
+        hs := hs.push d.fvarId
+  replaceMainGoal [← (← getMainGoal).tryClearMany hs]
+
+theorem gate_congr {p q : Bool} (h : p = q) (l : List (Bool × String × List Val)) :
+    (l.map fun e => (p && e.1, e.2)) = l.map fun e => (q && e.1, e.2) := by rw [h]
+
+/-- Compare effect lists piecewise: `xs ++ ys`, `e :: es` and an opaque
+    callee's effects under two path conditions. -/
+partial def splitEffects (g : MVarId) : MetaM (List MVarId) := g.withContext do
+  let t ← instantiateMVars (← g.getType)
+  let some (ty, a, b) := t.eq? | return [g]
+  unless ty.isAppOf ``List || ty.isAppOf ``Prod do return [g]
+  if a == b then g.assign (← mkEqRefl a); return []
+  if (a.isAppOf ``List.map && b.isAppOf ``List.map) then
+    try return ← g.apply (mkConst ``gate_congr) catch _ => return [g]
+  let same := fun (c : Name) (n : Nat) => a.isAppOfArity c n && b.isAppOfArity c n
+  if same ``HAppend.hAppend 6 || same ``List.cons 3 || same ``Prod.mk 4 then
+    let n := a.getAppNumArgs
+    let h1 ← mkFreshExprSyntheticOpaqueMVar (← mkEq (a.getArg! (n - 2)) (b.getArg! (n - 2)))
+    let h2 ← mkFreshExprSyntheticOpaqueMVar (← mkEq (a.getArg! (n - 1)) (b.getArg! (n - 1)))
+    g.assign (← mkCongr (← mkCongrArg a.appFn!.appFn! h1) h2)
+    return (← splitEffects h1.mvarId!) ++ (← splitEffects h2.mvarId!)
+  return [g]
+
 /-- Close `True` or `a = a` (syntactically equal sides; no unfolding). -/
 def closeSyntactic (g : MVarId) : MetaM Bool := g.withContext do
   let t ← instantiateMVars (← g.getType)
@@ -790,6 +841,7 @@ def closeSyntactic (g : MVarId) : MetaM Bool := g.withContext do
 /-- Finish: unfold list reads, simplify the residual goal, add Ackermann
     facts for the initial-storage reads. Leaves a goal for `bv_decide`. -/
 elab "mc_finish" : tactic => do
+  dropJunk
   -- 0. Effect lists were named while stepping: compare them entry by entry.
   substOutLists
   -- 1. Unfold reads everywhere except inside the pointwise equations.
@@ -862,7 +914,7 @@ elab "mc_finish" : tactic => do
   --    to compile past a few thousand hypotheses.
   splitGoal
   dbgLog "finish: split"
-  let gs ← getGoals
+  let gs := (← (← getGoals).mapM fun g => (splitEffects g : MetaM _)).flatten
   let mut out := #[]
   let hc : HypCache ← IO.mkRef {}
   dbgLog s!"finish: {gs.length} goals"

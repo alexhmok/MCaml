@@ -438,4 +438,35 @@ def obsSlots (f : String) (t : Parse.Tab) (ref : Cmds) (bs : Bodies) : List Nat 
     !isScratch n || (n == "$arr_result" && own.contains i) ||
       (shared && !n.startsWith "$macro:" && !n.startsWith "@mcaml:tmp/")
 
+/-! ### Dead slots of recursive functions (a guess, not trusted) -/
+
+/-- For Mcf/Dead.lean: the scratch slots each function in `bs` that reaches a
+    changed body may leave different (`U`), and those whose entry values it
+    ignores (`I ⊆ U`). A wrong guess fails the proof. -/
+def guessDead (t : Parse.Tab) (bs : Bodies) : List (String × List Nat × List Nat) :=
+  let er := sideOf true bs
+  let ec := sideOf false bs
+  let n := t.slots.size
+  let both := fun (f : Bool → List Nat) => (f true ++ f false).eraseDups
+  let side := fun (b : Bool) => if b then er else ec
+  let clob := fun (b : Bool) g => (total (side b) (side b g)).1.writes
+  let changed := fun g => ((total er (er g)).2 ++ (total ec (ec g)).2 ++ [g]).any fun g' =>
+    !decide (er g' = ec g')
+  let own := bs.map fun (g, _) =>
+    (g, both fun b => ((runWalk n (clob b) (side b g)).reads.map fun (e : Ev) => e.slot),
+      both fun b => (useOf true (side b g)).writes)
+  -- Live on entry: read before written, here or in a callee.
+  let step := fun (live : List (String × List Nat)) => own.map fun (g, rd, wr) =>
+    let calls := (useOf true (er g)).calls ++ (useOf true (ec g)).calls
+    let below := calls.flatMap fun c => ((live.find? fun (p : String × List Nat) => p.1 == c).map Prod.snd).getD []
+    (g, (rd ++ below.filter (!wr.contains ·)).eraseDups)
+  let live := (List.range bs.length).foldl (fun l _ => step l) ([] : List (String × List Nat))
+  (own.filter (changed ·.1)).map fun (g, rd, wr) =>
+    let mine := if sharesFrame g t (er g) bs then rd ++ wr
+      else wr.filter (t.slots[·]! == "$arr_result")
+    let u := (both fun b => clob b g).filter fun k =>
+      isScratch t.slots[k]! && !mine.contains k
+    let lv := ((live.find? fun (p : String × List Nat) => p.1 == g).map Prod.snd).getD []
+    (g, u.filter (!lv.contains ·), u)
+
 end Mcf.Scan

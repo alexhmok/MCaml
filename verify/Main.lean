@@ -112,15 +112,10 @@ def cmdSlots (dir fn : String) : IO UInt32 := do
   | .error e => unsupported e
   | .ok (_, t, _) => t.slots.forM IO.println; t.roots.forM (IO.println ∘ rootToken); return 0
 
-/-- `oracleN` for concrete runs, except that a gated-off call (input
-    `halted`, see `step`'s `.rcall`) returns at once. `oracleN` runs it to
-    the depth bound and `St.sel` then discards everything it computed but
-    its masked (`false`-flagged) effects, which `eval` does not print; so
-    the output is the same, without the cost: a gated-off recursive call
-    always recurses (its guard is false), 2^depth calls for `fib`. -/
+/-- `oracleN`, without building the slot list of a result nobody reads. -/
 partial def evalOracle (n nl : Nat) (E : String → Cmds) (d : Nat) (g : String) (s : St) : St :=
   if s.halted then s
-  else if d == 0 then { s with out := s.out ++ [(true, depthMarker, [])] }
+  else if d == 0 then { s with out := [(true, depthMarker, [])] }
   else runList (evalOracle n nl E (d - 1)) true (E g) (norm n nl s)
 
 def cmdEval (dir fn : String) : IO UInt32 := do
@@ -214,11 +209,22 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       Print.chain s!"rb{i}" rb ++ (if same i then [] else Print.chain s!"cb{i}" cb)
     let bodiesLit := "[" ++ ", ".intercalate ((List.range nb).map fun i =>
       s!"({bodies[i]!.1.quote}, rb{i}_0, {cname i})") ++ "]"
+    -- `MCF_DEAD=1`: recursive functions may leave their scratch slots
+    -- different (`mcequiv.py` retries that way).
+    let ds := if (← IO.getEnv "MCF_DEAD") == some "1" then Scan.guessDead t bodies else []
+    let D := deadOf bodies ds
+    let deadThm := if nb == 0 then "" else
+      "theorem deads : " ++ " ∧ ".intercalate ((List.range nb).map fun i =>
+        s!"dead {bodies[i]!.1.quote} = {reprStr (D bodies[i]!.1)}") ++ " := by\n  native_decide\n" ++
+      "\n".intercalate ((List.range nb).map fun i =>
+        s!"@[mc_dead] theorem dead{i} : dead {bodies[i]!.1.quote} = {reprStr (D bodies[i]!.1)} := deads" ++
+        String.join (List.replicate i ".2") ++ (if i + 1 == nb then "" else ".1"))
+    let self := fun i => same i && strict D bodies[i]!.1 && callsAllL (strict D) bodies[i]!.2.1
     let bodyThms := (List.range nb).map fun i =>
-      if same i then
-        s!"theorem body{i} : BodyEq {t.slots.size} {t.roots.size} rb{i}_0 rb{i}_0 :=\n  fun _ _ _ _ _ => rfl\n"
-      else
-        s!"theorem body{i} : BodyEq {t.slots.size} {t.roots.size} rb{i}_0 cb{i}_0 := by\n  mc_body [Cmds.ofList] {budget}\n"
+      let g := bodies[i]!.1.quote
+      s!"theorem body{i} : BodyRel {t.slots.size} {t.roots.size} dead (dead {g}).1 (dead {g}).2 rb{i}_0 {cname i} := by\n  rw [dead{i}]\n" ++
+      if self i then "  exact bodyRel_self (by native_decide)\n"
+      else s!"  mc_body [Cmds.ofList] {budget}\n"
     let bodiesOkPf := if nb == 0 then
         "  intro b hb\n  simp only [bodies, List.mem_nil_iff] at hb"
       else
@@ -266,6 +272,10 @@ def tab : Parse.Tab := \{ slots := {strArr t.slots}, roots := {strArr t.roots}, 
 @[simp] def flds : List Nat := {flds}
 /-- Recursive functions: (name, reference body, candidate body). -/
 def bodies : List (String × Cmds × Cmds) := {bodiesLit}
+/-- Their dead slots (Mcf/Dead.lean): ignored on entry, arbitrary on exit. -/
+def ds : List (String × List Nat × List Nat) := {reprStr ds}
+def dead : Dead := deadOf bodies ds
+{deadThm}
 
 /-- Everything the parser/resolver must produce, checked in ONE
     `native_decide` (each one compiles code). -/
@@ -276,15 +286,15 @@ theorem checks : Parse.resolvePair {modular} refFiles candFiles {fn.quote} = .ok
     tab.slots.size = {n} ∧ tab.roots.size = {nl} := by
   native_decide
 
-theorem equiv : EquivSpec {n} {nl} ref cand obs consts roots flds := by
+theorem equiv : EquivSpec {n} {nl} dead ref cand obs consts roots flds := by
   {tac}
 
 {"\n".intercalate bodyThms}
-theorem bodiesOk : ∀ b ∈ bodies, BodyEq {n} {nl} b.2.1 b.2.2 := by
+theorem bodiesOk : BodiesOk {n} {nl} bodies dead := by
 {bodiesOkPf}
 
 theorem verified : Verified refFiles candFiles {fn.quote} :=
-  ⟨{modular}, ref, cand, tab, obs, consts, roots, flds, bodies, checks.1, checks.2.1, checks.2.2.1,
+  ⟨{modular}, ref, cand, tab, obs, consts, roots, flds, bodies, ds, checks.1, checks.2.1, checks.2.2.1,
     checks.2.2.2.1, checks.2.2.2.2.1, checks.2.2.2.2.2.1,
     by rw [checks.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2]; exact equiv,
     by rw [checks.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2]; exact bodiesOk⟩
