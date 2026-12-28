@@ -1,4 +1,4 @@
-(* MCAML_YIELD_UNWIND=1 (prototype): pause at any call depth by
+(* The tick scheduler (default): pause at any call depth by
    unwinding to the scheduler and resuming from continuation files. *)
 val enabled : unit -> bool
 val runtime_names : string list

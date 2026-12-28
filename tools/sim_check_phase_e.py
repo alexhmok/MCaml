@@ -161,10 +161,10 @@ def main() -> int:
                   # its __body after a preheader split)
                   and f not in (fn + "__yield.mcfunction",
                                 fn + "__body__yield.mcfunction")
-                  # MCAML_YIELD_UNWIND=1 continuation segments (__s/__k),
+                  # scheduler continuation segments (__s/__k),
                   # wrappers (__w), entry moves (__e), loop copies (__u)
                   and not re.fullmatch(re.escape(fn) + r"(__body)?"
-                                       r"(__(?:[skweu]\d+|yield))+\.mcfunction",
+                                       r"(__(?:[skweub]\d+|yield))+\.mcfunction",
                                        f)]
         if clones:
             print(f"FAIL: polymorphic {fn} has unexpected clones: {clones}")

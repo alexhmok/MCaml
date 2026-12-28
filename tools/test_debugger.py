@@ -202,7 +202,7 @@ def main() -> int:
         # lands on line 46's last command (driver's copy of sum_to's
         # result), read from the build: its slot depends on the calling
         # convention (MCAML_NO_CALL_WINDOWS=1 vs slot windows).
-        # Under MCAML_YIELD_UNWIND=1 driver's lines after its first call
+        # Under the scheduler driver's lines after its first call
         # to a loop live in its segments (driver__s<N>), in chain order.
         files_ta = layout.files(ta)
         logical = list(drv)
@@ -217,7 +217,7 @@ def main() -> int:
         out = drive(ta, ["driver", "5"], [
             "break 35", "run", "c", "print n", "rc", "bt", "print n",
             "rs", "rs", "rsi", "rn", "rn", "c", "print n", "quit"])
-        # stepi names the physical file. Under MCAML_YIELD_UNWIND=1 the
+        # stepi names the physical file. Under the scheduler the
         # lines after driver's call to a loop live in its segment
         # (driver__s0, or driver/s0 when nested): same frame, other file.
         rsi_line = "driver: " + ret_copy

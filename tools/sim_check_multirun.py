@@ -27,8 +27,8 @@ def guard_limit(build_dir: str) -> int:
     """Parse the per-loop iteration limit out of msum's guard line. The
     guard sits in the file every iteration re-enters: msum itself,
     msum__body when LICM gave msum a preheader wrapper, or msum__e0 when
-    MCAML_YIELD_UNWIND=1 moved a loop entry behind its busy guard. Under
-    MCAML_YIELD_UNWIND=1 the limit is the global budget / msum's
+    The scheduler moved a loop entry behind its busy guard. Under
+    the scheduler the limit is the global budget / msum's
     per-iteration checkpoint cost: there the stale state to guard
     against is a budget left over by run 1."""
     files = layout.files(build_dir)

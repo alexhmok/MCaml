@@ -1,4 +1,4 @@
-(* test_yield_unwind.mcaml — MCAML_YIELD_UNWIND=1 regression program
+(* test_yield_unwind.mcaml — Tick scheduler regression program
    (tools/test_yield_unwind.py compiles it with a tiny tick budget so
    every loop pauses, at every call depth, and replays the schedule).
    Each entry point mixes loops with work that must happen AFTER a

@@ -136,7 +136,7 @@ def main() -> int:
     w = sim.World()
     sim.run_function(w, "__globals_init")
     sim.run_function(w, "run_stress2")
-    # MCAML_YIELD_UNWIND=1: a suite longer than the tick budget pauses and
+    # The scheduler: a suite longer than the tick budget pauses and
     # finishes on later ticks (the server's scheduler runs __resume).
     ticks = 0
     while any(f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled) \

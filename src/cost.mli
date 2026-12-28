@@ -7,3 +7,20 @@ val estimate_func : Cfg.cfg_func -> int
 val chain_limit : int ref
 (* A budget given for the default limit, scaled to [chain_limit]. *)
 val share_of_chain_limit : int -> int
+
+(* Command-text scanning (yield_unwind's parsing uses it too). *)
+val find_from : string -> string -> int -> int option
+val contains : string -> string -> bool
+val fn_prefix : string
+val is_name_char : char -> bool
+(* Every `function mcaml:NAME` in a command, with "is it scheduled". *)
+val refs : string -> (string * bool) list
+
+(* Vanilla's chain cost of one line, every guard assumed to pass, the
+   lines of the functions it calls excluded. *)
+val cmd_cost : string -> int
+(* [cost_table files ~stop]: the same summed over lines, callees'
+   lines included except those of files in [stop]. *)
+val cost_table :
+  ?mult:(string -> int) -> (string, string list) Hashtbl.t ->
+  stop:(string -> bool) -> string list -> int

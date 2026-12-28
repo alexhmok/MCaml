@@ -207,7 +207,7 @@ def run_algo(start, step, cap=500):
     sim.run_function(w, start)
     ticks = 0                       # step calls (one logical step each)
     while True:
-        # MCAML_YIELD_UNWIND=1: a step longer than the tick budget pauses;
+        # The scheduler: a step longer than the tick budget pauses;
         # the server's scheduler runs __resume (flat or rt/__resume) until
         # it finishes, and only then is the next step called (a call while
         # paused is refused).

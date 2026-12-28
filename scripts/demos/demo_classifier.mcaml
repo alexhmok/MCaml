@@ -22,29 +22,20 @@
 
      - Measured expansion (counting inline commands in every
        monomorphized clone reachable from the for-helper's body):
-       ~1700 Minecraft commands per iteration. The default
-       MCAML_LOOP_ITER_LIMIT=1024 would therefore pack ~1.7 million
-       commands into a single tick — ~26x the 65 536 per-tick chain
-       ceiling a single /function invocation can execute.
+       ~1700 Minecraft commands per iteration, far too many for all 500
+       iterations to fit one tick under vanilla's 65 536-command chain
+       limit.
 
-     - The compiler's Phase-5 tick_guard prepends a per-iteration budget
-       guard to every TCO'd self-loop entry, yielding via `schedule … 1t`
-       + `return 0` once the counter hits LOOP_ITER_LIMIT. Next tick the
-       scheduled continuation resumes with the loop's in-flight params
-       (because params live on the [vars] scoreboard and scoreboard state
-       persists across ticks). To fit under the 65k/tick ceiling on this
-       particular loop, compile with a tighter bound:
+     - The default build handles that: the tick scheduler pauses the loop
+       when the tick's budget is spent and resumes it on the next tick
+       (about 14 ticks in all; tools/sim_check_ticks.py pins it). No
+       flags are needed:
 
-         MCAML_LOOP_ITER_LIMIT=30 ./mcaml -o build < demo_classifier.mcaml
-
-       30 iters * ~1700 commands ≈ 51 000 commands per tick, safely under
-       the Minecraft ceiling. With 500 iterations total the loop spans
-       ~17 ticks. Bump to 60 iters/tick for faster throughput if your
-       server can sustain it.
+         ./mcaml -o build < demo_classifier.mcaml
 
      - tick_split (Phase 4) is wired in too but doesn't fire on this
        program: the heavy work lives behind the for-helper's tail
-       recursion, which tick_guard owns. tick_split only fans out
+       recursion, which pauses on its own. tick_split only fans out
        straight-line .mcfunction files that exceed MCAML_TICK_BUDGET
        (default 50 000); the largest file here is ~130 lines.
 
@@ -165,8 +156,8 @@ fun main(x: int): int =
 
   (* Batch loop. 500 iterations × 4 samples × (1 preprocess + 3 dots) =
      6000 full primitive pipelines per run, well above any single-tick
-     command budget. See the header comment for the recommended
-     MCAML_LOOP_ITER_LIMIT. *)
+     command budget: the scheduler spreads the loop over several ticks
+     (see the header comment). *)
   for iter = 0 to 500 do
     (* --- sample 0, scale = 2 --- *)
     let a0 = score_one(sample0, bias, 2, w_a) in
