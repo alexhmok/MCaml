@@ -259,8 +259,42 @@ def check_build(work, split, fails):
     fails += busy_case(work)
 
 
+def chain_limit_case(fails):
+    """--chain-limit drives the scheduler: at 328 the two budgets are
+    300 and 250 (60000/65536 and 50000/65536 of it), so the build equals
+    one with those budgets given explicitly, and differs from default."""
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith(("MCAML_LOOP_ITER_LIMIT", "MCAML_NO_TICK",
+                                 "MCAML_TICK_", "MCAML_CHAIN_LIMIT"))}
+    base["MCAML_YIELD_UNWIND"] = "1"
+
+    def build(args, env):
+        with tempfile.TemporaryDirectory(prefix="mcaml_yu_") as d:
+            subprocess.run([os.path.join(REPO, "mcaml"), *args,
+                            "scripts/tests/test_yield_unwind.mcaml", "-o", d],
+                           cwd=REPO, env={**base, **env}, check=True,
+                           capture_output=True)
+            out = {}
+            for root, _, names in os.walk(d):
+                for n in names:
+                    f = os.path.join(root, n)
+                    with open(f, "rb") as h:
+                        out[os.path.relpath(f, d)] = h.read()
+            return out
+
+    limited = build(["--chain-limit", "328"], {})
+    if limited != build([], {"MCAML_TICK_COMMANDS": "300",
+                             "MCAML_TICK_BUDGET": "250"}):
+        fails.append("--chain-limit 328 differs from budgets 300/250")
+    elif limited == build([], {}):
+        fails.append("--chain-limit 328 changed nothing")
+    else:
+        print("  ok --chain-limit 328 gives budgets 300/250")
+
+
 def main() -> int:
     fails = []
+    chain_limit_case(fails)
     # Second build: tick_split cuts as checkpoints. Before them a cut
     # returned one level: poly_user(12345) gave -1696015386, not 895469709.
     for split in (None, 4):
