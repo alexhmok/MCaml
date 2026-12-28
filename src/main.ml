@@ -147,7 +147,8 @@ let per_def_errors (phase : def -> 'a) (defs : def list) : 'a list =
    #minecraft:load; a user-defined `init` would silently clobber it. *)
 let check_reserved_names program =
   List.iter (function
-    | Fun ("init", _, _, _) ->
+    | Fun ("init" as n, _, _, _) ->
+        Srcloc.at_name n @@ fun () ->
         failwith "mcaml: function name 'init' is reserved by the datapack packager"
     | _ -> ()
   ) program
@@ -160,8 +161,11 @@ let check_reserved_names program =
 let register_type_decls program =
   List.iter (function
     | TypeDecl (name, params, ctors) ->
-        Typing.register_type_decl name params ctors
-    | RecordDecl (name, fields) -> Typing.register_record_decl name fields
+        Srcloc.at_name name (fun () ->
+          Typing.register_type_decl name params ctors)
+    | RecordDecl (name, fields) ->
+        Srcloc.at_name name (fun () ->
+          Typing.register_record_decl name fields)
     | _ -> ()
   ) program
 
@@ -478,6 +482,7 @@ let compute_entry_info fn_table closure_layout
             | Cfg.IRegionEnter _ | Cfg.IRegionExit _ -> true
             | _ -> false) b.Cfg.instrs) cfg.Cfg.blocks
       in
+      Srcloc.at_site ("region in " ^ name) @@ fun () ->
       if contains_region && Srcloc.is_lifted name then
         (* A for-loop body or lambda is compiled to a helper that its
            enclosing function calls — directly, or through the apply
@@ -908,20 +913,40 @@ let resolve_entries ~user_funs ~top_file ~requested fn_table : string list =
   ) requested;
   requested
 
+(* The user function a file was generated for. The scheduler's own
+   continuations (`f__s2`, …) are not registered: try shorter prefixes. *)
+let rec source_function (file : string) : string option =
+  match Layout.owner file with
+  | Some f -> Some (Srcloc.user_fun f)
+  | None ->
+      let rec cut i =
+        if i <= 0 then None
+        else if file.[i] = '_' && file.[i - 1] = '_' then
+          source_function (String.sub file 0 (i - 1))
+        else cut (i - 1) in
+      cut (String.length file - 1)
+
 (* ---- driver ---- *)
 
 let () =
-  let cli, env_entries =
+  let cli, env_entries, warn =
     try
       let cli = Cli.parse (List.tl (Array.to_list Sys.argv)) in
       (match cli.Cli.chain_limit with
        | Some n -> Cost.chain_limit := n
        | None -> Option.iter (( := ) Cost.chain_limit) (Cli.env_chain_limit ()));
-      (cli, Cli.env_entries ())
+      let warn =
+        Option.fold ~none:Warn.default_config
+          ~some:(Warn.configure "MCAML_WARN" Warn.default_config)
+          (Sys.getenv_opt "MCAML_WARN") in
+      let warn =
+        List.fold_left (Warn.configure "-w") warn cli.Cli.warnings in
+      (cli, Cli.env_entries (), warn)
     with Failure m -> Printf.eprintf "%s\n" m; exit 2
   in
   let out_dir = out_dir_of cli in
   let input_file = cli.Cli.input in
+  let top_file = Option.value input_file ~default:"<stdin>" in
   ensure_dir out_dir;
   let lexbuf_ref = ref (Lexing.from_string "") in
   let lex_loc () = Some (Srcloc.of_lexpos (!lexbuf_ref).Lexing.lex_start_p) in
@@ -947,7 +972,7 @@ let () =
     Srcloc.set_line_map line_map;
     lexbuf_ref := Lexing.from_string source;
     let lexbuf = !lexbuf_ref in
-    let program = Parser.prog Lexer.read lexbuf in
+    let program = Parser.prog Token_locs.read lexbuf in
     (* MCAML_NO_LOCS=1: drop every Ast.Loc right after parsing. Locations
        are diagnostics-only, so this must not change a single emitted
        byte; verify_canary.py compiles each suite both ways and fails
@@ -955,10 +980,11 @@ let () =
        forgot to see through a Loc wrapper. *)
     let program =
       if Sys.getenv_opt "MCAML_NO_LOCS" = Some "1"
-      then List.map Ast.strip_locs_def program
+      then (Srcloc.forget_names (); List.map Ast.strip_locs_def program)
       else program
     in
     check_reserved_names program;
+    let parsed = program in
     let user_funs =
       List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
         program
@@ -1007,9 +1033,11 @@ let () =
     (* 4a: entry set -> reachable functions (None = keep everything). *)
     let entries =
       resolve_entries ~user_funs
-        ~top_file:(Option.value input_file ~default:"<stdin>")
+        ~top_file
         ~requested:(env_entries @ cli.Cli.entries) fn_table
     in
+    Warn.(report warn ~top_file
+            (check_names parsed @ check_definitions ~entries parsed));
     let live =
       if entries = [] then None
       else Some (Dfe.reachable_functions fn_table entries)
@@ -1108,6 +1136,8 @@ let () =
         let fs = Yield_unwind.rewrite ~public_targets ~public_entries final_files in
         Layout.register_shared
           (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
+        Warn.(report warn ~top_file
+                (check_executor ~owner:source_function parsed fs));
         fs
       end
     in

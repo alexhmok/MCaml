@@ -28,7 +28,8 @@ open Ast
    source is ASCII in practice). *)
 type range = { l0 : int; c0 : int; l1 : int; c1 : int }
 
-type diagnostic = { range : range; message : string }
+type severity = Error | Warning
+type diagnostic = { range : range; message : string; severity : severity }
 
 type occurrence = {
   orange : range;
@@ -86,27 +87,17 @@ let diag lines ~path (loc : Srcloc.t option) (msg : string) : diagnostic =
   match loc with
   | Some l ->
       (match range_at lines ~path l with
-       | Some r -> { range = r; message = msg }
+       | Some r -> { range = r; message = msg; severity = Error }
        | None ->
            { range = whole_first_line lines;
-             message = Srcloc.to_string l ^ ": " ^ msg })
-  | None -> { range = whole_first_line lines; message = msg }
+             message = Srcloc.to_string l ^ ": " ^ msg;
+             severity = Error })
+  | None ->
+      { range = whole_first_line lines; message = msg; severity = Error }
 
 (* ---- identifier positions (physical string identity) ----------------- *)
 
-(* content -> (string object, location) for every ID token lexed. *)
-let id_table : (string, (string * Srcloc.t) list) Hashtbl.t =
-  Hashtbl.create 256
-
-let record_id (s : string) (p : Lexing.position) =
-  let prev = try Hashtbl.find id_table s with Not_found -> [] in
-  Hashtbl.replace id_table s ((s, Srcloc.of_lexpos p) :: prev)
-
-let loc_of_id (s : string) : Srcloc.t option =
-  match Hashtbl.find_opt id_table s with
-  | None -> None
-  | Some l ->
-      Option.map snd (List.find_opt (fun (s', _) -> s' == s) l)
+let loc_of_id = Srcloc.loc_of_name
 
 (* ---- the side-by-side walk -------------------------------------------- *)
 
@@ -128,22 +119,7 @@ let note w ~binder (src : string) (alpha : string) =
            w.occs <- { orange = r; alpha; binder } :: w.occs
        | None -> ())
 
-(* Direct subexpressions, for the constructors with no binder. *)
-let children (e : expr) : expr list =
-  match e with
-  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
-  | Command _ | Unit | Nil -> []
-  | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
-    -> [a; b]
-  | If (a, b, c) | Index2 (a, b, c) | IndexSet1 (a, b, c) -> [a; b; c]
-  | IndexSet2 (a, b, c, d) -> [a; b; c; d]
-  | Let (_, a, b) -> [a; b]
-  | App (_, es) | Array es | Tuple es | Closure (_, es) -> es
-  | Ref a | Deref a | Region (_, a) | Field (a, _) | Loc (_, a)
-  | Lambda (_, a) -> [a]
-  | For (_, a, b, c) -> [a; b; c]
-  | Record fs -> List.map snd fs
-  | Match (a, arms) -> a :: List.map snd arms
+let children = Ast.sub_exprs
 
 let rec zip_pat w (p : pattern) (q : pattern) =
   match p, q with
@@ -218,7 +194,6 @@ let register_globals toplevel_loc program =
 
 let analyze ~(path : string) (text : string) : t =
   reset ();
-  Hashtbl.reset id_table;
   let lines = lines_of text in
   let types : (string, string) Hashtbl.t = Hashtbl.create 64 in
   let toplevel : (string, string * range) Hashtbl.t = Hashtbl.create 16 in
@@ -268,14 +243,7 @@ let analyze ~(path : string) (text : string) : t =
       Srcloc.set_line_map line_map;
       Srcloc.set_default_file path;
       lexbuf := Lexing.from_string source;
-      let read lb =
-        let tok = Lexer.read lb in
-        (match tok with
-         | Parser.ID s -> record_id s lb.Lexing.lex_start_p
-         | _ -> ());
-        tok
-      in
-      let parsed = Parser.prog read !lexbuf in
+      let parsed = Parser.prog Token_locs.read !lexbuf in
       List.iter (function
         | Fun ("init", _, _, _) ->
             failwith
@@ -314,7 +282,13 @@ let analyze ~(path : string) (text : string) : t =
       in
       Knormal.seed_ref_env program;
       List.iter (fun d -> ignore (Codegen.compile_def_to_cfg d)) program;
-      []
+      (* Warnings that need no whole-program pass, once it all compiles
+         (lost-executor and unused-definition only come from ./mcaml). *)
+      Warn.check_names parsed
+      |> Warn.select Warn.default_config ~top_file:path
+      |> List.map (fun w ->
+           { (diag lines ~path w.Warn.loc (Warn.to_string w))
+             with severity = Warning })
     with
     | Lexer.SyntaxError m -> [diag lines ~path (lex_loc ()) ("Lexer: " ^ m)]
     | Parser.Error ->

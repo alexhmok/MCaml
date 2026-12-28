@@ -17,6 +17,14 @@ let compile_def_to_cfg (d : def) : Cfg.cfg_func option =
   match d with
   | Val _ | TypeDecl _ | RecordDecl _ -> None
   | Fun (name, params, _, body) ->
+      (* for the errors only the CFG passes can raise *)
+      Srcloc.note_site ("region in " ^ name)
+        (Ast.find_loc (function Region _ -> true | _ -> false) body);
+      Srcloc.note_site ("array_make in " ^ name)
+        (Ast.find_loc (function
+           | App ("array_make", [n; _]) ->
+               (match strip_loc n with Int _ -> false | _ -> true)
+           | _ -> false) body);
       let norm = Knormal.normalize_fun params body in
       let optimized = Tco.optimize_tail name norm in
       Some (Cfg_build.of_kexpr name params optimized)

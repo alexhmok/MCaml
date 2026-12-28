@@ -219,7 +219,7 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
       let k = b.region_depth in
       if k > 3 then
         failwith
-          "region (fun () -> ...) blocks can be nested at most 4 deep";
+          "internal error: region nesting limit missed by knormal";
       (* [region_dest] is the ambient let-binder the knormal pass
          captured on KRegion — preferred over the cfg_build [~dest]
          parameter because an enclosing KSeq (produced by a flattened

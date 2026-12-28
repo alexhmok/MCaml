@@ -22,6 +22,20 @@ val current : t option ref
    an inner [with_loc] already did. *)
 val with_loc : t -> (unit -> 'a) -> 'a
 
+(* Positions of name and string tokens, by physical identity of the
+   token's string (see srcloc.ml). [rename_use ~src name] is [name] as a
+   new string at [src]'s position; [at_name s f] is [with_loc] at [s]'s
+   position when it has one. *)
+val note_name : string -> t -> unit
+val loc_of_name : string -> t option
+val rename_use : src:string -> string -> string
+val at_name : string -> (unit -> 'a) -> 'a
+(* Positions for errors found after lowering, by surviving name (first
+   one noted wins). *)
+val note_site : string -> t option -> unit
+val at_site : string -> (unit -> 'a) -> 'a
+val forget_names : unit -> unit
+
 (* Location recorded for this exact (physically equal) exception value. *)
 val loc_of_exn : exn -> t option
 

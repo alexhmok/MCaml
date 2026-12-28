@@ -18,6 +18,36 @@ let test_basic () =
   Alcotest.(check (list string)) "entries" [ "main"; "step"; "g"; "h" ]
     c.Cli.entries
 
+let test_warnings () =
+  let c = parse [ "-w"; "all"; "prog.mcaml"; "-w"; "no-shadowing" ] in
+  Alcotest.(check (option string)) "input" (Some "prog.mcaml") c.Cli.input;
+  let w = List.fold_left (Warn.configure "-w") Warn.default_config
+            c.Cli.warnings in
+  Alcotest.(check bool) "later wins" false (List.mem Warn.Shadowing w.Warn.on);
+  Alcotest.(check bool) "all" true
+    (List.mem Warn.Unused_parameter w.Warn.on);
+  Alcotest.(check bool) "unknown name" true
+    (match Warn.configure "-w" w "nope" with
+     | _ -> false | exception Failure _ -> true)
+
+(* What a cmd! takes from its executor. *)
+let test_needs_context () =
+  List.iter (fun (cmd, want) ->
+    Alcotest.(check (option string)) cmd want (Warn.needs_context cmd))
+    [ "say hi", None; "say hi @s", Some "@s"; "say ~ hi", None;
+      "/setblock ~ ~1 ~ stone", Some "~"; "tp @a ^ ^ ^1", Some "^";
+      "give @p stick", Some "@p"; "kill @e[distance=..5]", Some "distance=";
+      "tellraw @a {\"selector\":\"@s\"}", Some "@s";
+      "setblock 0 1 2 stone", None; "give @a stick", None;
+      "execute as @a run say @s", None;
+      "execute as @a run setblock ~ ~ ~ stone", Some "~";
+      "execute at @a run setblock ~ ~ ~ stone", None;
+      "execute at @a run say @s", Some "@s";
+      "execute as @a at @s run tp @s ~ ~1 ~", None;
+      "execute at @s run setblock ~ ~ ~ stone", Some "@s";
+      "execute if entity @s run say hi", Some "@s";
+      "execute positioned 0 0 0 run setblock ~ ~ ~ stone", None ]
+
 let test_value_not_positional () =
   (* the -e value is not mistaken for the input file *)
   let c = parse [ "-e"; "main"; "-o"; "out" ] in
@@ -59,4 +89,6 @@ let suite =
           test_value_not_positional;
         Alcotest.test_case "malformed options fail" `Quick test_errors;
         Alcotest.test_case "no entries" `Quick test_no_entries;
-        Alcotest.test_case "--chain-limit" `Quick test_chain_limit ] ) ]
+        Alcotest.test_case "--chain-limit" `Quick test_chain_limit;
+        Alcotest.test_case "-w" `Quick test_warnings;
+        Alcotest.test_case "what a cmd! needs" `Quick test_needs_context ] ) ]

@@ -5,6 +5,7 @@ type t = {
   input : string option;
   entries : string list;
   chain_limit : int option;
+  warnings : string list;
 }
 
 (* Arguments without argv[0]. Raises Failure on a malformed option. *)

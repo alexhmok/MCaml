@@ -102,6 +102,19 @@ val pub_funs : (string * Srcloc.t) list ref
 (* Peel location wrappers off an expression (shallow: only the head). *)
 val strip_loc : expr -> expr
 
+(* Run [f], attributing an error it raises to [e]'s own position (its
+   [Loc], or a variable's name) when it has one. *)
+val at_expr : expr -> (unit -> 'a) -> 'a
+
+(* The expression whose value [e] returns: past lets and sequences. *)
+val tail_expr : expr -> expr
+
+(* Direct subexpressions, in source order. *)
+val sub_exprs : expr -> expr list
+
+(* Location of the first subexpression (preorder) satisfying [p]. *)
+val find_loc : (expr -> bool) -> expr -> Srcloc.t option
+
 (* Remove every location wrapper, recursively (tests compare AST shapes). *)
 val strip_locs : expr -> expr
 val strip_locs_def : def -> def

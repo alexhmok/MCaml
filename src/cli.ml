@@ -7,6 +7,7 @@
                                 entry functions (4a; repeatable)
      --chain-limit N | --chain-limit=N
                                 command-chain limit of the target world
+     -w SPEC                    warnings to report (warn.ml; repeatable)
      PATH                       input file (the last one wins)
 
    Any other argument starting with '-' is ignored, as before. An
@@ -21,6 +22,7 @@ type t = {
   input : string option;
   entries : string list;   (* in order, duplicates kept *)
   chain_limit : int option;
+  warnings : string list;  (* -w values, in order *)
 }
 
 let split_names (s : string) : string list =
@@ -57,7 +59,11 @@ let parse (args : string list) : t =
     | [] -> failwith (Printf.sprintf "mcaml: %s expects a value" opt)
   in
   let rec walk acc = function
-    | [] -> { acc with entries = List.rev acc.entries }
+    | [] -> { acc with entries = List.rev acc.entries;
+                       warnings = List.rev acc.warnings }
+    | "-w" :: rest ->
+        let v, rest = value "-w" rest in
+        walk { acc with warnings = v :: acc.warnings } rest
     | "-o" :: rest ->
         let d, rest = value "-o" rest in
         walk { acc with out_dir = Some d } rest
@@ -82,7 +88,8 @@ let parse (args : string list) : t =
         walk { acc with input = Some a } rest
     | _ :: rest -> walk acc rest
   in
-  walk { out_dir = None; input = None; entries = []; chain_limit = None } args
+  walk { out_dir = None; input = None; entries = []; chain_limit = None;
+         warnings = [] } args
 
 (* MCAML_ENTRIES: unset or empty = no entries; set but naming no
    function (" , ") is an error, like `-e ' , '`. *)

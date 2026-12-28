@@ -40,13 +40,14 @@ let collect program : (string * typ * int list) list =
                    produces the expected encoded ints in storage. *)
                 let scaled = Float.round (f *. 65536.0) in
                 if scaled < -2147483648.0 || scaled > 2147483647.0 then
-                  failwith
+                  Srcloc.at_name name (fun () -> failwith
                     (Printf.sprintf
                        "global val '%s': float literal %g is out of \
                         range: floats are Q16.16 fixed point and must \
-                        lie in [-32768, 32768)" name f);
+                        lie in [-32768, 32768)" name f));
                 int_of_float scaled
             | _ ->
+                Ast.at_expr e @@ fun () ->
                 failwith
                   (Printf.sprintf
                      "global val '%s': every element must be an int or \
@@ -55,6 +56,7 @@ let collect program : (string * typ * int list) list =
           ) elems in
           Some (name, TArrStatic (elt_ty, List.length ints), ints)
       | Val (name, _) ->
+          Srcloc.at_name name @@ fun () ->
           failwith
             (Printf.sprintf
                "global val '%s': a top-level val must be an array \
