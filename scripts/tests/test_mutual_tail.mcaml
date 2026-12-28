@@ -81,3 +81,23 @@ fun into_loop(n: int): int = loop_then(n, 0)                 (* n=10: 111 *)
 fun for_tail(): unit =
   let a = [| 0; 0; 0; 0 |] in
   for i = 0 to 3 do cmd! "say tail loop" done
+
+(* --- tail calls through a closure the compiler cannot resolve (chosen
+       at run time): no frame per level either --- *)
+fun hop(n: int, acc: int): int =
+  if n <= 0 then acc
+  else
+    let next = if n % 2 = 0 then (fun (m: int) -> hop(m, acc + n))
+               else (fun (m: int) -> hop(m, acc - 1)) in
+    next(n - 1)
+fun hop_deep(n: int): int = hop(n, 0)
+
+(* --- branch conditions are not saved around a recursive call: both
+       are still read after it --- *)
+fun known_conds(n: int, odd: bool): int =
+  if n <= 0 then 0
+  else
+    let r = if odd then known_conds(n - 1, false) * 2
+            else known_conds(n - 1, true) + n in
+    if odd then r + 1 else r + 3
+fun known_conds_test(): int = known_conds(6, true)

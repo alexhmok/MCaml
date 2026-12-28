@@ -32,7 +32,7 @@
    reach, itself included. Reserved slots never get here (codegen
    filters them first).
 
-   MCAML_NO_CALL_WINDOWS=1 restores the old allocation byte-for-byte
+   MCAML_NO_CALL_WINDOWS=1 restores the old allocation
    (main.ml then also keeps its old per-function optimize->codegen
    interleaving). Not tied to MCAML_O0: like mutual tail calls it changes
    the runtime calling convention, not the optimization level. *)
@@ -100,12 +100,14 @@ let run (fn_table : (string, cfg_func) Hashtbl.t)
       if known g then (if not (List.mem g !acc) then acc := g :: !acc)
       else Hashtbl.replace unknown f ()
     in
+    let add_closures () =
+      if closure_targets = [] then Hashtbl.replace unknown f ()
+      else List.iter add closure_targets
+    in
     Array.iter (fun (b : block) ->
       List.iter (function
         | ICall (_, g, _) -> add g
-        | IApply _ ->
-            if closure_targets = [] then Hashtbl.replace unknown f ()
-            else List.iter add closure_targets
+        | IApply _ -> add_closures ()
         | ICommand c ->
             (* A raw `cmd!` can run a function synchronously
                (`function mcaml:h`, `execute … run function …`,
@@ -118,7 +120,10 @@ let run (fn_table : (string, cfg_func) Hashtbl.t)
               | None -> Hashtbl.replace unknown f ())
               (command_calls c)
         | _ -> ()) b.instrs;
-      match b.term with TTail (g, _) -> add g | _ -> ())
+      match b.term with
+      | TTail (g, _) when g = apply_target -> add_closures ()
+      | TTail (g, _) -> add g
+      | _ -> ())
       cfg.blocks;
     Hashtbl.replace edges f (List.rev !acc)) funcs;
   let succs f = try Hashtbl.find edges f with Not_found -> [] in

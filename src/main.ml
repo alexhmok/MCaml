@@ -571,6 +571,8 @@ let is_recursive fn_table ~closure_layout name (cfg : Cfg.cfg_func) : bool =
               Array.exists (fun (b : Cfg.block) ->
                 List.exists reaches (calls b)
                 || (match b.Cfg.term with
+                    | Cfg.TTail (h, _) when h = Cfg.apply_target ->
+                        List.exists reaches lambdas
                     | Cfg.TTail (h, _) -> reaches h
                     | _ -> false)) c.Cfg.blocks
         end)
@@ -579,6 +581,8 @@ let is_recursive fn_table ~closure_layout name (cfg : Cfg.cfg_func) : bool =
     Cfg.block_is_reachable cfg b
     && (List.exists reaches (calls b)
         || (match b.Cfg.term with
+            | Cfg.TTail (g, _) when g = Cfg.apply_target ->
+                List.exists reaches lambdas
             | Cfg.TTail (g, _) when g <> name -> reaches g
             | _ -> false))) cfg.Cfg.blocks
 
