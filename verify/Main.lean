@@ -17,7 +17,8 @@ import Mcf.Print
 
   mcverify scan DIR FN
       What the static scan (Mcf/Scan.lean) concludes about FN: the slots it
-      may write, and those it may test while unset.
+      may write, those it may test while unset, and the scratch slots among
+      its writes that count as dead when it returns (for dead_regs.py).
 
   mcverify gen REFDIR CANDDIR FN OUT.lean [BUDGET]
       Write the proof file for `Verified refFiles candFiles FN`. CANDDIR
@@ -157,6 +158,10 @@ def cmdScan (dir fn : String) : IO UInt32 := do
     let walks := (p :: (reach.map E)).map (Scan.runWalk t.slots.size clob)
     let names := fun (ks : List Nat) => " ".intercalate (ks.eraseDups.map (t.slots[·]!))
     IO.println s!"writes: {names u.writes}"
+    let obs := Scan.obsSlots fn t p (bodies.map fun (g, b) => (g, b, b))
+    IO.println s!"dead: {names (u.writes.filter fun k =>
+      Scan.isScratch t.slots[k]! && !obs.contains k && !(t.slots[k]!.startsWith "@") &&
+      !(t.slots[k]!.startsWith "$macro:"))}"
     IO.println s!"tests: {names (walks.flatMap fun s => s.tests.map (·.slot))}"
     return 0
 
