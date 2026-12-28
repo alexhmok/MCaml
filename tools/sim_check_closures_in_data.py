@@ -56,6 +56,44 @@ def compile_hot(**env: str):
             capture_output=True, env={**base, **env})
 
 
+def dispatch_case(calls: int, stored: bool) -> str:
+    """`calls` calls of x + k + 1, direct or through a ref; the lambdas of
+    a0..a2 come first in the dispatcher."""
+    src = "fun g(x: int, k: int): int = x + k + 1\n"
+    for i in range(3 if stored else 0):
+        src += (f"fun a{i}(z: int): (int -> int) list = "
+                f"[fun (x: int) -> x + z + {i}]\n")
+    body = "let v0 = n in "
+    if stored:
+        body += "let r = ref (fun (x: int) -> x + k + 1) in let h = !r in "
+    for i in range(calls):
+        body += f"let v{i + 1} = {f'h(v{i})' if stored else f'g(v{i}, k)'} in "
+    return src + f"fun f(n: int, k: int): int = {body}v{calls}\n"
+
+
+def one_call_cost(stored: bool):
+    """Chain cost of one more call, and the compiler's figure for it."""
+    cost, note = [], None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MCAML_")}
+    env.update(MCAML_NO_INLINE="1", MCAML_NO_INLINE2="1")
+    for calls in (2, 3):
+        with tempfile.TemporaryDirectory() as out:
+            r = subprocess.run(
+                [os.path.join(REPO, "mcaml"), "-o", out], text=True,
+                input=dispatch_case(calls, stored), capture_output=True, env=env)
+            saved, sim.DIR = sim.DIR, out
+            w = sim.World()
+            w.scores.update(param_0=5, param_1=2)
+            sim.run_function(w, "f")
+            sim.DIR = saved
+        assert w.scores["$ret"] == 5 + 3 * calls
+        cost.append(w.chain_count)
+        m = re.search(r"f__lam\d+: ESCAPING via stored in a ref — (\d+) more",
+                      r.stderr)
+        note = int(m.group(1)) if m else None
+    return cost[1] - cost[0], note
+
+
 def main() -> int:
     build_dir = sys.argv[1] if len(sys.argv) > 1 else "build_clodata"
     sim.DIR = os.path.abspath(build_dir)
@@ -90,8 +128,12 @@ def main() -> int:
     check("strict exit", r.returncode != 0, True)
     check("strict message", "inside hot loop" in r.stderr, True)
 
+    direct, _ = one_call_cost(False)
+    dispatched, reported = one_call_cost(True)
+    check("reported dispatch cost", reported, dispatched - direct)
+
     print(f"CLOSURES IN DATA {'FAILED' if bad else 'PASSED'} "
-          f"({len(wanted)} functions, report, strict mode)")
+          f"({len(wanted)} functions, report, dispatch cost, strict mode)")
     return 1 if bad else 0
 
 

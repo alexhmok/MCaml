@@ -14,20 +14,10 @@
 
 open Cfg
 
-(* Phase F / F5: whole-program constant for the IApply cost formula
-   (§13.12 decision 5: "4 + 2 * K_max_captured"). Set once by main.ml
-   right after closure_layout.ml computes it (which itself runs right
-   after Closure_spec.run, before the Phase 3 loop that consults this
-   module) — every [estimate]/[estimate_block]/[estimate_func] call
-   during Phase 3 then sees the correct value. Stays 0 (the pre-F5
-   placeholder) for any program with no closures at all, matching the
-   old hardcoded constant on every canary. This is the one piece of
-   mutable state in an otherwise pure cost model; a program-wide
-   constant computed once before Phase 3 and read (never rewritten)
-   for the rest of the run is the same shape as [Cfg.o0]/[pass_disabled]
-   already use elsewhere, just local to this module because nothing
-   else needs it. *)
-let k_max_captured = ref 0
+(* What dispatching one closure call costs beyond its argument copies, for
+   the program's most expensive closure: Closure_layout.max_overhead, set
+   once by main.ml before Phase 3. 0 in a program without closures. *)
+let apply_overhead = ref 0
 
 (* The command-chain limit (vanilla's maxCommandChainLength) of the world
    the output will run in: `--chain-limit N` / MCAML_CHAIN_LIMIT, set
@@ -110,17 +100,12 @@ let estimate (i : instr) : int =
      instead of f<k> and a fixed tag. Whether an instance survives at
      all is closure_spec.ml's call (Known instances get rewritten away
      before this model ever runs on them, same as before F5); this arm
-     only prices what's actually left in the block. IApply's decision-5
-     price is "4 + 2 * K_max_captured", a single whole-program constant
-     over every Escaping closure's *capture count* (invisible at an
-     individual IApply site — captures live inside the closure cell,
-     not in this op's own arg list, so args here are ordinary call
-     arguments and must not be conflated with captures). K_max_captured
-     is set once by main.ml (via [k_max_captured] above) right after
-     closure_layout.ml enumerates every surviving Escaping closure
-     shape. *)
+     only prices what's actually left in the block.
+     IApply: two copies per argument (staging, trampoline), the $ret
+     read-back, and the dispatch. Unlike ICall it includes the runtime
+     files it goes through, which no other estimate covers. *)
   | IClosureMake (_, _, caps)    -> 3 + List.length caps
-  | IApply _                     -> 4 + 2 * !k_max_captured
+  | IApply (_, _, args)          -> 2 * List.length args + 1 + !apply_overhead
 
 (* Terminator cost. [TTail] lowers to [len(args)] param renames plus
    one [function mcaml:<f>] dispatch. The other terminators are
@@ -238,6 +223,19 @@ let cmd_cost (c : string) : int =
     subs + calls + tcost
   end
 
+(* [sum_lines weigh lines]: the cost of a file whose line [l] costs
+   [weigh l] when its guards pass. All lines add up, except the branches
+   of the closure dispatcher (`apply`): each ends the function, so at
+   most one is taken and those before it cost only their failed guard. *)
+let dispatch_branch = "execute if score $code vars matches "
+
+let sum_lines (weigh : string -> int) (lines : string list) : int =
+  List.fold_right (fun l rest ->
+    if String.starts_with ~prefix:dispatch_branch l
+       && contains l " run return run function "
+    then max (weigh l) (1 + rest)
+    else weigh l + rest) lines 0
+
 (* [lines_cost lines]: the lines' chain cost plus, for every call to a
    file in [tbl] that is not in [stop] (files that charge themselves: a
    checkpoint), that file's cost, recursively, once per call. *)
@@ -245,12 +243,12 @@ let cost_table ?(mult = fun _ -> 1) (tbl : (string, string list) Hashtbl.t)
     ~(stop : string -> bool) : string list -> int =
   let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
   let rec lines_cost lines =
-    List.fold_left (fun acc l ->
-      acc + cmd_cost l
+    sum_lines (fun l ->
+      cmd_cost l
       + List.fold_left (fun a (g, sch) ->
           if sch || stop g || not (Hashtbl.mem tbl g) then a
           else a + mult g * file g)
-          0 (refs l)) 0 lines
+          0 (refs l)) lines
   and file g =
     match Hashtbl.find_opt memo g with
     | Some v -> v

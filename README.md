@@ -257,10 +257,11 @@ fun total(l: button list, x: int): int = match l with
 ```
 
 A function read back out of data is always dispatched at run time, and
-the build prints a `[closure] … ESCAPING` note for it. Measured with one
-captured variable, such a call costs about 24 commands more than a
-direct one, plus up to one for every other function the program
-dispatches (the dispatcher tries them in order). Such data cannot leave a `region`.
+the build prints a `[closure] … ESCAPING` note with the cost: 7 commands
+more than a direct call, plus one per argument, one per captured variable
+and one for each function the dispatcher tries first (it goes through
+all the program's dispatched functions in order). Reading the function
+out of a record field costs 6 more. Such data cannot leave a `region`.
 
 Explicit partial application works on top-level functions: an
 under-applied call evaluates the supplied arguments once and yields a

@@ -377,7 +377,7 @@ let () =
     fn_order;
 
   let closure_layout = Closure_layout.compute fn_table in
-  Cost.k_max_captured := closure_layout.Closure_layout.k_max_captured;
+  Cost.apply_overhead := Closure_layout.max_overhead closure_layout;
 
   (* Phase 3, per function: optimize (pass-by-pass) -> liveness ->
      regalloc -> codegen. Unless MCAML_NO_INLINE2=1, main.ml optimizes

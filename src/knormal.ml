@@ -116,15 +116,11 @@ let str_of_coord p =
    the static path is bit-identical on static-only programs. *)
 let dyn_env : (string, string) Hashtbl.t = Hashtbl.create 16
 
-(* Phase F: names known (from a TFun-typed param, seeded by
-   [normalize_fun] below) to hold a closure handle. A closure handle IS
-   just one scalar int at the CFG level (decision 1) — cfg_build's `_`
-   prelude arm already copies it from param_i with no edit needed — but
-   ACTUALLY CALLING one requires runtime dispatch through the closure
-   cell's code field, which lands in F3/F4/F5. This table exists so
-   that call, specifically, fails loudly at compile time instead of
-   silently emitting a bogus KCall against a nonexistent global
-   function named after the local vreg. *)
+(* Names known to hold a closure handle: TFun parameters, seeded by
+   [normalize_fun], and locals [value_is_closure] recognizes. A closure is
+   one scalar int; a call through it is a [KApply]. Any other local that
+   is called is lowered the same way (the App arm), so this only has to
+   be right, not complete. *)
 let closure_env : (string, unit) Hashtbl.t = Hashtbl.create 8
 
 (* Refs known to hold a closure handle (§13.12 decision-8 follow-up):
