@@ -53,7 +53,9 @@ let is_name_char c =
   (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
   || (c >= '0' && c <= '9') || c = '_'
 
-(* Every NAME in a `function mcaml:NAME` token of [cmd]. *)
+(* Every NAME in a `function mcaml:NAME` token of [cmd]. A macro target
+   (`function mcaml:$(k)`, MCAML_YIELD_UNWIND's resume dispatcher) names
+   no file statically and is skipped. *)
 let refs_of_cmd (cmd : string) : string list =
   let ln = String.length needle in
   let len = String.length cmd in
@@ -62,7 +64,8 @@ let refs_of_cmd (cmd : string) : string list =
     else if String.sub cmd i ln = needle then begin
       let j = ref (i + ln) in
       while !j < len && is_name_char cmd.[!j] do incr j done;
-      go !j (String.sub cmd (i + ln) (!j - i - ln) :: acc)
+      if !j = i + ln then go !j acc
+      else go !j (String.sub cmd (i + ln) (!j - i - ln) :: acc)
     end else go (i + 1) acc
   in
   go 0 []

@@ -13,3 +13,5 @@ val emit_cfg :
   ?closure_layout:Closure_layout.t ->
   ?clobbers:(string option -> string -> bool) ->
   Cfg.cfg_func -> (string * string list) list
+val reaches_back :
+  (string, Cfg.cfg_func) Hashtbl.t -> string -> string -> bool

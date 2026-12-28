@@ -35,6 +35,11 @@ import sim  # noqa: E402
 EXPECTED_CHECKS = 7
 
 
+def is_resume(fn: str) -> bool:
+    """MCAML_YIELD_UNWIND=1's dispatcher, flat or nested (rt/__resume)."""
+    return fn.rsplit("/", 1)[-1] == "__resume"
+
+
 def expected_s7():
     def fib(n):
         return n if n < 2 else fib(n - 1) + fib(n - 2)
@@ -92,6 +97,15 @@ def main() -> int:
     w = sim.World()
     sim.run_function(w, "__globals_init")
     sim.run_function(w, "run_stress")
+    # Under MCAML_YIELD_UNWIND=1 a suite longer than the tick budget
+    # pauses and finishes on later ticks (the vanilla scheduler runs
+    # __resume); replay those ticks. Other builds schedule nothing here.
+    ticks = 0
+    while any(is_resume(f) for f in w.scheduled) and ticks < 10000:
+        todo, w.scheduled = w.scheduled, []
+        for fn in dict.fromkeys(todo):
+            sim.run_function(w, fn)
+        ticks += 1
     for line in w.say:
         print(f"  [say] {line}")
     p, f = w.scores.get("$pass", 0), w.scores.get("$fail", 0)
@@ -112,12 +126,21 @@ def main() -> int:
     w2.scores["param_5"] = 0
     w2.scores["param_6"] = 0
     ticks = 0
+    w2.scheduled.clear()
     while w2.scores.get("$stress_done", 0) != 1:
         ticks += 1
         if ticks > 1000:
             print("FAIL: stress_loop never completed within 1000 simulated ticks")
             return 1
-        sim.run_function(w2, "stress_loop")
+        if any(is_resume(f) for f in w2.scheduled):
+            # MCAML_YIELD_UNWIND=1: the vanilla scheduler runs __resume
+            # (calling the entry again would be refused: it is busy).
+            todo, w2.scheduled = w2.scheduled, []
+            for fn in dict.fromkeys(todo):
+                sim.run_function(w2, fn)
+        else:
+            w2.scheduled.clear()
+            sim.run_function(w2, "stress_loop")
     for line in w2.say:
         print(f"  [say] {line}")
     ret = w2.scores.get("$ret", 0)

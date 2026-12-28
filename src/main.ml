@@ -537,6 +537,50 @@ let append_reset (name : string)
    `schedule ... 1t ; return 0`, corrupting any caller that
    depended on the unrolled body running to completion.
    [Cfg.block_is_reachable] is codegen_cfg's emission gate. *)
+(* On a call-graph cycle through a direct call, a tail call to another
+   function (a self tail call is a loop: [has_self_tail]) or a closure
+   application. An [IApply] may reach every lambda the apply dispatcher
+   knows ([closure_layout]), as in Call_windows: an over-approximation
+   that at worst gives a non-recursive function a checkpoint. Not
+   [Codegen.reaches_back], whose blindness to closures the arm outliner
+   relies on. *)
+let is_recursive fn_table ~closure_layout name (cfg : Cfg.cfg_func) : bool =
+  let lambdas =
+    Array.to_list closure_layout.Closure_layout.by_code
+    |> List.map (fun s -> s.Closure_layout.fname)
+  in
+  let seen = Hashtbl.create 16 in
+  let calls (b : Cfg.block) =
+    List.concat_map (function
+      | Cfg.ICall (_, g, _) -> [ g ]
+      | Cfg.IApply _ -> lambdas
+      | _ -> []) b.Cfg.instrs
+  in
+  let rec reaches g =
+    g = name
+    || (not (Hashtbl.mem seen g) && begin
+          Hashtbl.add seen g ();
+          match Hashtbl.find_opt fn_table g with
+          | None -> false
+          | Some (c : Cfg.cfg_func) ->
+              Array.exists (fun (b : Cfg.block) ->
+                List.exists reaches (calls b)
+                || (match b.Cfg.term with
+                    | Cfg.TTail (h, _) -> reaches h
+                    | _ -> false)) c.Cfg.blocks
+        end)
+  in
+  Array.exists (fun (b : Cfg.block) ->
+    Cfg.block_is_reachable cfg b
+    && (List.exists reaches (calls b)
+        || (match b.Cfg.term with
+            | Cfg.TTail (g, _) when g <> name -> reaches g
+            | _ -> false))) cfg.Cfg.blocks
+
+(* MCAML_YIELD_UNWIND=1: guarded loops whose trip count is a compile-time
+   constant (Unroll.static_trip), for Yield_unwind.checkpoints. *)
+let static_trips : (string * int) list ref = ref []
+
 let has_self_tail (cfg : Cfg.cfg_func) : bool =
   Array.exists
     (fun b ->
@@ -683,6 +727,10 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
             0 cfg.Cfg.blocks
         in
         guarded_funs := (name, body_cost) :: !guarded_funs;
+        if Yield_unwind.enabled () then
+          (match Unroll.static_trip fn_table cfg with
+           | Some t -> static_trips := (name, t) :: !static_trips
+           | None -> ());
         (* Stale-counter fix: append the $tick_iters reset to the tail
            of the guarded entry file so it fires exactly once, on the
            natural-exit frame (iterations leave early via `return run`,
@@ -690,13 +738,29 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
            [append_reset], so it rides into the terminal __cont slice.
            Skipped when tick_guard itself is disabled — no guard, no
            counter to reset. *)
-        if Tick_guard.disabled () then files
+        if Tick_guard.disabled () || Yield_unwind.enabled () then files
         else begin
           let target = Tick_guard.entry_file_name files name in
           let reset = Tick_guard.reset_cmd ~target_fname:target in
           List.map (fun (f, cmds) ->
             if f = target then (f, cmds @ [reset]) else (f, cmds)) files
         end
+      end else if Yield_unwind.enabled () && not (Tick_guard.disabled ())
+                  && is_recursive fn_table ~closure_layout name cfg then begin
+        (* MCAML_YIELD_UNWIND=1: recursion without a loop (non-tail self
+           calls, tree walks, mutual tail calls) gets a checkpoint at its
+           entry charging one activation's own cost; otherwise a deep
+           recursion runs unbounded in one chain. *)
+        (* The CFG estimate is a floor: Yield_unwind prices the
+           activation from its emitted files, call helpers included. *)
+        let cost =
+          Array.fold_left (fun acc b ->
+            if Cfg.block_is_reachable cfg b then acc + Cost.estimate_block b
+            else acc)
+            0 cfg.Cfg.blocks
+        in
+        guarded_funs := (name, cost) :: !guarded_funs;
+        files
       end else files
     in
     if dump_costs then report_costs name cfg files;
@@ -771,7 +835,10 @@ let split_and_guard all_files guarded_funs
     if no_tick_split then all_files
     else Tick_split.run all_files
   in
-  Tick_guard.run ~guarded:guarded_funs split_files
+  if Yield_unwind.enabled ()
+  then Yield_unwind.checkpoints ~static_trips:!static_trips
+      ~guarded:guarded_funs split_files
+  else Tick_guard.run ~guarded:guarded_funs split_files
 
 (* Phase A: dedupe by filename (keep first occurrence). Shared dyn-heap
    macro helpers (scratch_get, scratch_set, …) are appended by every
@@ -1021,6 +1088,28 @@ let () =
         let names = Hashtbl.create 64 in
         List.iter (fun (f, _) -> Hashtbl.replace names f ()) final_files;
         fun f -> Hashtbl.mem names f) live
+    in
+    (* MCAML_YIELD_UNWIND=1: unwind-and-resume yields. After the 4a
+       sweep: [F__k<j>] continuations are named only in `{k:"…"}`
+       resume records, which the sweep's reference scan cannot see. *)
+    let final_files =
+      if not (Yield_unwind.enabled ()) then final_files
+      else begin
+        let public_targets =
+          List.filter_map (fun n ->
+            if is_public_entry n && List.mem_assoc n final_files
+            then Some (Tick_guard.entry_file_name final_files n) else None)
+            fn_order
+        in
+        let public_entries =
+          List.filter (fun n -> is_public_entry n && List.mem_assoc n final_files)
+            fn_order
+        in
+        let fs = Yield_unwind.rewrite ~public_targets ~public_entries final_files in
+        Layout.register_shared
+          (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
+        fs
+      end
     in
     let final_files =
       if Srcloc.debug_info then

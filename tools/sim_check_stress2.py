@@ -136,6 +136,15 @@ def main() -> int:
     w = sim.World()
     sim.run_function(w, "__globals_init")
     sim.run_function(w, "run_stress2")
+    # MCAML_YIELD_UNWIND=1: a suite longer than the tick budget pauses and
+    # finishes on later ticks (the server's scheduler runs __resume).
+    ticks = 0
+    while any(f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled) \
+            and ticks < 100000:
+        todo, w.scheduled = w.scheduled, []
+        for fn in dict.fromkeys(todo):
+            sim.run_function(w, fn)
+        ticks += 1
     for line in w.say:
         print(f"  [say] {line}")
     p, f = w.scores.get("$pass2", 0), w.scores.get("$fail2", 0)

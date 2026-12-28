@@ -52,6 +52,11 @@ REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
 FUN = re.compile(r"^(?:pub\s+)?fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)",
                  re.M)
 SHRINKS = {"__globals_init", "apply", "rt/apply"}
+# MCAML_YIELD_UNWIND=1 rewrites every call that may reach a pause, and
+# pruning can make a function stop pausing (e.g. `apply` once the lambdas
+# that loop are gone), so surviving files legitimately differ; the
+# behaviour comparison still holds.
+UNWIND = os.environ.get("MCAML_YIELD_UNWIND") != "0"
 
 failures = []
 
@@ -128,17 +133,38 @@ def world_after(outdir: str, fn: str, params: list, limit=300_000):
         return [_run_once(w, fn, params, err) for _ in range(2)]
 
 
+BUDGET_SLOTS = {"$budget", "$budget_now", "$budget_tick", "$budget_fresh"}
+
+
 def _run_once(w, fn: str, params: list, err):
     try:
         for i, v in enumerate(params):
             w.scores[f"param_{i}"] = v
         if err is None:
+            w.scheduled.clear()
             sim.run_function(w, fn)
+            # MCAML_YIELD_UNWIND=1: a run that pauses finishes on later
+            # ticks; compare finished runs (where they pause follows from
+            # pricing, which pruning may change).
+            t = 0
+            while UNWIND and t < 100000 and any(
+                    f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled):
+                todo, w.scheduled = w.scheduled, []
+                for f in dict.fromkeys(todo):
+                    sim.run_function(w, f)
+                t += 1
+            if UNWIND:
+                w.scheduled = [f for f in w.scheduled
+                               if f.rsplit("/", 1)[-1] != "__resume"]
     except Exception as e:  # noqa: BLE001 — compared, not judged
         err = f"{type(e).__name__}: {e}"
     heap = w.storage.get("mcaml:heap") or {}
     storage = {k: v for k, v in w.storage.items() if k != "mcaml:heap"}
-    return {"ret": w.scores.get("$ret"), "scores": dict(w.scores),
+    # MCAML_YIELD_UNWIND=1's budget counts commands, and a pruned build
+    # runs fewer (its dispatchers have fewer failed guards): compare
+    # everything but the budget accounting.
+    scores = {k: v for k, v in w.scores.items() if k not in BUDGET_SLOTS}
+    return {"ret": w.scores.get("$ret"), "scores": scores,
             "say": list(w.say), "viz": list(w.viz),
             "scheduled": list(w.scheduled),
             "aborts": [(a.get("function"), a.get("at")) for a in
@@ -188,8 +214,12 @@ def check_pruned(label, full: dict, pruned: dict, roots):
         fail(f"{label}: dangling references {d[:5]}")
     for name, body in pruned.items():
         if name not in full:
-            fail(f"{label}: new file {name}")
-        elif body != full[name] and name not in SHRINKS:
+            # Scheduler files (loop copies, segments, yields) follow from
+            # pricing, which depends on which callers survive pruning.
+            if not (UNWIND and re.search(
+                    r"(__|/)(?:[skweu]\d+|yield)(?:/|$)|__[skweu]\d+$", name)):
+                fail(f"{label}: new file {name}")
+        elif body != full[name] and name not in SHRINKS and not UNWIND:
             fail(f"{label}: file {name} differs from the unpruned build")
     for r in roots:
         if r not in pruned:
