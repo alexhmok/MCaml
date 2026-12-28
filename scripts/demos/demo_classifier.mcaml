@@ -156,8 +156,8 @@ fun main(x: int): int =
 
   (* Batch loop. 500 iterations × 4 samples × (1 preprocess + 3 dots) =
      6000 full primitive pipelines per run, well above any single-tick
-     command budget. See the header comment for the recommended
-     MCAML_LOOP_ITER_LIMIT. *)
+     command budget: the scheduler spreads the loop over several ticks
+     (see the header comment). *)
   for iter = 0 to 500 do
     (* --- sample 0, scale = 2 --- *)
     let a0 = score_one(sample0, bias, 2, w_a) in

@@ -293,7 +293,7 @@ the project root to keep generated files out of the source tree.
 - `scripts/tests/test_arr_set.mcaml` — indexed-store regression: static set, dynamic for-loop set, read-modify-write (`a[i] := a[i] + 1`), matrix set. Covers the full IArrSet end-to-end path.
 - `scripts/tests/primitives_v1.mcaml` — stage-1 microGPT primitives: `dot`, `vec_add_into`, `vec_scale_into` (all N=4) plus per-input driver functions. Cross-validated against `primitives_ref.py` via `test_primitives_v1.py`.
 - `scripts/demos/feature_tour.mcaml` — whirlwind tour of the language surface (floor arith, TCO, closures/HOFs, ADTs+match, records/tuples/lists, arrays/matrices/monomorphized array params, Q16.16 floats). Entry `tour` tellraws each section and returns checksum 6509; every section is also callable standalone.
-- `scripts/demos/demo_classifier.mcaml` — representative end-to-end pipeline: 3-class integer classifier built from the primitives, 500-iter batch loop over 4 samples. Exercises both tick mechanisms (`tick_guard` via the loop; compile with `MCAML_LOOP_ITER_LIMIT=30`) and demonstrates the cross-tick ref pattern for the final result.
+- `scripts/demos/demo_classifier.mcaml` — representative end-to-end pipeline: 3-class integer classifier built from the primitives, 500-iter batch loop over 4 samples. Its loop pauses across ~14 ticks with the default build; also demonstrates the cross-tick ref pattern for the final result.
 - `scripts/tests/test_core.mcaml`, `test_fib.mcaml`, `test_fib_tco.mcaml`, `test_tco.mcaml`, `debug_ret.mcaml` — smaller single-feature smoke tests.
 - `/tmp/mcaml_out/` — working directory for test artifacts, simulators (`sim.py`, `arrsim.py`, `nested_sim.py`, `stress_run.py`), and stress/array test sources.
 
