@@ -36,7 +36,7 @@ EXPECTED_CHECKS = 7
 
 
 def is_resume(fn: str) -> bool:
-    """MCAML_YIELD_UNWIND=1's dispatcher, flat or nested (rt/__resume)."""
+    """The scheduler's dispatcher, flat or nested (rt/__resume)."""
     return fn.rsplit("/", 1)[-1] == "__resume"
 
 
@@ -97,7 +97,7 @@ def main() -> int:
     w = sim.World()
     sim.run_function(w, "__globals_init")
     sim.run_function(w, "run_stress")
-    # Under MCAML_YIELD_UNWIND=1 a suite longer than the tick budget
+    # Under the scheduler a suite longer than the tick budget
     # pauses and finishes on later ticks (the vanilla scheduler runs
     # __resume); replay those ticks. Other builds schedule nothing here.
     ticks = 0
@@ -133,7 +133,7 @@ def main() -> int:
             print("FAIL: stress_loop never completed within 1000 simulated ticks")
             return 1
         if any(is_resume(f) for f in w2.scheduled):
-            # MCAML_YIELD_UNWIND=1: the vanilla scheduler runs __resume
+            # The scheduler: the vanilla scheduler runs __resume
             # (calling the entry again would be refused: it is busy).
             todo, w2.scheduled = w2.scheduled, []
             for fn in dict.fromkeys(todo):

@@ -1,5 +1,5 @@
-(* yield_unwind.ml — MCAML_YIELD_UNWIND=1 (prototype, opt-in): budget
-   checkpoints that may pause at ANY call depth, by unwinding the whole
+(* yield_unwind.ml — the tick scheduler (default; MCAML_YIELD_UNWIND=0
+   keeps the legacy tick_guard): budget checkpoints that may pause at ANY call depth, by unwinding the whole
    Minecraft call stack and resuming it on a later tick.
 
    The problem. A tick_guard yield (`schedule <loop> 1t`, return) leaves
@@ -90,105 +90,15 @@ let ends_with ~suffix s =
 let is_digits s =
   s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s
 
-(* First index of [sub] in [s] at or after [from], if any. *)
-let find_from s sub from =
-  let ls = String.length sub and n = String.length s in
-  let rec go i =
-    if i + ls > n then None
-    else if String.sub s i ls = sub then Some i
-    else go (i + 1)
-  in
-  go from
-
-let contains s sub = find_from s sub 0 <> None
-
-let fn_prefix = "function mcaml:"
-
-let is_name_char c =
-  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-  || (c >= '0' && c <= '9') || c = '_'
-
-(* Every [function mcaml:NAME] in [cmd], with whether it is scheduled. *)
-let refs cmd =
-  let lp = String.length fn_prefix in
-  let rec go i acc =
-    match find_from cmd fn_prefix i with
-    | None -> List.rev acc
-    | Some j ->
-        let k = ref (j + lp) in
-        while !k < String.length cmd && is_name_char cmd.[!k] do incr k done;
-        let name = String.sub cmd (j + lp) (!k - j - lp) in
-        let sched = j >= 9 && String.sub cmd (j - 9) 9 = "schedule " in
-        go !k ((name, sched) :: acc)
-  in
-  go 0 []
-
-(* ---- pricing ---- *)
-
-(* vanilla 26.3's chain cost of one function line when it runs, as
-   measured (verify/tests/chain_cost, sim.py): 1 per execute subcommand
-   (if / unless / store — charged even after an earlier one failed), 1
-   per function invocation, 1 for a terminal command that is not a
-   function call or a `return`. An upper bound: every guard is assumed
-   to pass. Callees' own lines are priced by [cost_table]. *)
-let cmd_cost (c : string) : int =
-  let c = if starts_with ~prefix:"$" c then String.sub c 1 (String.length c - 1)
-    else c in
-  if c = "" || c.[0] = '#' then 0
-  else begin
-    let words = String.split_on_char ' ' c in
-    let subs =
-      List.length (List.filter (fun w -> w = "if" || w = "unless" || w = "store")
-                     words) in
-    let calls = List.length (List.filter (fun (_, sch) -> not sch) (refs c)) in
-    let rec last_run i acc =
-      match find_from c " run " i with
-      | Some j -> last_run (j + 1) (Some j)
-      | None -> acc
-    in
-    let term =
-      match last_run 0 None with
-      | Some j -> String.sub c (j + 5) (String.length c - j - 5)
-      | None -> c
-    in
-    let rec strip t =
-      if starts_with ~prefix:"return run " t then
-        strip (String.sub t 11 (String.length t - 11))
-      else t
-    in
-    let term = strip term in
-    let tcost =
-      if starts_with ~prefix:"function " term || starts_with ~prefix:"return" term
-         || starts_with ~prefix:"execute " term then 0 else 1
-    in
-    subs + calls + tcost
-  end
-
-(* [lines_cost lines]: the lines' chain cost plus, for every call to a
-   file in [tbl] that is not in [stop] (files that charge themselves: a
-   checkpoint), that file's cost, recursively, once per call. *)
-let cost_table ?(mult = fun _ -> 1) (tbl : (string, string list) Hashtbl.t)
-    ~(stop : string -> bool) : string list -> int =
-  let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
-  let rec lines_cost lines =
-    List.fold_left (fun acc l ->
-      acc + cmd_cost l
-      + List.fold_left (fun a (g, sch) ->
-          if sch || stop g || not (Hashtbl.mem tbl g) then a
-          else a + mult g * file g)
-          0 (refs l)) 0 lines
-  and file g =
-    match Hashtbl.find_opt memo g with
-    | Some v -> v
-    | None when Hashtbl.mem active g -> 0
-    | None ->
-        Hashtbl.add active g ();
-        let v = lines_cost (Hashtbl.find tbl g) in
-        Hashtbl.remove active g;
-        Hashtbl.replace memo g v;
-        v
-  in
-  lines_cost
+(* Command-text helpers and vanilla-calibrated pricing: shared with
+   tick_split, see cost.ml. *)
+let find_from = Cost.find_from
+let contains = Cost.contains
+let fn_prefix = Cost.fn_prefix
+let is_name_char = Cost.is_name_char
+let refs = Cost.refs
+let cmd_cost = Cost.cmd_cost
+let cost_table = Cost.cost_table
 
 (* ---- runtime names ---- *)
 
@@ -355,11 +265,60 @@ let iter_cost ~body_cost =
   | Some l -> max 1 (Tick_guard.tick_commands () / l)
   | None -> max 1 (body_cost + Tick_guard.guard_overhead)
 
+(* Step 6 knobs. A loop whose iteration costs at most [tight_iter] is
+   chained through K copies of itself so its checkpoint runs once per K
+   iterations: K is the largest value <= MCAML_YIELD_K (default 4; 1
+   disables) with K x iteration <= the per-unit cap (budget / 20).
+   Measured on mc_test_suite (the canary's tight-loop suite), commands vs
+   lines against the scheduler off: K=1 +0.2% / +5.9%, K=2 -8.1% /
+   +13.3%, K=4 -12.2% / +28.0%, K=8 -14.2% / +57.4%; other suites gain
+   under 1%. *)
+let max_k () =
+  match int_of_string_opt (Option.value ~default:"" (Sys.getenv_opt "MCAML_YIELD_K")) with
+  | Some k when k >= 1 -> k
+  | _ -> 4
+
+let tight_iter = 64
+
+let unit_cap () = max 1 (Tick_guard.tick_commands () / 20)
+
+(* The slow path lets a unit run without paying in two cases: a new
+   tick's refill overwrites $budget (the asking unit's charge included),
+   and after a resume the progress token lets the first unit that runs
+   out go ahead, however late in the tick. Either way the tick runs its
+   whole budget plus one free unit: harmless for a small unit, but a
+   18,000-command loop body or a 50,000-command chunk then overran the
+   chain limit. So a unit above [unit_cap] takes its slow path through
+   [<t>__b0], which
+     - refuses the token unless the tick has done next to nothing yet
+       ([head_start]: the dispatch of this very unit). The unit then
+       yields and is the first record of the next tick, so it still
+       makes progress;
+     - charges the unit after a refill ($budget is positive only then).
+   Nothing changes on the normal path. *)
+let head_start () = unit_cap () + 500
+
+let charged_file target = target ^ "__b0"
+
+let charged_files ~target ~cost =
+  if cost <= unit_cap () then []
+  else
+    let spent = Tick_guard.tick_commands () - head_start () - cost - 1 in
+    [ (charged_file target,
+       [ "execute if function mcaml:__budget_out run return 1";
+         Printf.sprintf "execute if score %s vars matches ..%d run return 1"
+           budget spent;
+         Printf.sprintf
+           "execute if score %s vars matches 1.. run scoreboard players \
+            remove %s vars %d" budget budget cost ]) ]
+
 let checkpoint_cmds ~target ~cost =
   [ checkpoint_prefix ^ string_of_int cost;
     Printf.sprintf
-      "execute if score %s vars matches ..0 if function mcaml:__budget_out \
-       run return run function mcaml:%s" budget (yield_file target) ]
+      "execute if score %s vars matches ..0 if function mcaml:%s \
+       run return run function mcaml:%s" budget
+      (if cost > unit_cap () then charged_file target else "__budget_out")
+      (yield_file target) ]
 
 let yield_cmds ~target ~params =
   [ Printf.sprintf
@@ -462,12 +421,12 @@ let cut_checkpoints ~(loop_entries : string list) ~(cost : string -> int)
     params_of (chunks 1 (try Hashtbl.find tbl head with Not_found -> []))
   in
   let ck target =
-    let c = try Hashtbl.find tbl target with Not_found -> [] in
-    yields := (yield_file target,
-               yield_cmds ~target ~params:(family_params target))
+    let cost = cost target in
+    yields := charged_files ~target ~cost
+              @ (yield_file target,
+                 yield_cmds ~target ~params:(family_params target))
               :: !yields;
-    ignore c;
-    checkpoint_cmds ~target ~cost:(cost target)
+    checkpoint_cmds ~target ~cost
   in
   let heads = cut_heads files in
   (* Every chunk starts with its own checkpoint (so a chunk resumed on a
@@ -535,22 +494,6 @@ let rec owner (n : string) : string =
        | Some o -> owner o
        | None -> n)
 
-(* Step 6 knobs. A loop whose iteration costs at most [tight_iter] is
-   chained through K copies of itself so its checkpoint runs once per K
-   iterations: K is the largest value <= MCAML_YIELD_K (default 4; 1
-   disables) with K x iteration <= the per-unit cap (budget / 20).
-   Measured on mc_test_suite (the canary's tight-loop suite), commands vs
-   lines against the scheduler off: K=1 +0.2% / +5.9%, K=2 -8.1% /
-   +13.3%, K=4 -12.2% / +28.0%, K=8 -14.2% / +57.4%; other suites gain
-   under 1%. *)
-let max_k () =
-  match int_of_string_opt (Option.value ~default:"" (Sys.getenv_opt "MCAML_YIELD_K")) with
-  | Some k when k >= 1 -> k
-  | _ -> 4
-
-let tight_iter = 64
-
-let unit_cap () = max 1 (Tick_guard.tick_commands () / 20)
 
 let static_loops_disabled () =
   Sys.getenv_opt "MCAML_NO_STATIC_LOOPS" = Some "1"
@@ -691,7 +634,8 @@ let checkpoints ?(static_trips : (string * int) list = [])
             params_of (try List.assoc target acc with Not_found -> []) in
           (List.map (fun (n, c) -> if n = target then (n, cmds @ c) else (n, c))
              acc,
-           (yield_file target, yield_cmds ~target ~params) :: ys)
+           charged_files ~target ~cost:(k * iter)
+           @ (yield_file target, yield_cmds ~target ~params) :: ys)
         end)
         (files, cut_ys) guarded
     in
@@ -976,4 +920,4 @@ let private_suffix (n : string) : (string * string) option =
     if String.length n <= ln then None else scan (String.length n - ln)
   in
   List.fold_left (fun acc t -> match acc with Some _ -> acc | None -> try_tag t)
-    None [ "s"; "k"; "w"; "e"; "u" ]
+    None [ "s"; "k"; "w"; "e"; "u"; "b" ]

@@ -79,7 +79,8 @@ this file tracks the larger program of work.
   the fallback silently accepted ill-typed programs, e.g. a bool result
   of an unannotated HOF param used as an int; now a type error.
   `scripts/tests/test_hof_inference.mcaml` is a canary suite._
-- **2b. `$ret` cross-tick hazard.** Documented (README tick-hazard
+- **2b. `$ret` cross-tick hazard.** CLOSED by 3d (it remains only with
+  `MCAML_YIELD_UNWIND=0`). Was: documented (README tick-hazard
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
   loop" through the CFG.
@@ -121,13 +122,14 @@ this file tracks the larger program of work.
   Long-running programs allocating outside a region grow without bound.
   Upgrade path per the plan: tracing GC over the same objpool IR.
 
-- **3d. Pausing at any call depth (`MCAML_YIELD_UNWIND=1`).**
+- **3d. Pausing at any call depth — DONE** (default; `MCAML_YIELD_UNWIND=0`
+  restores tick_guard)**.**
   tick_guard's yield returns one level, so a loop called from anything
   but the top breaks its caller (README hazard, 2b), and per-loop
   budgets let nested loops overrun a tick. The scheduler unwinds the
   whole stack through function return values (`execute if function`),
   resumes from continuation chains via a `__resume` dispatcher, and
-  keeps one global `$budget` per tick. Done on draft PR #37 (not merged):
+  keeps one global `$budget` per tick. Merged in PR #37:
   0. rebased onto main (4a DFE, 3a mutual tail, 3b call windows, P1/P2);
   1. one task at a time: busy guard on every entry point, `$busy` as the
      done flag, a pause saves the `param_N` it needs (a player writes
@@ -143,6 +145,11 @@ this file tracks the larger program of work.
   5. constant-trip loops inside self-charging units need no checkpoint;
   6. tight loops are chained through K = 4 copies (one checkpoint per K
      iterations): mc_test_suite commands -12%, generated lines +28%.
+  7. (follow-up, replaces PR #34) tick_split cuts by vanilla's chain cost
+     with callees counted, and a unit above budget/20 can no longer run
+     uncharged after a refill or resume. Before, a guard-heavy function, a
+     function making many calls and a loop with a heavy body were each cut
+     off at 65536 with no or a wrong result (`tools/sim_check_ticks.py`).
   Decided (2026-12-15): no concurrency — one task at a time is the model.
   Open: a resume runs as the server (`@s`/`~` lost across a pause).
 
@@ -233,10 +240,11 @@ this file tracks the larger program of work.
 via `$ref_licm_<n>` carriers, P2 post-optimize re-inline round, P3 SR
 step≠+1. Output-changing — follow the ground rules.
 
-- **P1 — in review** (branch `lane/p1-licm-scalar`): `licm_scalar.ml`,
+- **P1 — DONE** (PR #17): `licm_scalar.ml`,
   `MCAML_NO_LICM_SCALAR`; pinned by `scripts/tests/test_opt_plan.mcaml`.
-- **P2 — in review** (branch `lane/p2-inline2`, stacked on P1):
+- **P2 — DONE** (PR #22):
   `Inline.run_post` + `ref_fold.ml`, `MCAML_NO_INLINE2` / `MCAML_NO_REF_FOLD`.
+- **P3 — open** (PR #25): fires only in its own tests so far.
 
 ---
 

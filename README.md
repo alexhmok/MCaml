@@ -445,18 +445,21 @@ once with `MCAML_O0`.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MCAML_NO_TICK_SPLIT=1` | off | Skip splitting oversized files into scheduled continuation chains. |
-| `MCAML_NO_TICK_GUARD=1` | off | Skip the per-loop per-tick iteration budget guard. |
+| `MCAML_NO_TICK_GUARD=1` | off | Skip per-tick budgets entirely: no run ever pauses. |
 | `--chain-limit N`, `MCAML_CHAIN_LIMIT=N` | 65536 | The target world's command-chain limit (`maxCommandChainLength` / `max_command_sequence_length`). The two budgets below scale with it. The flag wins over the variable. |
-| `MCAML_TICK_BUDGET=N` | 50000/65536 of the chain limit | Command-count threshold above which a file is split. |
-| `MCAML_TICK_COMMANDS=N` | 60000/65536 of the chain limit | Per-tick command budget for tick_guard; each guarded loop's iteration limit is `N / its per-iteration body cost`. |
+| `MCAML_TICK_BUDGET=N` | 50000/65536 of the chain limit | Chain cost (called functions included) above which a function is split. |
+| `MCAML_YIELD_UNWIND=0` | on | Use the legacy per-loop guard instead of the scheduler. |
+| `MCAML_SPLIT_BY_LINES=1` | off | Split by line count, as before the scheduler (A/B only). |
+| `MCAML_TICK_COMMANDS=N` | 60000/65536 of the chain limit | Per-tick command budget of the scheduler (and of the legacy guard). |
 | `MCAML_LOOP_ITER_LIMIT=N` | — | Legacy override: a uniform per-tick iteration limit for every guarded loop, ignoring per-iteration cost. |
 
-The chain limit is a planning target, not a guarantee: the cost
-estimate doesn't count failed `execute` guards or the work inside
-called functions, so a guard-heavy loop can run past it. Pack with the
+The compiler keeps each tick's chain under the limit you give it: work
+is priced at vanilla's own rates, and a run that needs more pauses and
+continues on the next tick (`tools/sim_check_ticks.py`). It can't see
+the cost of raw `cmd!` calls into other packs, and limits of a few
+hundred commands are too small for the scheduler itself. Pack with the
 same or a higher limit (`tools/pack_datapack.py --chain-length N`,
-default 10,000,000), or the game cuts chains short. A higher limit
-means fewer pauses but longer ticks.
+default 10,000,000). A higher limit means fewer pauses but longer ticks.
 
 Disabling tick safety is only appropriate for simulator runs or
 programs you know terminate quickly — an unguarded hot loop can freeze

@@ -460,6 +460,13 @@ def run_all() -> bool:
     ok = ok and d.returncode == 0
     # The scheduler (MCAML_YIELD_UNWIND, default): pauses at every call
     # depth resume to the right result (its own builds, tiny budgets).
+    # Every tick of a tick-spreading program fits vanilla's stock chain
+    # limit, with the right result.
+    d = subprocess.run(["python3", "tools/sim_check_ticks.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else d.stdout.decode()[-3000:] + d.stderr.decode()[-2000:])
+    ok = ok and d.returncode == 0
     d = subprocess.run(["python3", "tools/test_yield_unwind.py"],
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0

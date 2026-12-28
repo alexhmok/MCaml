@@ -52,7 +52,7 @@ REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
 FUN = re.compile(r"^(?:pub\s+)?fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)",
                  re.M)
 SHRINKS = {"__globals_init", "apply", "rt/apply"}
-# MCAML_YIELD_UNWIND=1 rewrites every call that may reach a pause, and
+# The scheduler rewrites every call that may reach a pause, and
 # pruning can make a function stop pausing (e.g. `apply` once the lambdas
 # that loop are gone), so surviving files legitimately differ; the
 # behaviour comparison still holds.
@@ -143,7 +143,7 @@ def _run_once(w, fn: str, params: list, err):
         if err is None:
             w.scheduled.clear()
             sim.run_function(w, fn)
-            # MCAML_YIELD_UNWIND=1: a run that pauses finishes on later
+            # The scheduler: a run that pauses finishes on later
             # ticks; compare finished runs (where they pause follows from
             # pricing, which pruning may change).
             t = 0
@@ -160,7 +160,7 @@ def _run_once(w, fn: str, params: list, err):
         err = f"{type(e).__name__}: {e}"
     heap = w.storage.get("mcaml:heap") or {}
     storage = {k: v for k, v in w.storage.items() if k != "mcaml:heap"}
-    # MCAML_YIELD_UNWIND=1's budget counts commands, and a pruned build
+    # The scheduler's budget counts commands, and a pruned build
     # runs fewer (its dispatchers have fewer failed guards): compare
     # everything but the budget accounting.
     scores = {k: v for k, v in w.scores.items() if k not in BUDGET_SLOTS}
@@ -217,7 +217,7 @@ def check_pruned(label, full: dict, pruned: dict, roots):
             # Scheduler files (loop copies, segments, yields) follow from
             # pricing, which depends on which callers survive pruning.
             if not (UNWIND and re.search(
-                    r"(__|/)(?:[skweu]\d+|yield)(?:/|$)|__[skweu]\d+$", name)):
+                    r"(__|/)(?:[skweub]\d+|yield)(?:/|$)|__[skweub]\d+$", name)):
                 fail(f"{label}: new file {name}")
         elif body != full[name] and name not in SHRINKS and not UNWIND:
             fail(f"{label}: file {name} differs from the unpruned build")

@@ -270,7 +270,7 @@ let run
 
 (* The trip count of a for_lift counted loop whose bounds every call
    site passes as constants, whether or not [run] unrolled it (it
-   declines above MCAML_UNROLL_LIMIT). MCAML_YIELD_UNWIND=1 charges such
+   declines above MCAML_UNROLL_LIMIT). The scheduler charges such
    a loop to its caller instead of checkpointing every iteration. *)
 let static_trip (fn_table : (string, cfg_func) Hashtbl.t) (cfg : cfg_func)
   : int option =

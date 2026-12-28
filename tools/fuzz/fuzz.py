@@ -61,7 +61,7 @@ CONFIGS = {
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},
     "debug": {"MCAML_DEBUG_INFO": "1"},
-    # MCAML_YIELD_UNWIND=1: results arrive after the scheduled resumes;
+    # The scheduler: results arrive after the scheduled resumes;
     # the tiny budget makes nearly every loop pause, at every depth.
     # The default build uses the scheduler; "legacy" keeps tick_guard.
     "legacy": {"MCAML_YIELD_UNWIND": "0"},
@@ -72,6 +72,8 @@ CONFIGS = {
                     "MCAML_TICK_BUDGET": "6"},
     # ... and a budget where loop copies (K) and constant-trip loops
     # without checkpoints engage while pauses stay frequent.
+    "split_by_lines": {"MCAML_SPLIT_BY_LINES": "1",
+                       "MCAML_TICK_COMMANDS": "60", "MCAML_TICK_BUDGET": "6"},
     "unwind_mid": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "2000"},
 }
 # Byte-identity checks against the default build (compiled, not run).

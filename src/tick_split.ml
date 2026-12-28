@@ -2,7 +2,7 @@
 
    Post-pass over the flat [(filename, commands) list] that
    [Codegen_cfg.emit] produces. Walks each main-body file and, when its
-   command count exceeds [MCAML_TICK_BUDGET] (default: 50000/65536
+   chain cost exceeds [MCAML_TICK_BUDGET] (default: 50000/65536
    of the chain limit, [Cost.chain_limit]), cuts the
    file into a chain of continuation files linked by
    [schedule function mcaml:<name>__cont<N> 1t]. Helper files
@@ -113,12 +113,22 @@ let is_helper_file (name : string) : bool =
    exactly the same commands as a default build. *)
 let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
 
-(* Weighted splitting. A command's weight is the number of commands it
-   can run in this tick: 1, except an arm dispatch, which also runs its
-   arm file (and that file's own arm dispatches). Weighing arms this way
-   makes a parent split exactly as its flat (non-outlined) form would be
-   counted — both arms of an if/else, as before. Without outlining every
-   weight is 1 and the cuts are the historical ones. *)
+(* Weighted splitting. A command's weight is what it can charge against
+   the chain limit this tick: vanilla's cost of the line plus that of the
+   functions it calls ([weigh_chain]). Counting lines instead let a
+   guard-heavy file, or one making many calls, run past the limit
+   uncut, and vanilla then drops the rest of the chain.
+
+   Cutting around a call is safe only because the scheduler
+   (yield_unwind) turns a cut into a checkpoint that pauses every caller
+   and lets no other entry point in meanwhile. The legacy tick_guard cut
+   returns to the caller at once, so MCAML_YIELD_UNWIND=0 keeps the
+   historical one-per-line weights ([weigh_lines]) and its exact output;
+   MCAML_SPLIT_BY_LINES=1 selects them with the scheduler on (A/B). *)
+let by_lines () =
+  not (Yield_unwind.enabled ())
+  || Sys.getenv_opt "MCAML_SPLIT_BY_LINES" = Some "1"
+
 type weigh = string -> int
 
 (* Take a head of [xs] whose command weights sum to at most [cap] (but
@@ -235,13 +245,10 @@ let arm_target (c : string) : string option =
       if is_arm_file t && not (String.contains t ' ') then Some t else None
   | None -> None
 
-let run (files : (string * string list) list)
-    : (string * string list) list =
-  let budget = budget () in
-  let table = Hashtbl.create 64 in
-  List.iter (fun (name, cmds) -> Hashtbl.replace table name cmds) files;
-  (* Memoized total weight of an arm file. Arm dispatches form a tree
-     (each arm file is minted once, under one parent), so no cycles. *)
+(* The historical weights: one per line, plus an arm dispatch's arm.
+   Arm dispatches form a tree (each arm file is minted once, under one
+   parent), so no cycles. *)
+let weigh_lines table : weigh =
   let memo = Hashtbl.create 64 in
   let rec weigh c =
     match arm_target c with
@@ -257,8 +264,47 @@ let run (files : (string * string list) list)
         Hashtbl.add memo t w;
         w
   in
+  weigh
+
+(* Vanilla's chain cost, the lines of every function the command calls
+   included — except a file that this pass cuts itself: its chunks start
+   with checkpoints and charge themselves. A call back into a file being
+   priced, or into [self] (the file being cut: a loop's back-edge),
+   costs its invocation only. *)
+let weigh_chain ~(budget : int) table : self:string -> weigh =
+  let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
+  let rec weigh c =
+    List.fold_left (fun acc (g, scheduled) ->
+      if scheduled then acc else acc + file_weight g)
+      (Cost.cmd_cost c) (Cost.refs c)
+  and file_weight g =
+    match Hashtbl.find_opt memo g, Hashtbl.find_opt table g with
+    | Some w, _ -> w
+    | None, None -> 0
+    | None, Some _ when Hashtbl.mem active g -> 0
+    | None, Some cmds ->
+        Hashtbl.add active g ();
+        let w = List.fold_left (fun acc c -> acc + weigh c) 0 cmds in
+        Hashtbl.remove active g;
+        let w = if w > budget && not (is_helper_file g) then 0 else w in
+        Hashtbl.replace memo g w;
+        w
+  in
+  fun ~self c ->
+    (* a line holds at most one call *)
+    if List.mem (self, false) (Cost.refs c) then Cost.cmd_cost c
+    else weigh c
+
+let run (files : (string * string list) list)
+    : (string * string list) list =
+  let budget = budget () in
+  let table = Hashtbl.create 64 in
+  List.iter (fun (name, cmds) -> Hashtbl.replace table name cmds) files;
+  let weigh =
+    if by_lines () then (let w = weigh_lines table in fun ~self:_ -> w)
+    else weigh_chain ~budget table in
   List.concat_map
     (fun (name, cmds) ->
       if is_helper_file name then [(name, cmds)]
-      else split_one ~weigh ~budget name cmds)
+      else split_one ~weigh:(weigh ~self:name) ~budget name cmds)
     files

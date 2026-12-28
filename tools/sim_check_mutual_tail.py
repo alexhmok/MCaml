@@ -50,7 +50,7 @@ def main() -> int:
         max_frames[0] = 0
         w.scheduled.clear()
         sim.run_function(w, name)
-        # MCAML_YIELD_UNWIND=1: recursion has checkpoints, so a long run
+        # The scheduler: recursion has checkpoints, so a long run
         # pauses and finishes on later ticks (each its own chain).
         ticks = 0
         while any(f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled) \
@@ -118,7 +118,7 @@ def main() -> int:
     # file is loop_then itself, or loop_then__body when the loop has a
     # preheader (LICM/SR/scalar-LICM wrapper split); its counter is
     # named after that file.
-    # MCAML_YIELD_UNWIND=1 has no per-loop counter to reset (one global
+    # The scheduler has no per-loop counter to reset (one global
     # $budget, released by the outermost entry instead): results only.
     if os.environ.get("MCAML_YIELD_UNWIND") != "0":
         for _ in range(2):

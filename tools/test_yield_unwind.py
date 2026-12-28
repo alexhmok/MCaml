@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCAML_YIELD_UNWIND=1 regression check (run from verify_canary.py).
+"""Tick scheduler regression check (run from verify_canary.py).
 
 Compiles scripts/tests/test_yield_unwind.mcaml with the unwinding
 scheduler and a tiny budget (MCAML_TICK_COMMANDS=300), so nearly every

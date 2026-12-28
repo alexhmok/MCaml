@@ -577,7 +577,7 @@ let is_recursive fn_table ~closure_layout name (cfg : Cfg.cfg_func) : bool =
             | Cfg.TTail (g, _) when g <> name -> reaches g
             | _ -> false))) cfg.Cfg.blocks
 
-(* MCAML_YIELD_UNWIND=1: guarded loops whose trip count is a compile-time
+(* The scheduler: guarded loops whose trip count is a compile-time
    constant (Unroll.static_trip), for Yield_unwind.checkpoints. *)
 let static_trips : (string * int) list ref = ref []
 
@@ -747,7 +747,7 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
         end
       end else if Yield_unwind.enabled () && not (Tick_guard.disabled ())
                   && is_recursive fn_table ~closure_layout name cfg then begin
-        (* MCAML_YIELD_UNWIND=1: recursion without a loop (non-tail self
+        (* The scheduler: recursion without a loop (non-tail self
            calls, tree walks, mutual tail calls) gets a checkpoint at its
            entry charging one activation's own cost; otherwise a deep
            recursion runs unbounded in one chain. *)
@@ -1089,7 +1089,7 @@ let () =
         List.iter (fun (f, _) -> Hashtbl.replace names f ()) final_files;
         fun f -> Hashtbl.mem names f) live
     in
-    (* MCAML_YIELD_UNWIND=1: unwind-and-resume yields. After the 4a
+    (* The scheduler: unwind-and-resume yields. After the 4a
        sweep: [F__k<j>] continuations are named only in `{k:"…"}`
        resume records, which the sweep's reference scan cannot see. *)
     let final_files =

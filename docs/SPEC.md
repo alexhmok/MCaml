@@ -33,6 +33,8 @@ If you change a rule, change its test in the same commit.
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
 | `U:file/"case"` | alcotest case `"case"` in `test/file.ml` | `dune test` |
 | `CL` | `tools/test_sim_chain_limit.py` | run by `verify_canary.py` |
+| `YU` | `scripts/tests/test_yield_unwind.mcaml` | `tools/test_yield_unwind.py` |
+| `TK` | generated programs, demos | `tools/sim_check_ticks.py` |
 | `DFE` | `tools/test_dfe.py` | run by `verify_canary.py` |
 
 All checkers above run under `python3 tools/verify_canary.py` (and CI,
@@ -711,31 +713,35 @@ reset. The `$objpool_next = 0` post-run assertion in
 
 ## 20. Ticks
 
-20.1. **tick_guard.** Every function containing a live self tail call
-counts its iterations in `$tick_iters_<f>`. When the count reaches
-`MCAML_TICK_COMMANDS / per-iteration cost`, at least 2 (or `MCAML_LOOP_ITER_LIMIT`)
-the loop resets the counter, does `schedule function mcaml:<f> 1t` and
-`return 0`, so the rest of the loop runs next tick with its parameters
-still in `param_N`. The counter is reset on natural exit, so each
-invocation gets a full budget. `S:async_sum` (spans ~10 ticks; checker
-re-drives it tick by tick), `ST:S8`, `MR`.
+20.1. **Pausing.** A run that uses up the tick's command budget
+(`MCAML_TICK_COMMANDS`, §20.4) pauses and resumes on the next tick, at
+any call depth: every caller continues after the call it was in, with
+that call's real result. Loops, recursion (through closures too) and
+the pieces of a split function (§20.3) are the points where a run can
+pause; one run's budget covers everything it calls. `YU`, `TK`.
 
-20.2. **`$ret` does not survive a yield.** `function` returns to its
-caller as soon as the callee yields, so a caller of a loop that spans
-ticks resumes immediately and reads a partial `$ret`; worse, if the
-caller is a public entry, its heap reset (§19.5) runs while the loop
-still needs the heap. Make the looping function itself the public
-entry and store its result in a ref (read `$ref_<name>_<N>` later).
-`ST:S8` uses the safe shape; the hazard itself is *unpinned* (the
-simulator does not run `schedule`d work).
+20.2. **Results of a paused run.** The `/function` command that started
+a run returns when the run first pauses. `$busy` is 1 while a run is
+paused; once it is not 1, `$ret` is final. Only one run can be paused at
+a time: calling a public entry point meanwhile is refused with a message
+and changes nothing. Values the run needs (its slots, refs, heap and
+parameters) survive the pause, whatever a player writes to `param_N`.
+The rest of the run executes as the server, so `@s` and `~` in a `cmd!`
+do not keep their executor and position. `YU` (the `@s` rule was
+observed on a server and is *unpinned*).
 
-20.3. **tick_split.** A file whose estimated command count exceeds
-`MCAML_TICK_BUDGET` (default 50000, scaled by §20.4) is cut into
-`<file>__cont<N>` continuations chained with `schedule … 1t`; arm files
-are never cut. `U:test_tick_split/"arm file never split"`,
-`"parent counts arm bodies"`, `U:test_srcloc/"tick_split ignores comments"`.
-Like §20.2, code after a split point runs on a later tick. *End-to-end
-behaviour unpinned.*
+20.3. **tick_split.** A function whose chain cost, called functions
+included, exceeds `MCAML_TICK_BUDGET` (default 50000, scaled by §20.4)
+is cut into `<file>__cont<N>` continuations, each of which can pause
+before it starts. Arm files are never cut. `TK`,
+`U:test_cost/"tick_split cuts by chain cost"`, `"callees count"`,
+`U:test_tick_split/"arm file never split"`, `"parent counts arm bodies"`,
+`U:test_srcloc/"tick_split ignores comments"`.
+
+20.3a. **Legacy guard.** `MCAML_YIELD_UNWIND=0` replaces all of the above
+with a per-loop iteration counter whose yield returns one level only: the
+immediate caller of a yielding loop resumes at once with a partial
+`$ret`. `S:async_sum`, `ST:S8`, `MR`, `U:test_tick_guard`.
 
 20.4. **maxCommandChainLength.** Vanilla aborts a chain after a fixed
 number of executed commands (65536 by default; failed `execute` guards
@@ -743,7 +749,9 @@ count). The packager raises the limit to 10,000,000. `sim/sim.py`
 emulates the limit: `CL`. `--chain-limit N` (or `MCAML_CHAIN_LIMIT=N`;
 the flag wins) tells the compiler which limit to plan for, default 65536:
 unless set explicitly, `MCAML_TICK_COMMANDS` is 60000/65536 of it and
-`MCAML_TICK_BUDGET` 50000/65536. It is a target, not a bound.
+`MCAML_TICK_BUDGET` 50000/65536. With the scheduler, every tick of a run
+stays under the limit (`TK`); functions of other packs called from a
+`cmd!` are not counted.
 `U:test_cli`, `U:test_tick_guard`, `U:test_tick_split`.
 
 ## 21. Unpinned rules

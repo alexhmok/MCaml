@@ -1,4 +1,4 @@
-(* yield_unwind (MCAML_YIELD_UNWIND=1): the file-level rewrite on a
+(* yield_unwind: the file-level rewrite on a
    hand-built program — a loop [loop], a caller [f] that reaches it
    through a save/restore helper and through a guarded direct call, and
    an unrelated [g]. Pins the call-site rewrite, the transparent helper,

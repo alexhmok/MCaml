@@ -157,3 +157,109 @@ let estimate_func (cfg : cfg_func) : int =
   in
   let dispatch = if cfg.preheader_instrs = [] then 0 else 1 in
   body + pre + dispatch
+
+(* ---- chain cost of emitted command text ----
+
+   The estimates above count emitted LINES of a CFG. What vanilla charges
+   against maxCommandChainLength is different (measured on 26.3), so the
+   passes that must keep a chain under the limit — tick_split and
+   yield_unwind — price the emitted text with these instead. *)
+
+(* First index of [sub] in [s] at or after [from], if any. *)
+let find_from s sub from =
+  let ls = String.length sub and n = String.length s in
+  let rec go i =
+    if i + ls > n then None
+    else if String.sub s i ls = sub then Some i
+    else go (i + 1)
+  in
+  go from
+
+let contains s sub = find_from s sub 0 <> None
+
+let fn_prefix = "function mcaml:"
+
+let is_name_char c =
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+  || (c >= '0' && c <= '9') || c = '_'
+
+(* Every [function mcaml:NAME] in [cmd], with whether it is scheduled. *)
+let refs cmd =
+  let lp = String.length fn_prefix in
+  let rec go i acc =
+    match find_from cmd fn_prefix i with
+    | None -> List.rev acc
+    | Some j ->
+        let k = ref (j + lp) in
+        while !k < String.length cmd && is_name_char cmd.[!k] do incr k done;
+        let name = String.sub cmd (j + lp) (!k - j - lp) in
+        let sched = j >= 9 && String.sub cmd (j - 9) 9 = "schedule " in
+        go !k ((name, sched) :: acc)
+  in
+  go 0 []
+
+
+(* vanilla 26.3's chain cost of one function line when it runs, as
+   measured (verify/tests/chain_cost, sim.py): 1 per execute subcommand
+   (if / unless / store — charged even after an earlier one failed), 1
+   per function invocation, 1 for a terminal command that is not a
+   function call or a `return`. An upper bound: every guard is assumed
+   to pass. Callees' own lines are priced by [cost_table]. *)
+let cmd_cost (c : string) : int =
+  let c = if String.starts_with ~prefix:"$" c then String.sub c 1 (String.length c - 1)
+    else c in
+  if c = "" || c.[0] = '#' then 0
+  else begin
+    let words = String.split_on_char ' ' c in
+    let subs =
+      List.length (List.filter (fun w -> w = "if" || w = "unless" || w = "store")
+                     words) in
+    let calls = List.length (List.filter (fun (_, sch) -> not sch) (refs c)) in
+    let rec last_run i acc =
+      match find_from c " run " i with
+      | Some j -> last_run (j + 1) (Some j)
+      | None -> acc
+    in
+    let term =
+      match last_run 0 None with
+      | Some j -> String.sub c (j + 5) (String.length c - j - 5)
+      | None -> c
+    in
+    let rec strip t =
+      if String.starts_with ~prefix:"return run " t then
+        strip (String.sub t 11 (String.length t - 11))
+      else t
+    in
+    let term = strip term in
+    let tcost =
+      if String.starts_with ~prefix:"function " term || String.starts_with ~prefix:"return" term
+         || String.starts_with ~prefix:"execute " term then 0 else 1
+    in
+    subs + calls + tcost
+  end
+
+(* [lines_cost lines]: the lines' chain cost plus, for every call to a
+   file in [tbl] that is not in [stop] (files that charge themselves: a
+   checkpoint), that file's cost, recursively, once per call. *)
+let cost_table ?(mult = fun _ -> 1) (tbl : (string, string list) Hashtbl.t)
+    ~(stop : string -> bool) : string list -> int =
+  let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
+  let rec lines_cost lines =
+    List.fold_left (fun acc l ->
+      acc + cmd_cost l
+      + List.fold_left (fun a (g, sch) ->
+          if sch || stop g || not (Hashtbl.mem tbl g) then a
+          else a + mult g * file g)
+          0 (refs l)) 0 lines
+  and file g =
+    match Hashtbl.find_opt memo g with
+    | Some v -> v
+    | None when Hashtbl.mem active g -> 0
+    | None ->
+        Hashtbl.add active g ();
+        let v = lines_cost (Hashtbl.find tbl g) in
+        Hashtbl.remove active g;
+        Hashtbl.replace memo g v;
+        v
+  in
+  lines_cost
