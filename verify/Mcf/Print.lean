@@ -43,7 +43,7 @@ def cond : Cond → String
   | .matches k lo hi => s!"(.matches {k} {optInt lo} {optInt hi})"
   | .cmp a c b => s!"(.cmp {a} {cmp c} {b})"
   | .data p => s!"(.data {epath p})"
-  | .const b => s!"(.const {bool b})"
+  | .exists r => s!"(.exists {r})"
 
 def sub : Sub → String
   | .cond p c => s!".cond {bool p} {cond c}"
@@ -63,9 +63,10 @@ def cmdWith (bodyName : Cmds → String) : Cmd → String
   | .test subs => s!"(.test {list (subs.map sub)})"
   | .ret v => s!"(.ret {int v})"
   | .retRun c => s!"(.retRun {cmdWith bodyName c})"
-  | .call n bs b =>
-      s!"(.call {n.quote} {list (bs.map fun (h, a) => s!"({h}, {a})")} {bodyName b})"
-  | .rcall n bs => s!"(.rcall {n.quote} {list (bs.map fun (h, a) => s!"({h}, {a})")})"
+  | .retCall c => s!"(.retCall {cmdWith bodyName c})"
+  | .call n tl bs b =>
+      s!"(.call {n.quote} {bool tl} {list (bs.map fun (h, a) => s!"({h}, {a})")} {bodyName b})"
+  | .rcall n tl bs => s!"(.rcall {n.quote} {bool tl} {list (bs.map fun (h, a) => s!"({h}, {a})")})"
   | .sget p => s!"(.sget {epath p})"
   | .sset r ls => s!"(.sset {r} {list (ls.map lit)})"
   | .sappend r l => s!"(.sappend {r} {lit l})"
@@ -74,8 +75,8 @@ def cmdWith (bodyName : Cmds → String) : Cmd → String
 
 /-- Call bodies nested in a command, outermost first. -/
 def bodiesOf : Cmd → List Cmds
-  | .exec _ c | .retRun c => bodiesOf c
-  | .call _ _ b => [b]
+  | .exec _ c | .retRun c | .retCall c => bodiesOf c
+  | .call _ _ _ b => [b]
   | _ => []
 
 /-- Print `cs` as a chain of definitions `<name>_<i> : Cmds := .cons c_i
@@ -104,10 +105,10 @@ partial def calledNames (cs : Cmds) : List String :=
   cs.toList.flatMap go
 where
   go : Cmd → List String
-    | .call n _ b => n :: calledNames b
-    | .rcall n _ => [n]
+    | .call n _ _ b => n :: calledNames b
+    | .rcall n _ _ => [n]
     | .exec _ c => go c
-    | .retRun c => go c
+    | .retRun c | .retCall c => go c
     | _ => []
 
 /-- Effect texts in program order, callee bodies flattened. Only candidates
@@ -117,10 +118,10 @@ partial def effectTexts (cs : Cmds) : List String :=
 where
   go : Cmd → List String
     | .effect t _ => [t]
-    | .call _ _ b => effectTexts b
-    | .rcall n _ => [s!"<call {n}>"]
+    | .call _ _ _ b => effectTexts b
+    | .rcall n _ _ => [s!"<call {n}>"]
     | .exec _ c => go c
-    | .retRun c => go c
+    | .retRun c | .retCall c => go c
     | _ => []
 
 end Mcf.Print

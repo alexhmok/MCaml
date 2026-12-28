@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "1_0 is not an integer in vanilla: the whole file fails to load"
+}

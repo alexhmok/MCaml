@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "$junk may be unset, and then `if score $junk = $junk` is false"
+}

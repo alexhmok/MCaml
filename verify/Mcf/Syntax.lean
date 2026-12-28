@@ -57,10 +57,9 @@ inductive Cond where
   | cmp (a : Nat) (c : Cmp) (b : Nat)
   /-- `data storage <element path>`: the element (field) exists. -/
   | data (p : EPath)
-  /-- A condition whose value is fixed by the preconditions: `data storage`
-      on a whole list or on a scalar storage field (both exist on entry and
-      are never removed). -/
-  | const (b : Bool)
+  /-- `data storage <list>`: true, by the precondition that every list
+      exists (nothing in the subset removes one). -/
+  | exists (root : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 /-- `execute` subcommands before `run`. -/
@@ -90,16 +89,20 @@ inductive Cmd where
   | test (subs : List Sub)
   /-- `return <n>` -/
   | ret (v : Int)
-  /-- `return run <cmd>` -/
+  /-- `return run <cmd>`: the function's result is the command's. -/
   | retRun (c : Cmd)
+  /-- `return run [execute …] function …`: the function's result is the
+      callee's (the call inside has `tail = true`). -/
+  | retCall (c : Cmd)
   /-- `function mcaml:<name> [with storage …]`, with the callee body inlined
       by the resolver (`Mcf.Parse.resolve`). `binds` = (hidden slot, source
-      slot) pairs: the macro arguments, copied when the call starts. -/
-  | call (name : String) (binds : List (Nat × Nat)) (body : Cmds)
+      slot) pairs: the macro arguments, copied when the call starts.
+      `tail`: under a `return run`, so the callee's result is kept. -/
+  | call (name : String) (tail : Bool) (binds : List (Nat × Nat)) (body : Cmds)
   /-- A call to a function on a call-graph cycle (`Mcf.Parse`): not inlined
       but run through the oracle (`Mcf.Sem.step`); its body is verified
-      separately (`Mcf.Equiv.BodyEq`). `binds` as for `call`. -/
-  | rcall (name : String) (binds : List (Nat × Nat))
+      separately (`Mcf.Equiv.BodyEq`). `tail`, `binds` as for `call`. -/
+  | rcall (name : String) (tail : Bool) (binds : List (Nat × Nat))
   /-- `data get storage <element path> 1` -/
   | sget (p : EPath)
   /-- `data modify storage <list> set value [<lit>, …]` -/

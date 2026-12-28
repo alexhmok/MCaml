@@ -254,7 +254,7 @@ def fmod (a b : Val) : Val := a.smod b
       | .gt => y.slt x
       | .ge => y.sle x
   | .data p => pathExists s p
-  | .const b => b
+  | .exists _ => true
 
 /-- The `if`/`unless` subcommands of an `execute`, in order. -/
 @[simp] def condsOf : List Sub → List (Bool × Cond)
@@ -330,6 +330,24 @@ abbrev Oracle := String → St → St
   ⟨selSc pc r.sc 0 s.sc, selLs pc r.ls 0 s.ls, s.halted,
    s.out ++ r.out.map fun e => (pc && e.1, e.2)⟩
 
+/-! ### Return values
+
+`execute if function` passes iff the call returned a nonzero value (the
+scheduler's "paused" signal), so that value is part of a function's
+behaviour. The running function's result lives in a reserved slot (id 0,
+`Parse.retName`): 0 on entry, and 0 for `return 0`, for a failure and for a
+function that returns nothing (`execute if function` treats them alike;
+`store … run function`, which does not, is outside the subset). A `return`
+sets it; an ordinary call puts the caller's back afterwards, and a call
+under `return run` leaves the callee's. -/
+
+/-- `s` with the result slot set to `v`. Unfolded only on an explicit state
+    (`keepRet_mk`), like `haltedTo` below. -/
+def St.keepRet (v : Val) (s : St) : St := { s with sc := v :: s.sc.drop 1 }
+
+theorem St.keepRet_mk (v a : Val) (sc c d e) :
+    St.keepRet v ⟨a :: sc, c, d, e⟩ = ⟨v :: sc, c, d, e⟩ := rfl
+
 /-- `s` with its `halted` flag replaced / or-ed with `pc`. Deliberately NOT
     unfolded by the symbolic executor until `s` is an explicit `St.mk`
     (`haltedTo_mk`, `orHalted_mk`): unfolding the record update earlier
@@ -394,20 +412,34 @@ mutual
       let t := lastHold s cs
       let r : Val := bif t then 1 else 0
       ⟨applyStores (pc && mid) r t subs s, r, t, mid⟩
-  | .ret v, s => ⟨{ s with halted := s.halted || pc }, lit v, true, true⟩
+  | .ret v, s =>
+      ⟨(s.setIf pc 0 (lit v)).orHalted pc, lit v, true, true⟩
   | .retRun c, s =>
       -- `ReturnFromCommandCustomModifier`: once reached, the frame is
       -- discarded BEFORE the inner command runs, so the function returns
       -- whether or not the inner command succeeds.
+      -- Its result is the command's.
+      let o := step O pc c s
+      ⟨(o.st.setIf pc 0 (bif o.fired && o.ok then o.res else 0)).orHalted pc, o.res, o.ok, o.fired⟩
+  | .retCall c, s =>
+      -- The callee has left its result in the result slot.
       let o := step O pc c s
       ⟨o.st.orHalted pc, o.res, o.ok, o.fired⟩
-  | .call _ binds body, s =>
+  | .call _ false binds body, s =>
       -- Macro arguments are substituted when the call starts. A `return`
       -- inside the callee ends the callee only.
       let s1 := bindArgs pc s binds s
       let s' := runList O pc body { s1 with halted := false }
+      ⟨(s'.haltedTo s.halted).keepRet (s.get 0), 0, true, true⟩
+  | .call _ true binds body, s =>
+      let s1 := bindArgs pc s binds s
+      let s' := runList O pc body { s1 with halted := false }
       ⟨s'.haltedTo s.halted, 0, true, true⟩
-  | .rcall g binds, s =>
+  | .rcall g false binds, s =>
+      let s1 := bindArgs pc s binds s
+      ⟨(St.sel pc (O g { s1 with halted := !pc, out := [] }) s).keepRet (s.get 0),
+       0, true, true⟩
+  | .rcall g true binds, s =>
       let s1 := bindArgs pc s binds s
       -- The callee starts `halted` iff the call is gated off (`pc` false):
       -- its result is then masked by `St.sel`, and a concrete evaluator

@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "`return run function h` returns what h returns; a plain call drops it"
+}

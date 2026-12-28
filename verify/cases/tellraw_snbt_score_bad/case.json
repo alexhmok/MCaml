@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "an SNBT text component may read a score without the JSON quotes"
+}

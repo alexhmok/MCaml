@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "vanilla rejects the whole file: arguments are separated by exactly one space"
+}

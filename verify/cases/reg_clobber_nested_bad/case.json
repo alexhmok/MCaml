@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsafe",
+  "note": "the extra register write hides in a callee only the candidate calls"
+}

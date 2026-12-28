@@ -45,6 +45,10 @@ instance : DecidableEq (Tab × Bodies) := inferInstance
 instance : DecidableEq (Cmds × Tab × Bodies) := inferInstance
 instance : DecidableEq (Cmds × Cmds × Tab × Bodies) := inferInstance
 
+/-- The hidden result slot (`Mcf.Sem`, "Return values"): id 0. No score
+    holder can have this name (`holder`). -/
+def retName : String := "@return/frame.val"
+
 abbrev P := StateT Tab (Except String)
 
 def fail {α} (msg : String) : P α := throw msg
@@ -82,13 +86,18 @@ def int32Max : Int := 2147483647
 def parseInt (s : String) : P Int :=
   match s.toInt? with
   | some v =>
-      if int32Min ≤ v ∧ v ≤ int32Max then pure v
+      -- Only the canonical spelling: `String.toInt?` takes `1_0` and `+5`,
+      -- which make vanilla reject the whole file, as SNBT does `007`.
+      if toString v != s then fail s!"integer '{s}' is not in canonical form"
+      else if int32Min ≤ v ∧ v ≤ int32Max then pure v
       else fail s!"integer out of 32-bit range: {s}"
   | none => fail s!"expected integer, got '{s}'"
 
 def holder (n obj : String) : P Nat := do
   if obj != "vars" then fail s!"unsupported objective '{obj}' (only 'vars')"
-  if n.startsWith "@" then fail s!"score holder '{n}' is reserved"
+  if n.startsWith "@" || n.startsWith "$macro:" then fail s!"score holder '{n}' is reserved"
+  -- `*` is every tracked score, not a slot.
+  if n.isEmpty || n == "*" then fail s!"unsupported score holder '{n}'"
   intern n
 
 def parseOp : String → P Op
@@ -131,6 +140,10 @@ def isIdentChar (c : Char) : Bool := c.isAlphanum || c == '_'
 
 def isIdent (s : String) : Bool := !s.isEmpty && s.all isIdentChar
 
+/-- Resource locations (functions, storage ids) are lowercase; vanilla
+    rejects a file naming any other. -/
+def isLowerIdent (s : String) : Bool := isIdent s && s.all (!·.isUpper)
+
 /-- A parsed storage path. -/
 inductive SPath where
   | list (root : Nat)
@@ -139,7 +152,7 @@ inductive SPath where
 
 /-- `storage <sid> <path>`; `macroOk` allows `[$(m)]` indices. -/
 def parsePath (sid path : String) (macroOk : Bool) : P SPath := do
-  if !(sid.startsWith "mcaml:") || !(isIdent (sid.drop 6).toString) then
+  if !(sid.startsWith "mcaml:") || !(isLowerIdent (sid.drop 6).toString) then
     fail s!"unsupported storage id '{sid}'"
   -- name ( '[' idx ']' )? ( '.' field )?
   let (name, rest) := match path.splitOn "[" with
@@ -197,7 +210,11 @@ def parseLitElem (s : String) : P Lit := do
 
 /-- The literal text, spaces removed (SNBT allows them between tokens; no
     supported literal contains a string). -/
-def compact (toks : List String) : String := String.join toks
+def compact (toks : List String) : P String := do
+  for t in toks.dropLast do
+    if !(t.endsWith "," || t.endsWith ":" || t.endsWith "[" || t.endsWith "{") then
+      fail s!"unsupported space in a literal after '{t}'"
+  return String.join toks
 
 def parseLitList (s : String) : P (List Lit) := do
   if !(s.startsWith "[" && s.endsWith "]") then fail s!"expected a list literal, got '{s}'"
@@ -225,6 +242,27 @@ def parseLitList (s : String) : P (List Lit) := do
     components of a `tellraw` text. Anything else that reads game state
     (`nbt`, a non-`vars` objective) is rejected. -/
 def tellrawReads (text : String) : P (List Nat) := do
+  -- Strict JSON only: SNBT text components may leave keys unquoted, use
+  -- single quotes, or escape letters, which would hide a `score`/`nbt`.
+  let mut inStr := false
+  let mut esc := false
+  let mut bare := ""
+  let mut words : List String := []
+  for c in (" ".intercalate ((text.splitOn " ").drop 2)).toList do
+    if inStr then
+      if esc then
+        if !['"', '\\', 'n'].contains c then fail "tellraw: unsupported escape in a string"
+        esc := false
+      else if c == '\\' then esc := true
+      else if c == '"' then inStr := false
+    else if c.isAlphanum || c == '_' then bare := bare.push c
+    else
+      if !bare.isEmpty then words := bare :: words; bare := ""
+      if c == '"' then inStr := true
+      else if !(" []{},:.-".contains c) then fail s!"tellraw: unsupported character '{c}' (strict JSON only)"
+  if !bare.isEmpty then words := bare :: words
+  if words.any fun w => !(w == "true" || w == "false" || w.all Char.isDigit) then
+    fail "tellraw: only strict JSON text components are supported"
   if (text.splitOn "\"nbt\"").length > 1 then fail "tellraw with an nbt component is unsupported"
   let parts := text.splitOn "{\"score\":{\"name\":\""
   let mut reads := []
@@ -237,6 +275,16 @@ def tellrawReads (text : String) : P (List Nat) := do
   if (text.splitOn "\"score\"").length != parts.length then
     fail "unsupported tellraw score component"
   return reads
+
+/-- The command an `execute` chain ends in. -/
+def terminal : Cmd → Cmd
+  | .exec _ c => terminal c
+  | c => c
+
+/-- `Mcf.Sem` models the command's result and success. -/
+def hasResult : Cmd → Bool
+  | .set .. | .add .. | .remove .. | .get .. | .op .. | .test .. | .sget .. => true
+  | _ => false
 
 def effectHeads : List String := ["setblock", "fill", "summon", "kill"]
 
@@ -255,18 +303,25 @@ partial def parseCmd (macroOk : Bool) : List String → P Cmd
       let dk ← holder d o1; let o ← parseOp op; let sk ← holder s o2
       pure (.op dk o sk)
   | ["return", v] => do pure (.ret (← parseInt v))
-  | "return" :: "run" :: rest => do pure (.retRun (← parseCmd macroOk rest))
-  | ["function", f] => do pure (.call (← fnName f) [] .nil)
+  | "return" :: "run" :: rest => do
+      let c ← parseCmd macroOk rest
+      match terminal c with
+      | .call .. => pure (.retCall c)
+      | t =>
+          if !hasResult t then
+            fail "return run <this command> is unsupported (its result is not modelled)"
+          pure (.retRun c)
+  | ["function", f] => do pure (.call (← fnName f) false [] .nil)
   | ["function", f, "with", "storage", sid, rec] => do
       let g ← fnName f
       -- Macro arguments come from the scalar slots `@sid/rec.<m>`; the
       -- resolver binds them once it knows the callee's macro names. Until
       -- then the record rides in the name (`g|sid/rec`; `g` has no `|`).
-      if !(sid.startsWith "mcaml:") || !isIdent (sid.drop 6).toString then
+      if !(sid.startsWith "mcaml:") || !isLowerIdent (sid.drop 6).toString then
         fail s!"unsupported storage id '{sid}'"
       if !isIdent rec then fail s!"function … with storage: only a whole record is supported, got '{rec}'"
       internRecord s!"{sid} {rec}"
-      pure (.call s!"{g}|{sid}/{rec}" [] .nil)
+      pure (.call s!"{g}|{sid}/{rec}" false [] .nil)
   | "execute" :: rest => parseExec macroOk [] rest
   | "say" :: rest =>
       if rest.isEmpty then fail "empty say" else pure (.effect (" ".intercalate ("say" :: rest)) [])
@@ -285,7 +340,7 @@ partial def parseCmd (macroOk : Bool) : List String → P Cmd
       | .scalar k => pure (.get k)
       | .list _ => fail "data get of a whole list is unsupported"
   | "data" :: "modify" :: "storage" :: sid :: path :: mode :: "value" :: litToks => do
-      let lit := compact litToks
+      let lit ← compact litToks
       match ← parsePath sid path macroOk, mode with
       | .list r, "set" => pure (.sset r (← parseLitList lit))
       | .list r, "append" => pure (.sappend r (← parseLitElem lit))
@@ -304,7 +359,7 @@ partial def parseCmd (macroOk : Bool) : List String → P Cmd
   | [] => fail "empty command"
 
 partial def fnName (f : String) : P String :=
-  if f.startsWith "mcaml:" && isIdent (f.drop 6).toString then pure (f.drop 6).toString
+  if f.startsWith "mcaml:" && isLowerIdent (f.drop 6).toString then pure (f.drop 6).toString
   else fail s!"unsupported function '{f}'"
 
 /-- Accumulate `execute` subcommands until `run` or end of line. -/
@@ -319,10 +374,8 @@ partial def parseExec (macroOk : Bool) (acc : List Sub) : List String → P Cmd
       let c ← parseCmd macroOk rest
       let stores := acc.any (fun | .storeResult _ | .storeSuccess _ | .storeElem .. => true | _ => false)
       if stores then
-        match c with
-        | .set .. | .add .. | .remove .. | .get .. | .op .. | .exec .. | .test .. | .sget .. =>
-            pure ()
-        | _ => fail "execute store … run <this command> is unsupported (its result is not modelled)"
+        if !hasResult (terminal c) then
+          fail "execute store … run <this command> is unsupported (its result is not modelled)"
       pure (.exec acc.reverse c)
   | "store" :: mode :: "score" :: n :: o :: rest => do
       let k ← holder n o
@@ -344,7 +397,8 @@ partial def parseExec (macroOk : Bool) (acc : List Sub) : List String → P Cmd
       let p ← polarity pol
       let c ← match ← parsePath sid path macroOk with
         | .elem ep => pure (Cond.data ep)
-        | .list _ | .scalar _ => pure (Cond.const true)  -- exist by precondition
+        | .list r => pure (Cond.exists r)
+        | .scalar k => pure (Cond.matches k none none)  -- true iff it is set
       parseExec macroOk (.cond p c :: acc) rest
   | pol :: "score" :: a :: o1 :: "matches" :: r :: rest => do
       let p ← polarity pol
@@ -375,12 +429,24 @@ def parseFile (text : String) : P (List Cmd × Bool) := do
   let mut isMacro := false
   for raw in text.splitOn "\n" do
     let l := raw.trimAscii.toString
+    -- Vanilla joins such a line (even a comment) with the next one.
+    if l.endsWith "\\" then fail s!"line continuation is unsupported: {l}"
     if l.isEmpty || l.startsWith "#" then continue
     let (body, m) := if l.startsWith "$" then ((l.drop 1).toString, true) else (l, false)
     if m then
       if !((body.splitOn "$(").length > 1) then fail s!"macro line without a macro argument: {l}"
       isMacro := true
-    let toks := (body.splitOn " ").filter (· ≠ "")
+      -- Macro arguments may only be list indices of commands the model
+      -- interprets: in a score name or a message they are read per call.
+      let isText := fun (t : String) => t == "say" || t == "tellraw" || t == "schedule" ||
+        effectHeads.contains t
+      if (body.splitOn " ").any isText then
+        fail s!"macro argument in a line with opaque text is unsupported: {l}"
+      for part in (body.splitOn "$(").dropLast do
+        if !part.endsWith "[" then fail s!"macro argument outside a list index: {l}"
+    -- Exactly one space separates arguments: an empty token matches no
+    -- command form (messages keep theirs).
+    let toks := body.splitOn " "
     match (parseCmd m toks).run (← get) with
     | .ok (c, t) => set t; out := out.push c
     | .error e => fail s!"{e}\n  in line: {l}"
@@ -401,7 +467,7 @@ def macroIdxs : Cmd → List String
   | .test subs => subs.flatMap fun
       | .storeElem _ ⟨_, .macro m, _⟩ | .cond _ (.data ⟨_, .macro m, _⟩) => [m]
       | _ => []
-  | .retRun c => macroIdxs c
+  | .retRun c | .retCall c => macroIdxs c
   | .sget ⟨_, .macro m, _⟩ => [m]
   | .sremove _ (.macro m) => [m]
   | _ => []
@@ -424,6 +490,7 @@ def substCmd (env : List (String × Nat)) : Cmd → Cmd
   | .exec subs c => .exec (subs.map (substSub env)) (substCmd env c)
   | .test subs => .test (subs.map (substSub env))
   | .retRun c => .retRun (substCmd env c)
+  | .retCall c => .retCall (substCmd env c)
   | .sget p => .sget (substPath env p)
   | .sremove r ix => .sremove r (substIdx env ix)
   | c => c
@@ -466,8 +533,8 @@ def onCycle (files : List (String × String)) (g : String) : Bool :=
     (`isRec`), which become oracle calls `rcall`. `stack` = functions being
     expanded (a cycle the `isRec` test missed is still rejected). -/
 partial def resolveCmd (files : List (String × String)) (isRec : String → Bool)
-    (stack : List String) : Cmd → P Cmd
-  | .call name _ _ => do
+    (stack : List String) (tail : Bool := false) : Cmd → P Cmd
+  | .call name _ _ _ => do
       let (g, args) := match name.splitOn "|" with
         | [g, rec] => (g, some rec)
         | _ => (name, none)
@@ -477,9 +544,9 @@ partial def resolveCmd (files : List (String × String)) (isRec : String → Boo
       match args, isMacro with
       | none, true => fail s!"macro function mcaml:{g} called without arguments"
       | none, false =>
-          if isRec g then return .rcall g []
-          let body ← cmds.mapM (resolveCmd files isRec (g :: stack))
-          pure (.call g [] (Cmds.ofList body))
+          if isRec g then return .rcall g tail []
+          let body ← cmds.mapM (resolveCmd files isRec (g :: stack) false)
+          pure (.call g tail [] (Cmds.ofList body))
       | some rec, _ =>
           -- `rec` = "<sid>/<record>"; snapshot each macro argument into a
           -- hidden slot named after the CALLEE (not the call site): `g`'s
@@ -495,11 +562,12 @@ partial def resolveCmd (files : List (String × String)) (isRec : String → Boo
             let src ← intern s!"@{rec}.{m}"
             env := env ++ [(m, h)]
             binds := binds ++ [(h, src)]
-          if isRec g then return .rcall g binds
-          let body ← (cmds.map (substCmd env)).mapM (resolveCmd files isRec (g :: stack))
-          pure (.call g binds (Cmds.ofList body))
-  | .exec subs c => do pure (.exec subs (← resolveCmd files isRec stack c))
-  | .retRun c => do pure (.retRun (← resolveCmd files isRec stack c))
+          if isRec g then return .rcall g tail binds
+          let body ← (cmds.map (substCmd env)).mapM (resolveCmd files isRec (g :: stack) false)
+          pure (.call g tail binds (Cmds.ofList body))
+  | .exec subs c => do pure (.exec subs (← resolveCmd files isRec stack tail c))
+  | .retRun c => do pure (.retRun (← resolveCmd files isRec stack false c))
+  | .retCall c => do pure (.retCall (← resolveCmd files isRec stack true c))
   | c => pure c
 
 /-- Resolve an entry point. A macro function is checked as if called with
@@ -511,9 +579,9 @@ def resolveFn (files : List (String × String)) (isRec : String → Bool) (f : S
   let (_, isMacro) ← parseFile (← lookup files f)
   let name := if isMacro then s!"{f}|mcaml:tmp/args" else f
   internRecord "mcaml:tmp args"
-  match ← resolveCmd files isRec [] (.call name [] .nil) with
-  | .call _ [] body => return body
-  | c => return .cons c .nil
+  match ← resolveCmd files isRec [] true (.call name false [] .nil) with
+  | .call _ _ [] body => return body
+  | c => return .cons (.retCall c) .nil
 
 /-- The body of a recursive function `g`, as its oracle calls run it: macro
     arguments read from the hidden slots the caller bound (`resolveCmd`). -/
@@ -524,7 +592,7 @@ def resolveBody (files : List (String × String)) (isRec : String → Bool) (g :
   if isMacro then
     for m in (cmds.flatMap macroIdxs).eraseDups do
       env := env ++ [(m, ← intern s!"$macro:{g}.{m}")]
-  let body ← (cmds.map (substCmd env)).mapM (resolveCmd files isRec [g])
+  let body ← (cmds.map (substCmd env)).mapM (resolveCmd files isRec [g] false)
   return Cmds.ofList body
 
 /-- Names of the oracle calls in a resolved program (inlined bodies
@@ -533,9 +601,9 @@ partial def rcallNames (cs : Cmds) : List String :=
   cs.toList.flatMap go
 where
   go : Cmd → List String
-    | .rcall g _ => [g]
-    | .call _ _ b => rcallNames b
-    | .exec _ c | .retRun c => go c
+    | .rcall g _ _ => [g]
+    | .call _ _ _ b => rcallNames b
+    | .exec _ c | .retRun c | .retCall c => go c
     | _ => []
 
 /-- Resolve the bodies of every recursive function reachable from `todo`
@@ -558,6 +626,31 @@ def sameFile (refFiles candFiles : List (String × String)) (g : String) : Bool 
   | some (_, a), some (_, b) => a == b
   | _, _ => false
 
+/-- Functions a resolved program schedules (its `schedule` effect texts). -/
+partial def scheduledNames (cs : Cmds) : List String :=
+  cs.toList.flatMap go
+where
+  go : Cmd → List String
+    | .effect t _ => match t.splitOn " " with
+        | "schedule" :: "function" :: f :: _ => [(f.drop 6).toString]
+        | _ => []
+    | .call _ _ _ b => scheduledNames b
+    | .exec _ c | .retRun c | .retCall c => go c
+    | _ => []
+
+/-- Every function `todo` reaches, through calls or `schedule`. -/
+partial def reachAll (files : List (String × String)) (todo seen : List String) : List String :=
+  match todo with
+  | [] => seen
+  | g :: rest =>
+      if seen.contains g then reachAll files rest seen
+      else
+        let next := match files.find? (·.1 == g) with
+          | none => []
+          | some (_, text) => ((text.splitOn "function mcaml:").drop 1).map fun p =>
+              (p.takeWhile isIdentChar).toString
+        reachAll files (next ++ rest) (g :: seen)
+
 /-- Resolve the reference and the candidate entry points against one shared
     table (reference first, so its ids are stable), plus the bodies of every
     function called as an oracle: (name, reference body, candidate body).
@@ -572,9 +665,17 @@ def resolvePair (modular : Bool) (refFiles candFiles : List (String × String)) 
   let isRec := fun g => onCycle refFiles g || onCycle candFiles g ||
     (modular && g != f && sameFile refFiles candFiles g)
   match (do
+      -- The result slot first: `Mcf.Sem` fixes its id (0).
+      let _ ← intern retName
       let r ← resolveFn refFiles isRec f
       let c ← resolveFn candFiles isRec f
       let bs ← resolveBodies refFiles candFiles isRec (rcallNames r ++ rcallNames c) []
+      -- A scheduled function runs later, outside this check, so it (and all
+      -- it reaches) must be the same on both sides.
+      let sched := (r :: c :: bs.flatMap fun (b : String × Cmds × Cmds) => [b.2.1, b.2.2]).flatMap scheduledNames
+      for g in reachAll refFiles sched [] do
+        if !sameFile refFiles candFiles g then
+          fail s!"schedules a function that reaches mcaml:{g}, which is missing or differs between the two sides"
       pure (r, c, bs)).run {} with
   | .ok ((r, c, bs), t) => .ok (r, c, t, bs)
   | .error e => .error e

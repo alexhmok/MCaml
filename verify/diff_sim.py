@@ -158,11 +158,18 @@ def sim_list(w, root):
     return [dict((k, int(x)) for k, x in e.items()) if isinstance(e, dict) else int(e) for e in v]
 
 
-def sim_eval(d, fn, names, roots, trial, chain_limit):
+RESULT = ("@return/frame.val",)  # Parse.retName
+
+
+def sim_run(d, fn, names, roots, trial, chain_limit):
+    """Run `fn` from `trial`: the final World, None (cut off), or
+    ("sim-error", why)."""
     sim.DIR = d
     w = sim.World()
     w.chain_limit = chain_limit
     for n in names:
+        if n in RESULT:
+            continue
         v = trial.get(n, 256 if n == "$c256" else 0)
         if n.startswith("@"):
             sid, path = n[1:].split("/", 1)
@@ -193,8 +200,19 @@ def sim_eval(d, fn, names, roots, trial, chain_limit):
         return ("sim-error", repr(e))
     if w.chain_aborts:
         return None
+    return w
+
+
+def sim_eval(d, fn, names, roots, trial, chain_limit):
+    w = sim_run(d, fn, names, roots, trial, chain_limit)
+    if w is None or isinstance(w, tuple):
+        return w
     vals = {}
+    r = w.fn_result  # None, or (success, value)
+    vals[RESULT[0]] = int(r[1]) if r is not None and r[0] else 0
     for n in names:
+        if n in RESULT:
+            continue
         if n.startswith("@"):
             sid, path = n[1:].split("/", 1)
             rec, fld = path.split(".", 1)
@@ -234,7 +252,7 @@ def main():
         # `$macro:<f>.<m>` are the model's hidden macro-argument slots (no
         # score exists in the game): not compared.
         cmp_names = [n for n in names if not n.startswith("$macro:")]
-        inputs = [n for n in names if n != "$c256"]
+        inputs = [n for n in names if n != "$c256" and n not in RESULT]
         trials = []
         for i in range(a.trials):
             pick = (lambda: rng.choice(EDGE)) if i % 2 else (lambda: rng.randint(-2**31, 2**31 - 1))

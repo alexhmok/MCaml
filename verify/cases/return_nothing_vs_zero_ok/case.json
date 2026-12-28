@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "`execute if function` treats `return 0` like running off the end"
+}

@@ -1,0 +1,5 @@
+{
+  "fn": "a_get",
+  "expect": "refuted",
+  "note": "a runtime getter returns its value in $arr_result"
+}

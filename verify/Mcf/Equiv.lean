@@ -2,12 +2,14 @@ import Std.Tactic.BVDecide
 import Mcf.Sem
 import Mcf.Parse
 import Mcf.SymExec
+import Mcf.Scan
 
 /-
   What "equivalent" means, and the proof tactic.
 
-  Observable slots: every slot either program mentions EXCEPT the scratch
-  set below, which MCaml's runtime conventions make dead at function exit
+  Observable slots (`Scan.obsSlots`): every slot either program mentions
+  EXCEPT the scratch set (`Scan.isScratch`), which MCaml's runtime
+  conventions make dead at function exit
   (see CLAUDE.md "Runtime conventions"). Everything else — `$ret`,
   `$ref_*`, `$tick_iters_*`, `param_N`, globals — must end equal.
   `param_N` is deliberately observable (conservative: a caller may in
@@ -15,7 +17,14 @@ import Mcf.SymExec
   Scratch: `$r<N>`, `$arr_result`, `$arr_set_val`, `$fmul_t`, `$code`,
   `$apply_arg_*`, the hidden macro-argument slots `$macro*`, and the
   macro-argument record `mcaml:tmp args` (`@mcaml:tmp/…`), which MCaml
-  writes right before every macro call.
+  writes right before every macro call. A function that runs in its
+  caller's register frame, and a runtime getter's `$arr_result`, are
+  exceptions: see `Scan.obsSlots`. The function's returned value is
+  observable (`Mcf.Sem`, "Return values").
+
+  What state equality cannot say (registers the caller may keep live,
+  scores that may be unset, storage that may not exist) is a separate
+  conjunct of `Verified`: `Scan.violations … = []`.
 
   Observable storage: every storage list either program mentions; two lists
   are equal iff they have the same length and every element agrees (same
@@ -23,22 +32,16 @@ import Mcf.SymExec
   its unmentioned ones, see `Mcf.Sem` field 1).
 
   Preconditions: runtime constant slots hold their values (`$c256` = 256);
+  the result slot is 0 (nothing returned yet);
   list lengths are non-negative ints.
 -/
 namespace Mcf
 
-def isScratch (n : String) : Bool :=
-  (n.startsWith "$r" && n.length > 2 && ((n.drop 2).all Char.isDigit)) ||
-  n == "$arr_result" || n == "$arr_set_val" || n == "$fmul_t" ||
-  n == "$code" || n.startsWith "$apply_arg_" || n.startsWith "$macro" ||
-  n.startsWith "@mcaml:tmp/"
-
-def obsSlots (names : Array String) : List Nat :=
-  (List.range names.size).filter fun i => !isScratch names[i]!
-
 def constSlots (names : Array String) : List (Nat × Val) :=
   (List.range names.size).filterMap fun i =>
-    if names[i]! == "$c256" then some (i, 256) else none
+    if names[i]! == "$c256" then some (i, 256)
+    else if names[i]! == Parse.retName then some (i, 0)
+    else none
 
 /-- Field ids of the named compound fields (`Mcf.Sem`: ids ≥ 2). -/
 def fieldIds (t : Parse.Tab) : List Nat := (List.range t.fieldNames.size).map (· + 2)
@@ -104,7 +107,8 @@ def Verified (refFiles candFiles : List (String × String)) (f : String) : Prop 
   ∃ (modular : Bool) (ref cand : Cmds) (t : Parse.Tab) (obs : List Nat) (consts : List (Nat × Val))
     (roots flds : List Nat) (bodies : List (String × Cmds × Cmds)),
     Parse.resolvePair modular refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
-    obs = obsSlots t.slots ∧ consts = constSlots t.slots ∧
+    Scan.violations t ref cand bodies = [] ∧
+    obs = Scan.obsSlots f t ref bodies ∧ consts = constSlots t.slots ∧
     roots = List.range t.roots.size ∧ flds = fieldIds t ∧
     EquivSpec t.slots.size t.roots.size ref cand obs consts roots flds ∧
     ∀ b ∈ bodies, BodyEq t.slots.size t.roots.size b.2.1 b.2.2
@@ -118,13 +122,14 @@ theorem Verified.sound {refFiles candFiles : List (String × String)} {f : Strin
     (h : Verified refFiles candFiles f) :
     ∃ (modular : Bool) (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds)),
       Parse.resolvePair modular refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
+      Scan.violations t ref cand bodies = [] ∧
       ∀ d, ObsEq t.slots.size t.roots.size
         (oracleN t.slots.size t.roots.size (bodyOf true bodies) d)
         (oracleN t.slots.size t.roots.size (bodyOf false bodies) d)
-        ref cand (obsSlots t.slots) (constSlots t.slots) (List.range t.roots.size)
+        ref cand (Scan.obsSlots f t ref bodies) (constSlots t.slots) (List.range t.roots.size)
         (fieldIds t) := by
-  obtain ⟨modular, ref, cand, t, obs, consts, roots, flds, bodies, hr, ho, hc, hro, hf, he, hb⟩ := h
-  refine ⟨modular, ref, cand, t, bodies, hr, fun d => ?_⟩
+  obtain ⟨modular, ref, cand, t, obs, consts, roots, flds, bodies, hr, hs, ho, hc, hro, hf, he, hb⟩ := h
+  refine ⟨modular, ref, cand, t, bodies, hr, hs, fun d => ?_⟩
   rw [← oracleN_eq _ _ bodies hb d]
   subst ho hc hro hf
   exact he _

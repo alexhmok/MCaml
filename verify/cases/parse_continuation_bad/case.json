@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "a line ending in a backslash swallows the next line, even in a comment"
+}

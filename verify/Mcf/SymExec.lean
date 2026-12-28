@@ -307,7 +307,7 @@ macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
       simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
         applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, bindArgs, fdiv, fmod, St.sel, selSc, selLs, St.haltedTo_mk, St.orHalted_mk,
+        applyStores, bindArgs, fdiv, fmod, St.sel, selSc, selLs, St.haltedTo_mk, St.orHalted_mk, St.keepRet_mk,
         sread, swrite, pathExists, locIdx, locOk, normIdx, nidx, inRange,
         LSt.write, LSt.wfield, LSt.append, LSt.del, LSt.reset, Elt.has, Elt.val,
         lookupF, Lit.toElt, litHas, litVal, List.map_cons, List.map_nil, List.length_cons,

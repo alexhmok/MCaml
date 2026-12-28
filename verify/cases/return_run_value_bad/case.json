@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "refuted",
+  "note": "`return run <command>` returns the command's result (7); running off the end returns nothing"
+}

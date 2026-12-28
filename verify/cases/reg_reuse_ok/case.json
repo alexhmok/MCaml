@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "writing a register the reference writes too is fine, whatever the value"
+}

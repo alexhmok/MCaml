@@ -2,6 +2,7 @@
 """Stage-0/1 equivalence checker driver for MCaml `.mcfunction` output.
 
   mcequiv.py check REFDIR CANDDIR FN [--budget SECS] [--keep] [--no-cache]
+                   [--no-cost]
       Decide whether CANDDIR's FN is equivalent to REFDIR's FN (CANDDIR
       overlays REFDIR, so a candidate may replace just FN's file). Prints one
       JSON object: {"verdict": ..., ...}. If no file FN reaches differs
@@ -16,6 +17,13 @@
         unconfirmed   bv_decide reported a counterexample that concrete
                       execution does not reproduce (model/encoding issue;
                       never treated as a rejection of the candidate).
+        unsafe        a side condition fails (Mcf/Scan.lean): the candidate
+                      writes a scratch register the reference never writes,
+                      may test an unset score, or uses other storage.
+        costlier      proved equivalent, but on some sampled input it costs
+                      more against vanilla's command-chain limit than the
+                      reference (sim.py's calibrated count); --no-cost
+                      skips this.
         timeout       the SAT budget ran out (escalate, do not reject).
         unsupported   a command outside the stage-1 subset (see README).
         effects_mismatch  the two sides' effect sequences (say / storage
@@ -25,7 +33,8 @@
 
   mcequiv.py cases [NAME ...]
       Run verify/cases/*: each has ref/, cand/, and `case.json` with
-      {"fn": ..., "expect": <verdict>, "budget": optional}. Exit 1 on any
+      {"fn": ..., "expect": <verdict>, "budget": optional, "cost": false
+      to skip the cost check}. Exit 1 on any
       mismatch.
 
 Exit status of `check`: 0 proved, 1 refuted, 2 other.
@@ -35,12 +44,15 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import diff_sim  # noqa: E402
 MCVERIFY = os.path.join(HERE, ".lake", "build", "bin", "mcverify")
 LAKE = os.path.expanduser("~/.elan/bin/lake")
 WORK = os.path.join(HERE, "work")
@@ -88,20 +100,12 @@ def signed(v: int) -> int:
     return v - U32 if v >= 1 << 31 else v
 
 
-def is_scratch(n: str) -> bool:
-    # Mirrors Mcf.isScratch (Equiv.lean), plus the model's hidden macro
-    # argument slots (`$macro:<f>.<m>`, no score exists in the game) and the
-    # `mcaml:tmp args` record, which is scratch by assumption.
-    return (bool(re.fullmatch(r"\$r\d+", n)) or n in
-            ("$arr_result", "$arr_set_val", "$fmul_t", "$code")
-            or n.startswith("$apply_arg_") or n.startswith("$macro:")
-            or n.startswith("@mcaml:tmp/args."))
-
-
 def run_eval(d: str, fn: str, assign: dict) -> tuple[dict, list]:
     line = " ".join(f"{k}={v}" for k, v in assign.items()) + "\n"
+    # A bounded recursion depth: a counterexample may make a candidate (or a
+    # recursion entered with an arbitrary argument) run forever.
     r = subprocess.run([MCVERIFY, "eval", d, fn], input=line, capture_output=True,
-                       text=True)
+                       text=True, timeout=20, env=dict(os.environ, MCF_EVAL_DEPTH="5000"))
     if r.returncode != 0:
         raise RuntimeError(r.stdout + r.stderr)
     slots_s, eff_s, lists_s = r.stdout.rstrip("\n").split("\t")
@@ -130,16 +134,28 @@ def initial(k: str, assign: dict) -> int:
     return assign.get(k, 256 if k == "$c256" else 0)
 
 
-def confirm(refdir: str, canddir: str, fn: str, assign: dict) -> tuple[bool, dict]:
+def confirm(refdir: str, canddir: str, fn: str, assign: dict, hidden: set) -> tuple[bool, dict]:
     """Run both sides concretely on `assign`; report whether they differ.
-    A slot only one side mentions keeps its initial value on the other."""
-    rs, re_ = run_eval(refdir, fn, assign)
-    cs, ce = run_eval(overlay_dir(refdir, canddir), fn, assign)
+    A slot only one side mentions keeps its initial value on the other;
+    `hidden` = the slots that may differ (`mcverify gen` prints them)."""
+    tmp = overlay_dir(refdir, canddir)
+    try:
+        rs, re_ = run_eval(refdir, fn, assign)
+        if diff_sim.DEPTH_MARKER in re_:
+            return False, {}  # the reference does not finish: no witness
+        cs, ce = run_eval(tmp, fn, assign)
+    except subprocess.TimeoutExpired:
+        return False, {}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     diffs = {}
     for k in sorted(set(rs) | set(cs)):
-        if is_scratch(k):
+        if k in hidden:
             continue
-        a, b = rs.get(k, initial(k, assign)), cs.get(k, initial(k, assign))
+        if diff_sim.is_root(k):
+            a, b = (diff_sim.parse_lean_list(x.get(k, assign.get(k, "[]"))) for x in (rs, cs))
+        else:
+            a, b = rs.get(k, initial(k, assign)), cs.get(k, initial(k, assign))
         if a != b:
             diffs[k] = {"ref": a, "cand": b}
     if re_ != ce:
@@ -168,28 +184,30 @@ def list_fields(dirs: list[str]) -> dict:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def storage_witness(refdir: str, canddir: str, fn: str, assign: dict,
-                    trials: int = 64) -> tuple[dict, dict] | None:
-    """A `bv_decide` counterexample fixes scores but not storage contents
-    (initial lists are uninterpreted functions). Search random list
-    contents, with the counterexample's scores, for a concrete witness."""
+def random_witness(refdir: str, canddir: str, fn: str, names: list, assign: dict,
+                   hidden: set, trials: int = 64) -> tuple[dict, dict] | None:
+    """Search random states for a concrete difference. `assign`: the scores
+    of a `bv_decide` counterexample (it fixes scores but not the initial
+    lists, which are uninterpreted), kept in half of the trials."""
     roots = list_roots(refdir, fn)
-    if not roots:
-        return None
     fields = list_fields([refdir, canddir])
     rng = random.Random(0)
-    edge = [0, 1, -1, 2, 100, 2**31 - 1, -2**31]
-    def val():
-        return rng.choice(edge) if rng.random() < 0.5 else rng.randint(-1000, 1000)
-    for _ in range(trials):
-        a = dict(assign)
+    edge = [0, 1, -1, 2, -2, 10, 100, 2**31 - 1, -2**31]
+    deadline = time.time() + 60
+    for i in range(trials):
+        if time.time() > deadline:
+            return None
+        pick = [lambda: rng.randint(-3, 8), lambda: rng.choice(edge),  # noqa: B023
+                lambda: rng.randint(-2**31, 2**31 - 1)][i % 3]
+        a = {n: pick() for n in names if n != "$c256" and n not in diff_sim.RESULT} \
+            if i else {}
+        if assign and i % 2:
+            a = dict(assign)
         for r in roots:
             fs = fields.get(r)
-            xs = [({f: val() for f in fs} if fs else val()) for _ in range(rng.randint(0, 5))]
-            a[r] = "[" + ",".join(
-                ("{" + ",".join(f"{k}:{v}" for k, v in x.items()) + "}") if isinstance(x, dict)
-                else str(x) for x in xs) + "]"
-        differ, diffs = confirm(refdir, canddir, fn, a)
+            xs = [({f: pick() for f in fs} if fs else pick()) for _ in range(rng.randint(0, 5))]
+            a[r] = diff_sim.snbt(xs)
+        differ, diffs = confirm(refdir, canddir, fn, a, hidden)
         if differ:
             return a, diffs
     return None
@@ -236,7 +254,50 @@ def _checker_version() -> str:
                 with open(os.path.join(root, f), "rb") as fh:
                     h.update(os.path.relpath(os.path.join(root, f), HERE).encode()
                              + b"\0" + fh.read() + b"\0")
+    with open(os.path.join(os.path.dirname(HERE), "sim", "sim.py"), "rb") as fh:
+        h.update(fh.read())  # the cost model
     return h.hexdigest()
+
+
+def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60) -> dict:
+    """Turn a `proved` verdict into `costlier` if the candidate charges more
+    commands than the reference on some sampled input."""
+    if r["verdict"] != "proved" or r.get("identical"):
+        return r
+    tmp = overlay_dir(refdir, canddir)
+    try:
+        tabs = [diff_sim.table(d, fn)[0] for d in (refdir, tmp)]
+        names = sorted(set(tabs[0][0]) | set(tabs[1][0]))
+        roots = sorted(set(tabs[0][1]) | set(tabs[1][1]))
+        fields = list_fields([refdir, tmp])
+        rng = random.Random(0)
+        total = [0, 0]
+        n = 0
+        worst = None
+        for i in range(trials):
+            pick = [lambda: rng.randint(-3, 12), lambda: rng.choice(diff_sim.EDGE),
+                    lambda: rng.randint(-2**31, 2**31 - 1)][i % 3]
+            t = {k: pick() for k in names if k != "$c256" and k not in diff_sim.RESULT}
+            for root in roots:
+                fs = fields.get(root)
+                t[root] = [{f: rng.randint(-1, 4) for f in fs} if fs else rng.randint(-9, 9)
+                           for _ in range(rng.randint(0, 8))]
+            ws = [diff_sim.sim_run(d, fn, names, roots, t, 100_000) for d in (refdir, tmp)]
+            if isinstance(ws[0], tuple) or ws[0] is None:
+                continue  # the reference does not finish: nothing to compare
+            c = [100_000 if w is None or isinstance(w, tuple) else w.chain_count for w in ws]
+            n += 1
+            total = [total[0] + c[0], total[1] + c[1]]
+            if c[1] > c[0] and (worst is None or c[1] - c[0] > worst["cand"] - worst["ref"]):
+                worst = {"ref": c[0], "cand": c[1],
+                         "inputs": {k: v for k, v in t.items() if not k.startswith("$r")}}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    r = dict(r, cost={"trials": n, "ref_total": total[0], "cand_total": total[1]})
+    if worst:
+        r["verdict"] = "costlier"
+        r["cost"]["worst"] = worst
+    return r
 
 
 def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
@@ -298,30 +359,30 @@ def check_mode(refdir: str, canddir: str, fn: str, budget: int, keep: bool,
                        capture_output=True, text=True, env=env)
     m = re.search(r"^opaque-calls: (\d+)$", g.stderr, re.M)
     opaque = int(m.group(1)) if m else 0
-    res = _check_gen(refdir, canddir, fn, budget, keep, wall, out, g)
+    m = re.search(r"^unobserved: (.*)$", g.stderr, re.M)
+    hidden = set(m.group(1).split()) if m else set()
+    res = _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden)
     res["opaque_calls"] = opaque
     return res
 
 
-def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g) -> dict:
+def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden) -> dict:
     if g.returncode == 3:
         return {"verdict": "unsupported", "reason": g.stdout.strip()[len("UNSUPPORTED: "):]}
-    if g.returncode not in (0, 4):
+    if g.returncode not in (0, 4, 5):
         return {"verdict": "error", "reason": (g.stdout + g.stderr).strip()}
     names = g.stdout.splitlines()
-    if g.returncode == 4:
-        # Different effect sequences: the stage-1 spec cannot accept this.
-        # Look for a concrete witness to report a real refutation.
+    if g.returncode in (4, 5):
+        # No theorem to try: the effect sequences differ, or a side condition
+        # fails. A concrete witness still makes it a real refutation.
+        why = names[0]
         names = names[1:]
-        rng = random.Random(0)
-        edge = [0, 1, -1, 2, -2, 10, 100, 2**31 - 1, -2**31]
-        for trial in range(64):
-            assign = {n: (rng.choice(edge) if trial % 2 else rng.randint(-2**31, 2**31 - 1))
-                      for n in names if n != "$c256"} if trial else {}
-            differ, diffs = confirm(refdir, canddir, fn, assign)
-            if differ:
-                return {"verdict": "refuted", "inputs": assign, "diffs": diffs,
-                        "reason": "effect sequences differ"}
+        w = random_witness(refdir, canddir, fn, names, {}, hidden)
+        if w:
+            return {"verdict": "refuted", "inputs": w[0], "diffs": w[1],
+                    "reason": "effect sequences differ" if g.returncode == 4 else why}
+        if g.returncode == 5:
+            return {"verdict": "unsafe", "reason": why[len("UNSAFE: "):]}
         return {"verdict": "effects_mismatch",
                 "reason": "effect sequences differ structurally; no concrete witness"}
     t0 = time.time()
@@ -343,18 +404,21 @@ def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g) -> dict:
     if "timed out" in text:
         res["verdict"] = "timeout"
         return res
-    if "counterexample" in text:
+    # A goal without variables ("3 = 4") has no hypotheses for bv_decide.
+    if "counterexample" in text or "None of the hypotheses are in the supported" in text:
         assign = {}
         for m in re.finditer(r"^sc\S* (\d+) = (\d+)#32$", text, re.M):
             k = int(m.group(1))
             if k < len(names):
                 assign[names[k]] = signed(int(m.group(2)))
+        for n in diff_sim.RESULT:
+            assign.pop(n, None)
         for n in names:  # runtime constants hold their value
             if n == "$c256":
                 assign[n] = 256
-        differ, diffs = confirm(refdir, canddir, fn, assign)
+        differ, diffs = confirm(refdir, canddir, fn, assign, hidden)
         if not differ:
-            w = storage_witness(refdir, canddir, fn, assign)
+            w = random_witness(refdir, canddir, fn, names, assign, hidden)
             if w:
                 assign, diffs = w
                 differ = True
@@ -378,12 +442,16 @@ def run_cases(names: list[str]) -> int:
         spec = json.load(open(os.path.join(d, "case.json")))
         r = check(os.path.join(d, "ref"), os.path.join(d, "cand"), spec["fn"],
                   spec.get("budget", 10))
+        if spec.get("cost", True):
+            r = cost_gate(os.path.join(d, "ref"), os.path.join(d, "cand"), spec["fn"], r)
         ok = r["verdict"] == spec["expect"]
         bad += not ok
         extra = ""
         if r["verdict"] in ("refuted", "unconfirmed"):
             extra = f" inputs={r['inputs']} diffs={r['diffs']}"
-        elif r["verdict"] in ("unsupported", "error"):
+        elif r["verdict"] == "costlier":
+            extra = f" {r['cost']['worst']}"
+        elif r["verdict"] in ("unsupported", "error", "unsafe"):
             extra = f" ({r.get('reason','')[:160]})"
         print(f"{'PASS' if ok else 'FAIL'} {name}: {r['verdict']}"
               f" (expected {spec['expect']}, {r.get('seconds','-')}s){extra}")
@@ -397,6 +465,8 @@ def main(argv: list[str]) -> int:
             budget = int(argv[argv.index("--budget") + 1])
         r = check(argv[1], argv[2], argv[3], budget, keep="--keep" in argv,
                   shortcuts="--no-cache" not in argv)
+        if "--no-cost" not in argv:
+            r = cost_gate(argv[1], argv[2], argv[3], r)
         print(json.dumps(r, indent=2))
         return {"proved": 0, "refuted": 1}.get(r["verdict"], 2)
     if argv and argv[0] == "cases":

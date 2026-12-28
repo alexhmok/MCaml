@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "unsupported",
+  "note": "a macro argument in a score holder names a different score per call"
+}
