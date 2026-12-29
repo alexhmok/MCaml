@@ -100,18 +100,29 @@ every recursive function either side reaches, such that
      `setblock`, `fill`, `summon`, `kill`, `schedule`, and the effects of
      recursive calls) is identical: same texts, same order, equivalent
      path conditions;
-2. `BodyEq` for each recursive function `g`: run with the same oracle from
-   the same arbitrary state, the reference and candidate bodies of `g` end
-   in the SAME state (every slot, list and effect: callers' frames and
-   registers live there).
+2. `BodyRel` for each recursive function `g` (Mcf/Dead.lean): `g` has two
+   sets of DEAD slots, `I` (its result does not depend on their entry
+   values) and `U` (they may end different). From any two states that agree
+   outside `I`, the reference and candidate bodies end in states that agree
+   outside `U`: every other slot, every list, every effect. A recursive call
+   inside a body promises no more than that: its `U` slots come back with
+   arbitrary values, chosen separately for the two sides (`Junk`). With
+   both sets empty this is plain equality of final states.
+
+`EquivSpec` reads the recursive calls the same way, so a program that looks
+at a slot its callee left dead is not provable. The sets are a guess of the
+generator (`Scan.guessDead`) and are NOT trusted: `Verified` holds for
+whatever sets make the proofs go through, and its conclusion does not
+mention them.
 
 `Verified.sound` turns this into a statement about the real programs:
 `oracleN E d` runs a recursive function's body with recursion depth at most
-`d` (a deeper call changes no state and logs the marker effect
-`<recursion depth exhausted>`), and for every `d` the reference (its recursive functions running their
+`d` (a deeper call only logs the marker effect
+`<recursion depth exhausted>`; a call the program has returned before
+reaching does nothing), and for every `d` the reference (its recursive functions running their
 reference bodies) and the candidate (running theirs) agree observably. The
-induction on `d` (`oracleN_eq`, regression verification) is proved once in
-Mcf/Equiv.lean. Every terminating execution is the depth-`d` one for all
+induction on `d` (`oracleN_agree`, regression verification) is proved once in
+Mcf/Dead.lean. Every terminating execution is the depth-`d` one for all
 large `d`; the command-chain limit makes every real execution terminate.
 
 Observable = every slot either side mentions except the scratch set
@@ -121,7 +132,9 @@ the hidden macro-argument slots `$macro:*`, and the macro-argument record
 Two exceptions make scratch observable: registers, in a function that shares
 its caller's frame (`_call<N>`, `__arm<N>`, or any that reads a register it
 did not set), and `$arr_result`, when the reference itself writes it (the
-getters). `param_N` is observable (conservative). The function's **return
+getters). That scratch is dead at exit is trusted, for recursive functions
+as for others; `dead_regs.py` tests it on whole builds (see "Results").
+`param_N` is observable (conservative). The function's **return
 value** is observable too, as the slot `@return/frame.val`: 0 when it
 returns nothing, fails or returns 0, which vanilla's `if function` and
 `store result` cannot tell apart. Preconditions: `$c256 = 256`; every slot
@@ -146,12 +159,18 @@ The scan is trusted: it is a definition, not a theorem. `fuzz.py scan`
 checks its claims against sim.py with scores really unset.
 
 Limits of the recursive rule: the oracle is uninterpreted, so two calls
-agree only when called in syntactically equal states, and `BodyEq` asks
-for equal FINAL STATES including scratch registers. Self-checks and
-candidates that keep the register discipline around recursive calls pass;
-a candidate that renames registers live across a recursive call does not
-(it is reported unproved, never accepted). `BodyEq` assumes no
-precondition (not even `$c256`).
+agree only when their entry states are provably equal outside `I`. `BodyRel`
+assumes nothing about the entry state, not even `$c256`, and in particular
+no fact a wrapper establishes: a loop body that replaces `$ref_licm_0` by
+the constant its wrapper stored there is refuted (`dead_loop_const_bad`).
+That is deliberate. The body is also entered by the scheduler on a later
+tick, and by anyone who calls it, and no proof about these files can say
+what the slot holds then.
+
+`mcequiv.py` tries up to four modes and reports the one that worked:
+`modular`, `modular+dead`, `inline`, `inline+dead`. The `dead` modes
+(`MCF_DEAD=1`) use the guessed sets and inline the `_call<N>` save/restore
+helpers of recursive functions; the others use empty sets.
 
 ### How the proof is found (Mcf/SymExec.lean)
 
@@ -259,8 +278,8 @@ cycle (either side) are oracle calls, their bodies checked separately.
 **Modular mode (default).** A call to a function `g` whose file text is
 identical on both sides (and every file `g` reaches is identical too) is
 also made an oracle call, instead of being inlined: `g`'s body joins the
-checked bodies and, being the same text on both sides, its `BodyEq` is
-proved by `rfl`. This keeps the inlined size proportional to the code
+checked bodies and, being the same text on both sides, its `BodyRel`
+holds for the text itself (`bodyRel_self`). This keeps the inlined size proportional to the code
 that changed, which is what an LLM rewrite of one function produces.
 Two oracle applications `O g S1`, `O g S2` are merged when `S1 = S2` is
 provable (`oracleCongr` in Mcf/SymExec.lean, Ackermann congruence; each

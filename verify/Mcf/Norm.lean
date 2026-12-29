@@ -2,7 +2,7 @@ import Mcf.Sem
 
 /-
   `norm` (Mcf/Sem.lean) rebuilds a callee's entry state from its reads, so
-  that `BodyEq`'s arbitrary state `mkSt …` covers it. Here: on every state a
+  that `BodyRel`'s arbitrary state `mkSt …` covers it. Here: on every state a
   run reaches, that only clears the `halted` flag, the effect log and the
   result slot (0 anyway while a function runs: only `return` writes it), as a
   call does (`oracleN_step`). The reason is that no command changes the

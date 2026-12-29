@@ -411,6 +411,37 @@ def scan(a):
     return bad
 
 
+def on_cycle(files):
+    """The functions among `files` that can call themselves."""
+    calls = {f: {g for g in re.findall(r"function mcaml:([\w/]+)", (b or b"").decode()) if g in files}
+             for f, b in files.items()}
+    out = []
+    for f in files:
+        seen, todo = set(), list(calls[f])
+        while todo:
+            g = todo.pop()
+            if g not in seen:
+                seen.add(g)
+                todo += calls[g]
+        if f in seen:
+            out.append(f)
+    return sorted(out)
+
+
+def rename_reg(rng, ls):
+    """Use another register for one of them, everywhere in the file or from
+    some line on: right if the old one is dead there, wrong if a caller or
+    a helper still reads it."""
+    regs = sorted(set(re.findall(r"\$r\d+(?= vars)", "\n".join(ls))))
+    if not regs:
+        return ls
+    a, b = rng.choice(regs), f"$r{rng.randrange(len(regs) + 3)}"
+    i = 0 if rng.random() < .6 else rng.randrange(len(ls))
+    swap = rng.random() < .5
+    return ls[:i] + [re.sub(r"\$r\d+(?= vars)", lambda m: b if m[0] == a else
+                            a if swap and m[0] == b else m[0], l) for l in ls[i:]]
+
+
 def mutate(rng, fs, pool, only=None):
     """One random edit; returns the changed files."""
     fs = {k: list(v) for k, v in fs.items()}
@@ -472,7 +503,8 @@ def attack(ref, cand, fn, seed, trials=150):
     may = set(re.findall(r"players (?:set|add|remove|operation) (\S+) vars", text)) \
         | set(re.findall(r"store (?:result|success) score (\S+) vars", text)) \
         | set(re.findall(r"vars >< (\S+) vars", text))
-    scratch = lambda n: (re.fullmatch(r"\$r\d+|\$arr_result|\$arr_set_val|\$fmul_t|\$code|"  # noqa: E731
+    shares = re.search(r"(_call|__arm)\d+$", fn)  # its registers are its caller's
+    scratch = lambda n: not (shares and re.fullmatch(r"\$r\d+", n)) and (re.fullmatch(r"\$r\d+|\$arr_result|\$arr_set_val|\$fmul_t|\$code|"  # noqa: E731
                                       r"\$apply_arg_\d+", n) or n.startswith(("$macro:", "@mcaml:tmp/")))
     done = 0
     # A compiler slot the reference tests is one its callers set.
@@ -541,14 +573,14 @@ class Run:
         self.world = None if w is None or isinstance(w, tuple) else w
 
 
-def one_mutant(seed, builds):
+def one_mutant(seed, builds, recursive=False):
     try:
-        return try_mutant(seed, builds)
+        return try_mutant(seed, builds, recursive)
     except Exception as e:  # noqa: BLE001 (a crash of the checker is a finding)
         return seed, "error-crash", {"exception": repr(e)[:500]}
 
 
-def try_mutant(seed, builds):
+def try_mutant(seed, builds, recursive=False):
     rng = random.Random(seed)
     d = os.path.join(OUT, f"mut{seed}")
     ref, cand = os.path.join(d, "ref"), os.path.join(d, "cand")
@@ -558,8 +590,13 @@ def try_mutant(seed, builds):
         fs = {k: v.decode().split("\n")[:-1] for k, v in files.items() if v is not None}
         pool = sorted(set(re.findall(r"(\S+) vars", "\n".join(fs[fn])))) or ["$ret"]
         mut = fs
+        cyc = on_cycle(files) if recursive else []
         for _ in range(rng.choice([1, 1, 2])):
-            mut = mutate(rng, mut, pool, only=fn if rng.random() < .7 else None)
+            f = rng.choice(cyc) if cyc and rng.random() < .85 else fn if rng.random() < .7 else None
+            if cyc and f and rng.random() < .5:
+                mut = dict(mut, **{f: rename_reg(rng, mut[f])})
+            else:
+                mut = mutate(rng, mut, pool, only=f)
     else:
         fs, fn, pool = Gen(rng).program(5), "f", SLOTS
         mut = fs
@@ -579,6 +616,8 @@ def try_mutant(seed, builds):
         info = attack(ref, cand, fn, seed)
         if info:
             v = "UNSOUND"
+        elif recursive:
+            v = f"proved ({r.get('mode')})"
     elif v in ("error", "unconfirmed"):
         info = {k: r.get(k) for k in ("reason", "inputs", "diffs", "file")}
         w = attack(ref, cand, fn, seed)
@@ -608,12 +647,12 @@ def mutants(a):
                 fn = f[:-len(".mcfunction")]
                 if f.endswith(".mcfunction"):
                     n = sum((x or b"").count(b"\n") for x in mcequiv.reachable([p], fn).values())
-                    if n <= a.max_lines:
+                    if n <= a.max_lines and (not a.recursive or on_cycle(mcequiv.reachable([p], fn))):
                         builds.append((p, fn))
         random.Random(1).shuffle(builds)
     stats = collections.Counter()
     with cf.ProcessPoolExecutor(a.jobs) as ex:
-        futs = [ex.submit(one_mutant, s, builds) for s in range(a.seed, a.seed + a.count)]
+        futs = [ex.submit(one_mutant, s, builds, a.recursive) for s in range(a.seed, a.seed + a.count)]
         for fu in cf.as_completed(futs):
             seed, v, info = fu.result()
             stats[v] += 1
@@ -632,6 +671,9 @@ def main():
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--builds")
     ap.add_argument("--max-lines", type=int, default=60)
+    ap.add_argument("--recursive", action="store_true",
+                    help="mutants of --builds: only functions that reach recursion, changing mostly "
+                         "the recursive ones and their registers")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     return 1 if {"model": model, "server": server, "scan": scan, "mutants": mutants}[a.mode](a) else 0

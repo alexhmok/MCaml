@@ -101,7 +101,7 @@ inductive Cmd where
   | call (name : String) (tail : Bool) (binds : List (Nat × Nat)) (body : Cmds)
   /-- A call to a function on a call-graph cycle (`Mcf.Parse`): not inlined
       but run through the oracle (`Mcf.Sem.step`); its body is verified
-      separately (`Mcf.Equiv.BodyEq`). `tail`, `binds` as for `call`. -/
+      separately (`Mcf.Dead.BodyRel`). `tail`, `binds` as for `call`. -/
   | rcall (name : String) (tail : Bool) (binds : List (Nat × Nat))
   /-- `data get storage <element path> 1` -/
   | sget (p : EPath)

@@ -222,11 +222,14 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
     let ds := if useDead then guess else []
     let D := deadOf bodies ds
     let deadThm := if nb == 0 then "" else
-      "theorem deads : " ++ " ∧ ".intercalate ((List.range nb).map fun i =>
-        s!"dead {bodies[i]!.1.quote} = {reprStr (D bodies[i]!.1)}") ++ " := by\n  native_decide\n" ++
+      -- (One equation of lists: `Decidable` of a long conjunction exceeds the
+      -- instance depth at about 20 functions.)
+      let names := ", ".intercalate ((List.range nb).map fun i => bodies[i]!.1.quote)
+      let vals := ", ".intercalate ((List.range nb).map fun i => reprStr (D bodies[i]!.1))
+      s!"theorem deads : [{names}].map dead = [{vals}] := by\n  native_decide\n" ++
       "\n".intercalate ((List.range nb).map fun i =>
-        s!"@[mc_dead] theorem dead{i} : dead {bodies[i]!.1.quote} = {reprStr (D bodies[i]!.1)} := deads" ++
-        String.join (List.replicate i ".2") ++ (if i + 1 == nb then "" else ".1"))
+        s!"@[mc_dead] theorem dead{i} : dead {bodies[i]!.1.quote} = {reprStr (D bodies[i]!.1)} :=\n" ++
+        s!"  congrArg (fun l => l.getD {i} ([], [])) deads")
     let self := fun i => same i && strict D bodies[i]!.1 && callsAllL (strict D) bodies[i]!.2.1
     let bodyThms := (List.range nb).map fun i =>
       let g := bodies[i]!.1.quote
