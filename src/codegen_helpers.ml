@@ -436,7 +436,7 @@ let cmd_apply (cl : string) (args : string list) : string list =
   (stage_idx_arg cl :: arg_stages) @ [ call_macro_helper "apply" ]
 
 (* A heap cell copied whole to a fixed path, so that reading its fields
-   needs no macro line per field ([apply]). The path holds
+   needs no macro line per field (cell_share.ml; [apply]). The path holds
    the copy only until the next call or cell copy. *)
 let cell_path = "mcaml:tmp cell"
 
@@ -444,6 +444,9 @@ let cell_path = "mcaml:tmp cell"
 let obj_cell_body : string =
   "$data modify storage " ^ cell_path
   ^ " set from storage mcaml:objpool cells[$(idx)]"
+
+let cmd_cell_copy (c : string) : string list =
+  [ stage_idx_arg c; call_macro_helper "obj_cell" ]
 
 (* [field]: h / t / tag / f<k> / code / env_<k>. *)
 let cmd_cell_read (d : string) (field : string) : string =

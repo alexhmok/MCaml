@@ -76,7 +76,7 @@ let estimate (i : instr) : int =
   | IHeapSet _                  -> 6
   (* Phase B cons ops per §5.1–5.2: ICons is the 5-command inline
      sequence; IHead/ITail each lower to 3 commands via a per-field
-     macro helper. *)
+     macro helper (1 or 3 lines when Cell_share shares a copy). *)
   | ICons _                     -> 5
   | IHead _                     -> 3
   | ITail _                     -> 3

@@ -776,7 +776,8 @@ for ADTs/tuples/records); constructor tags are decl-order indices.
   the heap pools (`darr` contents live in `scratch`).
 - `mcaml:stk frames` — call frames (§19.4).
 - `mcaml:tmp args` — macro arguments (`args.idx`) for dynamic indexing.
-- `mcaml:tmp cell` — a copy of the closure cell being dispatched.
+- `mcaml:tmp cell` — a copy of the heap cell being read; valid only until
+  the next call or cell copy: `U:test_cell_share`.
 - `mcaml:region_tmp objpool|scratch` — region copy-out staging.
 
 19.4. **Calls.** A call is `function mcaml:<f>` after setting
