@@ -103,6 +103,7 @@ and sugar =
   | Function of (pattern * expr) list
   | Append of expr * expr
   | Bit of bitop * expr * expr
+  | CallField of expr * string * expr list   (* e.f(args) *)
   | Lnot of expr
 type def =
     Val of string * expr

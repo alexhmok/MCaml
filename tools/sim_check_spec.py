@@ -109,9 +109,6 @@ REJECTS = [
      "fun g(a: darr): int = array_get(a, 0)\n"
      "fun f(): int = g(array_make(3, 0))\n",
      "must be bound directly with let"),
-    ("closure_in_tuple",
-     "fun f(): int = let t = (1, fun (x: int) -> x) in 0\n",
-     "closures cannot be stored in a tuple"),
     ("region_public_entry_only",
      "fun g(): int = region (fun () -> 1)\nfun f(): int = g()\n",
      "may only appear in an entry-point function"),

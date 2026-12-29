@@ -373,6 +373,9 @@ expr:
   | LBRACE e = update_base WITH fields = record_field_exprs RBRACE
     { at $startpos (Sugar (Update(e, fields))) }
   | e = expr DOT field = ID { at $startpos(field) (Field(e, field)) }
+  /* A function kept in a record: `b.action(1)`. */
+  | e = expr DOT field = ID LPAREN args = arg_list RPAREN
+    { at $startpos(field) (Sugar (CallField(e, field, args))) }
 
   | REF e = expr { at $startpos (Ref e) }
   | BANG e = expr { at $startpos (Deref e) }

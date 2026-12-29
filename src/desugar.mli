@@ -11,5 +11,8 @@ val run :
    "@"), for error messages. *)
 val source_name : string -> string option
 
+(* Does the expression plainly end in a unit form? *)
+val ends_in_unit : Ast.expr -> bool
+
 (* What [a op b] evaluates to on int32 values. *)
 val fold_bit : Ast.bitop -> int -> int -> int

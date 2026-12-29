@@ -105,6 +105,7 @@ let rec gen d =
     | 30 | 31 ->
         Sugar (Bit (pick [ Land; Lor; Lxor; Lsl; Lsr; Asr ], g (), g ()))
     | 32 -> Sugar (Lnot (g ()))
+    | 35 -> Sugar (CallField (g (), "f", List.init (Random.State.int rnd 3) (fun _ -> g ())))
     | 33 -> LetFun (false, [ gen_local g ], g ())
     | 34 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
                             (fun _ -> gen_local g), g ())
@@ -192,6 +193,7 @@ let traps () =
       ("local functions", "fun f(x) =\n  let rec a(x: int): int = (* 1 *) b(x) (* 2 *)\n  (* 3 *) and b(y) = let c() = 1 in c() (* 4 *) in (* 5 *)\n  a(x); let d(x) = x in d(1)\n");
       ("loops", "fun f(r) = while !r > 0; true do (* c *) r := !r - 1 done; for i = !r downto 0 do g(i) (* d *) done\n");
       ("type group", "type 'a t = A of 'a * u (* 1 *)\n\n(* 2 *)\nand u = { x : int; (* 3 *) y : t }\nand v = int * int -> bool\ntype w = v\n");
+      ("field call", "fun f(b, x) = b.act(1, (* c *) x).next()[0] + (!b).act(x)(* d *) * -b.act()\n");
       ("empty things", "fun f() = g([||], [], (), h())\n") ]
 
 (* ---- layout and comments ------------------------------------------- *)

@@ -14,6 +14,7 @@
      { r with f = e }            match r with { f = _; g = __u_g } ->
                                  { f = e; g = __u_g }
      a @ b                       __append(a, b)
+     r.f(a, ..)                  let f = r.f in f(a, ..)
      a land b, ..                arithmetic for constant shifts and
                                  2^k - 1 masks, else __land(a, b), ..
      lnot a                      -1 - a
@@ -292,7 +293,19 @@ let rec ex env (e : expr) : expr =
            use env "__append";
            let a = r a in App ("__append", [a; r b])
        | Bit (op, a, b) -> let a = r a in bit env op a (r b)
-       | Lnot a -> BinOp (Sub, Int (-1), r a))
+       | Lnot a -> BinOp (Sub, Int (-1), r a)
+       | CallField (a, f, es) ->
+           let a = r a in
+           let es = List.map r es in
+           (* Named after the field for messages, unless an argument
+              means some other [f]. *)
+           let rec mentions e =
+             match strip_loc e with
+             | Var x -> x = f
+             | App (g, es) -> g = f || List.exists mentions es
+             | e -> List.exists mentions (sub_exprs e) in
+           let g = if List.exists mentions es then "__" ^ f else f in
+           Let (g, Field (a, f), App (g, es)))
 
 (* ---- definitions -------------------------------------------------------- *)
 

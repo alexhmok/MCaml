@@ -30,6 +30,7 @@ If you change a rule, change its test in the same commit.
 | `RG:name` | `scripts/tests/regression_optimizer_closures.mcaml` | `tools/sim_check_regression.py` |
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
 | `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
+| `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
@@ -332,17 +333,12 @@ take `bool`. `if` conditions must be `bool`: `P-rej:if_cond_must_be_bool`.
 never binds to them): `E-rej:tvar_uniform_restriction_darr`,
 `E:e35_darr_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
 
-5.6. **The `int` fallback for unknown callees (transitional).** A call
-through a local whose type is not yet known to be a function — in
-practice an *unannotated* function-typed parameter — is typed as
-returning `int` with no check of its arguments. Example:
-`fun ap(f, x: bool) = f(x)` makes `ap` return `int`, so
-`if ap(neg(), true) …` is rejected with "If condition must be Bool".
-Such a parameter also cannot be called at all in practice: code
-generation rejects `f(x)` with "knormal cannot prove this local holds
-a closure". Annotate function parameters (`f: bool -> bool`).
-PRODUCTION_PLAN item 2a removes this fallback; this rule is
-deliberately *unpinned* (no test should lock it in).
+5.6. **Calling a local.** Any local of function type can be called,
+wherever its value came from: a parameter (annotated or not), a pattern
+variable, a field, the result of another call. A local of a type not
+yet known becomes a function by being called: `CD:t_tuple`,
+`CD:t_list`. A local of any other type is an error:
+`C:field is not a function`.
 
 5.7. **Unbound names.** Once all signatures are known, a call to a
 name that is neither a local, a constructor, a builtin at its arity
@@ -542,9 +538,8 @@ constructor is written bare. `D:d01_nullary_enum`,
 `D:d02_ctor_field_dispatch`, `D:d03_single_ctor`. Constructor fields
 may be any value type, including lists, tuples, records, other ADTs,
 floats and bools: `D:d10_bool_field` … `D:d13_adt_in_adt`,
-`D:d23_tuple_in_ctor`, `D:d33_record_in_ctor`. Closures may not be
-stored in a constructor, tuple or record field:
-`P-rej:closure_in_tuple` (tuple case; ADT/record cases *unpinned*).
+`D:d23_tuple_in_ctor`, `D:d33_record_in_ctor`. Functions may be
+stored in them too (§14.6).
 
 12.2. Patterns: constructor (nested), int literal (including negative),
 variable, wildcard `_`, `[]`, `h :: t`, tuple, record (fields in any
@@ -659,6 +654,21 @@ self tail call a loop, exactly as for a top-level function
 (`SX:t_rec`, `SX:t_deep`); as a value (`f(g)`, `let h = g`) it is a
 closure (`SX:t_local_value`). One that uses no enclosing variable is
 polymorphic (`SX:t_local_poly`); any other has a single type.
+
+14.6. **Functions in data.** A function is a value like any other, so a
+tuple, record, constructor or list may hold one: `CD:t_tuple`,
+`CD:t_record`, `CD:t_option`, `CD:t_list`, `CD:t_param_type`. In a type,
+a function type inside a constructor or tuple needs parentheses:
+`Step of (int -> step)`. `r.f(a, b)` calls the function in field `f` of
+`r`; `r` is evaluated before the arguments: `CD:t_record`,
+`CD:t_nested_call`, `CD:t_two_args`. A type may contain itself through a
+function (`CD:t_stream`, `CD:t_state_machine`). Such data may be captured
+by lambdas and live across a pause: `CD:t_wrap`, `CD:t_pause`. A call to
+a function read out of data is always dispatched at run time (never
+specialized), and `MCAML_STRICT_HOT=1` rejects it in a loop: checked by
+`tools/sim_check_closures_in_data.py`. Functions cannot be compared:
+`C:comparing functions`. Data holding one cannot leave a region, like
+any other data (§15.2): `C:function in data leaves a region`.
 
 ## 15. Regions
 
@@ -859,12 +869,9 @@ Rules above that no test pins (candidates for future tests):
 - Function signatures naming later-declared types (§1.3).
 - Unterminated comments; integer literal range (§2.2, §2.3, D1).
 - `x |> f(a)` (§3.3); greedy nested `match`/lambda bodies (§3.4).
-- The `int` fallback for unknown callees (§5.6) — deliberately, it is
-  being removed.
 - Builtin arity diagnostics (§5.7).
 - Tail calls to other functions use stack depth (§6.6).
 - `head`/`tail` of `[]` (§13.3).
-- Closures in ADT/record fields rejected (§12.1).
 - `/.` overflow and `/. 0.0` (§16.3).
 - Unchecked `cmd!` text touching compiler slots (§17.2).
 - Heap cell layout, frame layout, packager output (§19.2–19.6).
@@ -912,7 +919,6 @@ behaviour looks unintended. None was changed by this document.
   read). `sim/sim.py` now models vanilla here (it used to crash with
   `IndexError`); rejecting constant out-of-range indices at compile
   time is an open frontend question.
-- **D12. Misleading diagnostic for an aliased `darr`.**
+- **D12. An aliased `darr` cannot be used.**
   `let n = a in array_get(n, 1)` (with `a` from `array_make`) is
-  rejected with "closure application through 'array_get': knormal
-  cannot prove this local holds a closure…".
+  rejected: "the array must be named directly" (`C:aliased darr`).

@@ -311,23 +311,9 @@ let own_tvars (t : typ) : typ =
       as t -> t in
   if !stand_ins = [] then t else go t
 
-(* [t] with every unresolved type variable read as int — the same
-   default the knormal boundary applies — WITHOUT binding the variables
-   (they may belong to a type the real typing pass has yet to see). *)
-let rec default_tvars (t : typ) : typ =
-  match Typing_unify.resolve t with
-  | TVar _ -> TInt
-  | TList t -> TList (default_tvars t)
-  | TArrDyn t -> TArrDyn (default_tvars t)
-  | TRef t -> TRef (default_tvars t)
-  | TArrStatic (t, n) -> TArrStatic (default_tvars t, n)
-  | TMat (t, m, n) -> TMat (default_tvars t, m, n)
-  | TTuple ts -> TTuple (List.map default_tvars ts)
-  | TAdt (n, ts) -> TAdt (n, List.map default_tvars ts)
-  | TFun (ps, r) -> TFun (List.map default_tvars ps, default_tvars r)
-  | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
-
-(* Like [default_tvars] but leaving unresolved parts open. *)
+(* [t] with a fresh variable for each unresolved one: the oracle must not
+   bind the real ones by a guess, but a helper that captures such a
+   binder gets its type solved by typing proper. *)
 let open_tvars (t : typ) : typ =
   let saved = !stand_ins in
   stand_ins := Typing_unify.free_tvars [] t;
@@ -464,7 +450,14 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
          the real Phase 1 typing pass (this helper is NOT
          is_synthetic_name-skipped, unlike a for-helper) infers/checks
          it from body' normally. *)
-      let helper = Fun (synth, helper_params, TVar (ref None), body') in
+      let ret =
+        (* A variable never stands for unit, so say so here. *)
+        let unit_body =
+          Desugar.ends_in_unit body'
+          || (try Typing.infer_speculative (M.bindings body_env) body' = TUnit
+              with Typing.Error _ | Typing.Unify_fail _ -> false) in
+        if unit_body then TUnit else TVar (ref None) in
+      let helper = Fun (synth, helper_params, ret, body') in
       (Closure (synth, fv_args), d_inner @ [helper])
   | When (g, b) -> walk2 parent env (fun g b -> When (g, b)) g b
   | LetFun (_, fs, e2) -> lift_local parent env fs e2
@@ -501,8 +494,7 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
         | Some t ->
             (try
                let binds = Typing_patterns.check_pattern t p in
-               let fix = if !stand_ins = [] then default_tvars else open_tvars in
-               List.map (fun (v, t) -> (v, fix t)) binds
+               List.map (fun (v, t) -> (v, open_tvars t)) binds
              with _ -> [])
       in
       let pairs = List.map (fun (p, body) ->

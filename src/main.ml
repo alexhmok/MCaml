@@ -272,7 +272,7 @@ let run_whole_program_passes fn_table =
      below is unaffected by this move — that concern is entirely
      about Optimize.run's placement, a different pass. *)
   let closure_layout = Closure_layout.compute fn_table in
-  Cost.k_max_captured := closure_layout.Closure_layout.k_max_captured;
+  Cost.apply_overhead := Closure_layout.max_overhead closure_layout;
 
   (* Deliberately NOT computed post-DCE (a tempting-looking refinement
      that would let a program whose lambdas are all Known emit zero
@@ -1066,12 +1066,14 @@ let () =
        annotations, filled in per-function above, are complete). Always
        on; a lambda-free program never populates the report table, so
        this prints nothing. *)
-    Closure_spec.print_report ();
+    let is_live = Option.map (fun l f -> Hashtbl.mem l f) live in
+    Closure_spec.print_report
+      ~extra:(Closure_layout.extra_per_call ?live:is_live closure_layout);
 
     let globals_files = globals_init_files globals in
     let dispatch_files =
       apply_dispatch_files
-        ?live:(Option.map (fun l f -> Hashtbl.mem l f) live)
+        ?live:is_live
         closure_layout
     in
     Layout.register_root globals_files;

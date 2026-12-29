@@ -125,8 +125,8 @@ let resolve_origin (info : def_info) (v : vreg) : (string * vreg list) option =
 (* ---- F6a: per-lambda specialize/escape diagnostic report ----
 
    §13.6's contract: "[closure] <name>: specialized (N call sites)" or
-   "[closure] <name>: ESCAPING via <reason> — ~M cmds/call[, inside hot
-   loop <loop>]", keyed by lambda-HELPER name (e.g. "main__lam1"), not
+   "[closure] <name>: ESCAPING via <reason> — M more
+   commands per call than a direct one[, inside hot loop <loop>]", keyed by lambda-HELPER name (e.g. "main__lam1"), not
    by call site. Threading decision (§13.12, new): populated in two
    passes touching this same module — [run] (Phase 2, below) fills in
    [resolved_sites] / [escape_reason] / [site_functions] as it already
@@ -150,10 +150,6 @@ type report_entry = {
 }
 
 let report : (string, report_entry) Hashtbl.t = Hashtbl.create 16
-(* lam_fname -> #captures, gathered once at the end of [run] from any
-   surviving IClosureMake — feeds the ESCAPING line's "~M cmds/call"
-   using cost.ml's own IApply formula (4 + 2*captures). *)
-let caps_count : (string, int) Hashtbl.t = Hashtbl.create 16
 (* lam_fname -> set of function names whose body holds an unresolved
    use attributable to it. Best-effort (an ambiguous-merge IApply's
    runtime identity is not statically knowable — every candidate origin
@@ -194,15 +190,14 @@ let note_escape (lam_fname : string) (fname : string) (reason : string) : unit =
    actual ambiguity, e.g. after Inline.run's splice-time [$inN_]
    rebinding), stopping at whichever vreg first fails to be a clean
    single-def IClosureMake/ICopy chain. The ONLY way that failure can
-   happen for a vreg that IS locally defined is def-count <> 1 (an
+   be explained for a vreg that IS locally defined is def-count <> 1 (an
    ambiguous control-flow merge); def-count = 0 means [v] is external
    to this function (typically the function's own incoming TFun
    parameter — not this function's problem to explain, the caller side
    in [rewrite_callers] owns that attribution), and def-count = 1 with
-   a non-closure-chain shape is the HOF-factory-return / ref-then-call
-   shape, both of which already fail earlier at knormal (decision 8) —
-   they cannot actually reach this point, so they are silently skipped
-   here rather than mis-attributed. Not every theoretically-possible
+   a non-closure-chain shape is a value read out of data, whose lambdas
+   [note_stored] reports where they were put in, or another call's result,
+   which is skipped here rather than mis-attributed. Not every theoretically-possible
    escape reason is attributable at the CFG level; documented as a
    known, deliberate gap rather than silently pretended-complete. *)
 let note_unresolved_closure_use (info : def_info) (fname : string) (v : vreg) : unit =
@@ -233,6 +228,14 @@ let note_unresolved_closure_use (info : def_info) (fname : string) (v : vreg) : 
         ) (find_or info.all_defs t [])
     | _ -> ()
 
+(* A closure put in a tuple, record, constructor or list is called through
+   whatever reads it back, so always by dispatch. *)
+let note_stored (info : def_info) (fname : string) (v : vreg) : unit =
+  match resolve_origin info v with
+  | Some (lam_fname, _) ->
+      note_escape lam_fname fname "stored in a data structure"
+  | None -> ()
+
 (* ---- same-function case ---- *)
 
 let rewrite_same_function (cfg : cfg_func) : unit =
@@ -243,6 +246,9 @@ let rewrite_same_function (cfg : cfg_func) : unit =
           (match resolve_origin info cl with
            | Some (lam_fname, caps) -> note_resolved lam_fname; ICall (dopt, lam_fname, caps @ args)
            | None -> note_unresolved_closure_use info cfg.fname cl; i)
+      | IAdtAlloc (_, _, vs) as i ->
+          List.iter (note_stored info cfg.fname) vs; i
+      | ICons (_, h, _) as i -> note_stored info cfg.fname h; i
       | other -> other
     ) b.instrs
   ) cfg.blocks
@@ -304,6 +310,10 @@ let only_directly_applied (callee : cfg_func) (idx : int) : string option =
              appearing in args (forwarded as a plain value) disqualifies. *)
           List.iter check_use args;
           ignore cl
+      | IAdtAlloc _ | ICons _ ->
+          if !reason = None
+             && List.exists (Hashtbl.mem aliases) (instr_uses i) then
+            reason := Some "stored in a data structure"
       | _ -> List.iter check_use (instr_uses i)
     ) b.instrs;
     (match b.term with
@@ -608,23 +618,6 @@ let retire_unreferenced_tfun_fns (table : (string, cfg_func) Hashtbl.t) : unit =
       cfg.is_template <- true
   ) table
 
-(* F6a: gather each surviving lambda's own capture count, once, for
-   the ESCAPING report line's "~M cmds/call" (cost.ml's own IApply
-   formula, 4 + 2*captures). All instances of a given lam_fname agree
-   on capture count by construction (F2 lifts each SOURCE lambda
-   occurrence to one fixed-arity helper), so first-found wins. *)
-let gather_caps_counts (table : (string, cfg_func) Hashtbl.t) : unit =
-  Hashtbl.iter (fun _ cfg ->
-    Array.iter (fun (b : block) ->
-      List.iter (fun i -> match i with
-        | IClosureMake (_, lam_fname, caps) ->
-            if not (Hashtbl.mem caps_count lam_fname) then
-              Hashtbl.replace caps_count lam_fname (List.length caps)
-        | _ -> ()
-      ) b.instrs
-    ) cfg.blocks
-  ) table
-
 let run (table : (string, cfg_func) Hashtbl.t) : unit =
   (* F3+F4 same-function case: direct, no cloning. *)
   Hashtbl.iter (fun _ cfg -> if not cfg.is_template then rewrite_same_function cfg) table;
@@ -650,8 +643,7 @@ let run (table : (string, cfg_func) Hashtbl.t) : unit =
     ) names
   done;
 
-  retire_unreferenced_tfun_fns table;
-  gather_caps_counts table
+  retire_unreferenced_tfun_fns table
 
 (* ---- F6b: MCAML_STRICT_HOT / F6a: hot-loop annotation ----
 
@@ -736,7 +728,7 @@ let check_hot_loop (cfg : cfg_func) : unit =
                       (Printf.sprintf
                          "mcaml: MCAML_STRICT_HOT=1: %s is invoked via \
                           apply-dispatch inside hot loop %s — specialize \
-                          it (avoid ref-storage, multi-hop forwarding, or \
+                          it (avoid ref or data storage, multi-hop forwarding, or \
                           self-tail forwarding) or move the call outside \
                           the loop"
                          who loop_name)
@@ -747,7 +739,8 @@ let check_hot_loop (cfg : cfg_func) : unit =
     end
   end
 
-let print_report () : unit =
+(* [extra f]: see Closure_layout.extra_per_call. *)
+let print_report ~(extra : string -> int option) : unit =
   if Hashtbl.length report > 0 then begin
     let names = Hashtbl.fold (fun k _ acc -> k :: acc) report [] |> List.sort compare in
     List.iter (fun lam_fname ->
@@ -757,13 +750,16 @@ let print_report () : unit =
           Printf.eprintf "[closure] %s: specialized (%d call site%s)\n%!"
             lam_fname e.resolved_sites (if e.resolved_sites = 1 then "" else "s")
       | Some reason ->
-          let caps = find_or caps_count lam_fname 0 in
-          let cost = 4 + 2 * caps in
+          let cost = match extra lam_fname with
+            | Some n ->
+                Printf.sprintf " — %d more commands per call than a direct one" n
+            | None -> ""
+          in
           let hot = match e.hot_loop with
             | Some l -> Printf.sprintf ", inside hot loop %s" l
             | None -> ""
           in
-          Printf.eprintf "[closure] %s: ESCAPING via %s — ~%d cmds/call%s\n%!"
+          Printf.eprintf "[closure] %s: ESCAPING via %s%s%s\n%!"
             lam_fname reason cost hot
     ) names
   end

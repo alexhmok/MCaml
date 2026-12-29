@@ -284,7 +284,7 @@ let weigh_chain ~(budget : int) table : self:string -> weigh =
     | None, Some _ when Hashtbl.mem active g -> 0
     | None, Some cmds ->
         Hashtbl.add active g ();
-        let w = List.fold_left (fun acc c -> acc + weigh c) 0 cmds in
+        let w = Cost.sum_lines weigh cmds in
         Hashtbl.remove active g;
         let w = if w > budget && not (is_helper_file g) then 0 else w in
         Hashtbl.replace memo g w;
