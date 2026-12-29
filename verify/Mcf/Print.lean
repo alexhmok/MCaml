@@ -45,6 +45,8 @@ def cond : Cond → String
   | .data p => s!"(.data {epath p})"
   | .exists r => s!"(.exists {r})"
 
+def pre (cs : List (Bool × Cond)) : String := list (cs.map fun (b, c) => s!"({bool b}, {cond c})")
+
 def sub : Sub → String
   | .cond p c => s!".cond {bool p} {cond c}"
   | .storeResult k => s!".storeResult {k}"

@@ -1,4 +1,5 @@
 import Mcf.Syntax
+import Mcf.Sem
 
 /-
   Strict parser for the supported subset, plus the resolver that inlines
@@ -642,8 +643,12 @@ partial def resolveBodies (refFiles candFiles : List (String × String))
   | [] => return done.reverse
   | g :: rest =>
       if done.any (·.1 == g) then return ← resolveBodies refFiles candFiles isRec rest done
-      let r ← resolveBody refFiles isRec g
-      let c ← resolveBody candFiles isRec g
+      -- A function only one side has: the other cannot call it (`resolveCmd`
+      -- looks every callee up), so its body there does not matter.
+      let one := fun (files : List (String × String)) =>
+        if files.any (·.1 == g) then resolveBody files isRec g else pure .nil
+      let r ← one refFiles
+      let c ← one candFiles
       resolveBodies refFiles candFiles isRec (rest ++ rcallNames r ++ rcallNames c)
         ((g, r, c) :: done)
 
@@ -715,6 +720,59 @@ def resolvePair (modular helpers : Bool) (refFiles candFiles : List (String × S
       pure (r, c, bs)).run {} with
   | .ok ((r, c, bs), t) => .ok (r, c, t, bs)
   | .error e => .error e
+
+/-! ### Hints for the proof (not trusted, see `Mcf.Plan`)
+
+Comment lines of a candidate's files say how its functions correspond to
+the reference's:
+
+  `#! like <g>`                 this function stands for the reference's `g`
+  `#! given if score … …`       and is only entered when this holds
+  `#! unroll <g> <k>`           compare after unrolling `g`'s calls `k` times
+
+and `<g>.sum` (same lines, then commands without calls) is a closed form of
+the reference's `g`. Lines `given` are the conditions of an `execute`. -/
+
+structure Hint where
+  like : Option String := none
+  given : List (Bool × Cond) := []
+  unroll : Option (String × Nat) := none
+  deriving Repr, Inhabited
+
+def parseHint (text : String) : P Hint := do
+  let mut h : Hint := {}
+  for raw in text.splitOn "\n" do
+    let l := raw.trimAscii.toString
+    unless l.startsWith "#! " do continue
+    match (l.splitOn " ").tail with
+    | ["like", g] => h := { h with like := some g }
+    | ["unroll", g, k] =>
+        let some k := k.toNat? | fail s!"bad hint: {l}"
+        h := { h with unroll := some (g, k) }
+    | "given" :: rest =>
+        match ← parseCmd false ("execute" :: rest) with
+        | .test subs => h := { h with given := h.given ++ condsOf subs }
+        | _ => fail s!"bad hint: {l}"
+    | _ => fail s!"unknown hint: {l}"
+  return h
+
+/-- Hints of the files `files` for `bodies`, and the closed forms `sums`,
+    over the finished table `t`: they may name nothing new. -/
+def resolveHints (t : Tab) (files sums : List (String × String)) (fns : List String) :
+    Except String (List (String × Hint) × List (String × Hint × Cmds)) := do
+  let act : P (List (String × Hint) × List (String × Hint × Cmds)) := do
+    let hs ← fns.filterMapM fun f => match files.find? (·.1 == f) with
+      | some (_, text) => return some (f, ← parseHint text)
+      | none => return none
+    let ss ← sums.mapM fun (g, text) => do
+      let h ← parseHint text
+      let (cmds, _) ← parseFile text
+      return (g, h, Cmds.ofList cmds)
+    return (hs, ss)
+  let (r, t') ← act.run t
+  if t' != t then
+    throw s!"a hint names a score or storage that neither side uses: {(t'.slots.toList.drop t.slots.size)}"
+  return r
 
 /-- One side alone (concrete evaluation): the entry body, the table, and
     the recursive functions' bodies. -/

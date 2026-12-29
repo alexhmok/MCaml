@@ -301,14 +301,14 @@ def rootViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List String
 /-- A reference that tests whether a list exists before using it says that
     it may not; the model assumes it does, so a candidate that skips the
     test would look equivalent. -/
-def existViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List String :=
+def existViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : String → String) : List String :=
   let one := fun (r c : Cmds) =>
     let ro := rootOrder r
     let co := rootOrder c
     (List.range t.roots.size).filter fun k =>
       ((ro.find? (·.1 == k)).map (·.2)) == some true &&
       ((co.find? (·.1 == k)).map (·.2)) == some false
-  let bad := (one ref cand ++ bs.flatMap fun (_, r, c) => one r c).eraseDups
+  let bad := (one ref cand ++ bs.flatMap fun (g, _, c) => one (sideOf true bs (like g)) c).eraseDups
   if bad.isEmpty then []
   else [s!"uses a list without the reference's test that it exists: {", ".intercalate (bad.map (t.roots[·]!))}"]
 
@@ -372,7 +372,7 @@ def unsafeTests (t : Parse.Tab) (ref cand : S) : List Nat :=
     !ref.reads.any fun a => a.slot == e.slot &&
       (t.slots[e.slot]!.startsWith "param_" || subset a.ctx e.ctx)).map (·.slot) |>.eraseDups
 
-def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List String :=
+def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : String → String) : List String :=
   let n := t.slots.size
   let er := sideOf true bs
   let ec := sideOf false bs
@@ -395,15 +395,19 @@ def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List Strin
     else [s!"{fn}may test a score that is not set (a condition on an unset score is false): {quoteAll t bad}"]
   let none' : S := { always := #[], ver := #[] }
   one "" (runWalk n cr ref) (runWalk n cc cand) ++
-  (bs.filter fun b => candReach.contains b.1).flatMap fun (g, rb, cb) =>
+  (bs.filter fun b => candReach.contains b.1).flatMap fun (g, _, cb) =>
     -- (A body that is the same on both sides behaves the same.)
     -- A function only the candidate calls gets no benefit of the doubt.
-    one s!"{g}: " (if refReach.contains g then runWalk n cr rb else none') (runWalk n cc cb)
+    -- (One that stands for a reference function under another name is entered
+    -- in the states that one is entered in, `Mcf.Con`.)
+    one s!"{g}: " (if refReach.contains (like g) then runWalk n cr (er (like g)) else none')
+      (runWalk n cc cb)
 
-/-- All side conditions; `[]` = the candidate satisfies them. -/
-def violations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) : List String :=
+/-- All side conditions; `[]` = the candidate satisfies them. `like h` = the
+    reference function that the candidate's `h` stands for (`Mcf.Con`). -/
+def violations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : String → String) : List String :=
   regViolations t ref cand bs ++ rootViolations t ref cand bs ++
-  existViolations t ref cand bs ++ unsetViolations t ref cand bs
+  existViolations t ref cand bs like ++ unsetViolations t ref cand bs like
 
 /-! ### Observable slots -/
 
@@ -443,21 +447,24 @@ def obsSlots (f : String) (t : Parse.Tab) (ref : Cmds) (bs : Bodies) : List Nat 
 /-- For Mcf/Dead.lean: the scratch slots each function in `bs` that reaches a
     changed body may leave different (`U`), and those whose entry values it
     ignores (`I ⊆ U`). A wrong guess fails the proof. -/
-def guessDead (t : Parse.Tab) (bs : Bodies) : List (String × List Nat × List Nat) :=
+def guessDead (t : Parse.Tab) (bs : Bodies) (like : String → String) (summed : List String) : List (String × List Nat × List Nat) :=
   let er := sideOf true bs
   let ec := sideOf false bs
   let n := t.slots.size
-  let both := fun (f : Bool → List Nat) => (f true ++ f false).eraseDups
-  let side := fun (b : Bool) => if b then er else ec
-  let clob := fun (b : Bool) g => (total (side b) (side b g)).1.writes
-  let changed := fun g => ((total er (er g)).2 ++ (total ec (ec g)).2 ++ [g]).any fun g' =>
-    !decide (er g' = ec g')
-  let own := bs.map fun (g, _) =>
-    (g, both fun b => ((runWalk n (clob b) (side b g)).reads.map fun (e : Ev) => e.slot),
-      both fun b => (useOf true (side b g)).writes)
+  let clobR := fun g => (total er (er g)).1.writes
+  let clobC := fun g => (total ec (ec g)).1.writes
+  -- The candidate's functions that stand for `g`.
+  let twins := fun g => (bs.map (·.1)).filter (like · == g)
+  let changed := fun g =>
+    ((total er (er g)).2 ++ [g]).any (fun g' => summed.contains g' || !decide (er g' = ec g')) ||
+    (twins g).any fun h => h != g || ((total ec (ec h)).2.any fun g' => !decide (er g' = ec g'))
+  let own := (bs.filter fun b => like b.1 == b.1).map fun (g, _) =>
+    let sides := runWalk n clobR (er g) :: (twins g).map fun h => runWalk n clobC (ec h)
+    (g, (sides.flatMap fun (s : S) => s.reads.map fun (e : Ev) => e.slot).eraseDups,
+      ((useOf true (er g)).writes ++ (twins g).flatMap fun h => (useOf true (ec h)).writes).eraseDups)
   -- Live on entry: read before written, here or in a callee.
   let step := fun (live : List (String × List Nat)) => own.map fun (g, rd, wr) =>
-    let calls := (useOf true (er g)).calls ++ (useOf true (ec g)).calls
+    let calls := (useOf true (er g)).calls ++ (twins g).flatMap fun h => (useOf true (ec h)).calls.map like
     let below := calls.flatMap fun c => ((live.find? fun (p : String × List Nat) => p.1 == c).map Prod.snd).getD []
     (g, (rd ++ below.filter (!wr.contains ·)).eraseDups)
   let live := (List.range bs.length).foldl (fun l _ => step l) ([] : List (String × List Nat))
@@ -465,7 +472,7 @@ def guessDead (t : Parse.Tab) (bs : Bodies) : List (String × List Nat × List N
     -- (What a save/restore helper writes, it restores for its caller.)
     let mine := if sharesFrame g t (er g) bs then wr
       else wr.filter (t.slots[·]! == "$arr_result")
-    let u := (both fun b => clob b g).filter fun k =>
+    let u := (clobR g ++ (twins g).flatMap clobC).eraseDups.filter fun k =>
       isScratch t.slots[k]! && !mine.contains k
     let lv := ((live.find? fun (p : String × List Nat) => p.1 == g).map Prod.snd).getD []
     (g, u.filter (!lv.contains ·), u)

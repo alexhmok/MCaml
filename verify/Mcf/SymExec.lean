@@ -48,7 +48,7 @@ def isAtomic (e : Lean.Expr) : Bool :=
 /-- An oracle application `O g (St.mk …)` (the only function variable
     applied to an explicit state). -/
 def isOracleApp (x : Lean.Expr) : Bool :=
-  x.getAppNumArgs == 2 && x.getAppFn.isFVar && (x.getArg! 1).isAppOfArity ``St.mk 4
+  x.getAppNumArgs == 2 && x.getAppFn.isFVar && (x.getArg! 1).isAppOfArity ``St.mk 5
 
 partial def listElems (e : Lean.Expr) : List Lean.Expr :=
   if e.isAppOfArity ``List.cons 3 then e.getArg! 1 :: listElems (e.getArg! 2)
@@ -73,13 +73,13 @@ def collectSubterms (e : Lean.Expr) (p : Lean.Expr → Bool) (descend : Bool := 
     functions and flags). -/
 def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
   let mut acc : Array Lean.Expr := #[]
-  for s in (← collectSubterms e (·.isAppOfArity ``St.mk 4)) do
+  for s in (← collectSubterms e (·.isAppOfArity ``St.mk 5)) do
     for v in listElems (s.getArg! 0) do
       acc := acc.push v
     for l in listElems (s.getArg! 1) do
       if l.isAppOfArity ``LSt.mk 3 then
         acc := acc.push (l.getArg! 0) |>.push (l.getArg! 1) |>.push (l.getArg! 2)
-    acc := acc.push (s.getArg! 2)
+    acc := acc.push (s.getArg! 2) |>.push (s.getArg! 4)
     -- The effect list itself is named too (after its entries: minimal
     -- first), so the goal does not grow with the number of effects; simp
     -- and `generalize` walk the whole goal at every step. `mc_finish`
@@ -174,7 +174,7 @@ def synGeneralize (g : MVarId) (es : Array Lean.Expr) : MetaM (Array FVarId × M
     -- `id` keeps `instantiateMVars` from beta-reducing `(fun xs hs => P) es
     -- refls`, which would substitute the components into the WHOLE rest of
     -- the proof once per step (quadratic; minutes on long programs).
-    g.assign (mkAppN (mkApp2 (mkConst ``id [levelZero]) newTy mv) (es ++ refls))
+    g.assign (mkAppN (mkApp2 (mkConst ``id [Level.zero]) newTy mv) (es ++ refls))
     mv.mvarId!.introNP (2 * es.size)
 
 /-- Rewrite every occurrence of `hits[i]` in the target `ty` of `g` with
@@ -318,13 +318,67 @@ simproc_decl addLitP ((_ : BitVec 32) + (_ : BitVec 32)) := fun e => do
   return .done { expr := z, proof? := some (mkApp4 (mkConst ``add_lit_p) x y z (← mkEqRefl (mkConst ``true))) }
 
 /-! Oracle calls (Mcf/Dead.lean), with proof terms for the same reason. -/
-theorem wrap_app (n : Nat) (D : Dead) (O : Oracle) (J : Junk) (g : String) (s : St) :
-    wrap n D O J g s = blend n (D g).2 (O g (dull (D g).1 s)) (J g s) := by rw [wrap]
-theorem dull_mk (I : List Nat) (a b c d) :
-    dull I ⟨a, b, c, d⟩ = ⟨maskSc c I 0 a, b, c, []⟩ := by rw [dull]
-theorem hide_mk (n : Nat) (U : List Nat) (a b c d) :
-    hide n U ⟨a, b, c, d⟩ = ⟨initSlots (fun k => bif memN U k then 0 else getAt a k) 0 n, b, false, d⟩ := by
+/-- `blend` around a body that has yet to run (`blendR_mk`). -/
+def blendR (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) : St := blend n U r j
+theorem wrap_app (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) (g : String) (s : St) :
+    wrap n nl P O J g s = answer n nl P O g s (J g s) := by rw [wrap]
+theorem wrapC_app (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) (h : String) (s : St) :
+    wrapC n nl P O J h s =
+      demand (allHold (norm n nl s) (P.con h).pre) (answer n nl P O (P.con h).fn s (J h s)) := by
+  rw [wrapC]
+theorem answer_none {n nl : Nat} {P : Plan} {g : String} (h : P.sum g = none) (O s j) :
+    answer n nl P O g s j = blend n (P.dead g).2 (O g (dull (P.dead g).1 s)) j := by
+  unfold answer; rw [h]
+theorem answer_some {n nl : Nat} {P : Plan} {g : String} {pre code} (h : P.sum g = some (pre, code)) (O s j) :
+    answer n nl P O g s j = blendR n (P.dead g).2 (mix n nl (allHold (norm n nl s) pre)
+        (runList noO true code (norm n nl s)) (O g (dull (P.dead g).1 s))) j := by
+  unfold answer; rw [h]; rfl
+theorem unf_zero (n nl E u W) : unf n nl E u 0 W = W := by rw [unf]
+theorem unf_hit (n nl E u k W s) :
+    unf n nl E u (k + 1) W u s = tidy n (runList (unf n nl E u k W) true (E u) (norm n nl s)) := by
+  simp [unf]
+theorem unf_miss (n nl E u k W g s) (h : (u == g) = false) : unf n nl E u k W g s = W g s := by
+  cases k with
+  | zero => rfl
+  | succ k => simp only [unf, h, Bool.cond_false]
+theorem dull_mk (I : List Nat) (a b c d e) :
+    dull I ⟨a, b, c, d, e⟩ = ⟨maskSc c I 0 a, b, c, [], false⟩ := by rw [dull]
+theorem norm_mk (n nl : Nat) (a b c d e) :
+    norm n nl ⟨a, b, c, d, e⟩ = ⟨initSlots (entry (getAt a)) 0 n,
+      mkLs (fun r => (getL b r).len) (fun r => (getL b r).has) (fun r => (getL b r).val) 0 nl,
+      false, [], false⟩ := by rw [norm, mkSt]
+theorem tidy_mk (n : Nat) (a b c d e) :
+    tidy n ⟨a, b, c, d, e⟩ = ⟨initSlots (getAt a) 0 n, b, false, d, e⟩ := by rw [tidy]
+theorem hide_mk (n : Nat) (U : List Nat) (a b c d e) :
+    hide n U ⟨a, b, c, d, e⟩ =
+      ⟨initSlots (fun k => bif memN U k then 0 else getAt a k) 0 n, b, false, d, e⟩ := by
   rw [hide]
+theorem blendR_mk (n nl : Nat) (U : List Nat) (p : Bool) (a b c d e) (o : St) (j : Nat → Val) :
+    blendR n U (mix n nl p ⟨a, b, c, d, e⟩ o) j =
+      ⟨initSlots (fun k => bif memN U k then j k else bif p then getAt a k else getAt o.sc k) 0 n,
+       mkLs (fun i => bif p then (getL b i).len else (getL o.ls i).len)
+         (fun i j k => bif p then (getL b i).has j k else (getL o.ls i).has j k)
+         (fun i j k => bif p then (getL b i).val j k else (getL o.ls i).val j k) 0 nl,
+       false, [], o.bad⟩ := by
+  simp only [blendR, blend, mix]
+  congr 1
+  exact initSlots_congr 0 n fun k hk => by rw [getAt_initSlots _ 0 n k (by omega), Nat.zero_add]
+/-- `St.sel` is unfolded only around a callee result that has been computed
+    (or is an oracle's): it would copy an unfinished `runList` into every
+    field. -/
+theorem sel_blend (pc : Bool) (n U r j s) : St.sel pc (blend n U r j) s =
+    ⟨selSc pc (blend n U r j).sc 0 s.sc, selLs pc (blend n U r j).ls 0 s.ls, s.halted,
+     s.out ++ (blend n U r j).out.map fun e => (pc && e.1, e.2), s.bad || (pc && (blend n U r j).bad)⟩ := by
+  rw [St.sel]
+theorem sel_mk (pc : Bool) (a b c d e s) : St.sel pc ⟨a, b, c, d, e⟩ s =
+    ⟨selSc pc a 0 s.sc, selLs pc b 0 s.ls, s.halted,
+     s.out ++ d.map fun e => (pc && e.1, e.2), s.bad || (pc && e)⟩ := by rw [St.sel]
+theorem demand_true (r : St) : demand true r = r := by simp [demand]
+theorem demand_blend (ok : Bool) (n U r j) : demand ok (blend n U r j) =
+    ⟨(blend n U r j).sc, (blend n U r j).ls, false, (blend n U r j).out, (blend n U r j).bad || !ok⟩ := by
+  rw [demand]; rfl
+theorem demand_mk (ok : Bool) (a b c d e) : demand ok ⟨a, b, c, d, e⟩ = ⟨a, b, c, d, e || !ok⟩ := by
+  rw [demand]
 theorem blend_sc (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) (k : Nat) (h : k < n) :
     getAt (blend n U r j).sc k = bif memN U k then j k else getAt r.sc k := by
   simp only [blend]; rw [getAt_initSlots _ 0 n k h, Nat.zero_add]
@@ -332,6 +386,8 @@ theorem blend_ls (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) :
     (blend n U r j).ls = r.ls := by rw [blend]
 theorem blend_out (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) :
     (blend n U r j).out = r.out := by rw [blend]
+theorem blend_bad (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) :
+    (blend n U r j).bad = r.bad := by rw [blend]
 
 /-- The simp set that evaluates one `step` (never unfolds `runList`). -/
 syntax "mc_step_simp" : tactic
@@ -339,8 +395,10 @@ macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
       simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
         applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, bindArgs, fdiv, fmod, wrap_app, mc_dead, dull_mk, maskSc, memN,
-        blend_sc, blend_ls, blend_out, Nat.reduceLT, St.sel, selSc, selLs, St.haltedTo_mk, St.orHalted_mk, St.keepRet_mk,
+        applyStores, bindArgs, fdiv, fmod, wrap_app, wrapC_app, mc_dead, dull_mk, maskSc, memN,
+        unf_zero, unf_hit, norm_mk, tidy_mk, blendR_mk, sel_blend, sel_mk, demand_true, demand_blend, demand_mk,
+        initSlots, mkLs, entry, allHold,
+        blend_sc, blend_ls, blend_out, blend_bad, Nat.reduceLT, selSc, selLs, St.haltedTo_mk, St.orHalted_mk, St.keepRet_mk,
         sread, swrite, pathExists, locIdx, locOk, normIdx, nidx, inRange,
         LSt.write, LSt.wfield, LSt.append, LSt.del, LSt.reset, Elt.has, Elt.val,
         lookupF, Lit.toElt, litHas, litVal, List.map_cons, List.map_nil, List.length_cons,
@@ -348,7 +406,7 @@ macro_rules
         true_and_p, and_true_p, false_and_p, and_false_p,
         not_false_p, not_true_p, true_or_p, or_true_p,
         false_or_p, or_false_p, cond_true_p, cond_false_p,
-        Nat.reduceAdd, Nat.reduceBEq, BitVec.reduceOfInt, BitVec.reduceOfNat,
+        Nat.reduceAdd, Nat.reduceBEq, String.reduceBEq, answer_none, unf_miss, BitVec.reduceOfInt, BitVec.reduceOfNat,
         addLitP, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
         beq_self_eq_true,
         List.nil_append, List.append_nil, List.map_append])
@@ -593,6 +651,35 @@ def pruneHypsWith (cache : HypCache) : TacticM Unit := withMainContext do
   for x in (Lean.collectFVars {} tgt).fvarIds do
     unless rel.contains x do rel := rel.insert x; work := work.push x
   let mut keep : Std.HashSet FVarId := {}
+  -- Facts `b = true/false` (a case split's, `the reference terminates`) are
+  -- about the inputs, whatever variables name the conditions: kept, except
+  -- that termination only matters to goals about flags.
+  let flagGoal := match tgt.eq? with
+    | some (ty, _, _) => ty.isConstOf ``Bool
+    | none => false
+  for i in [0:hyps.size] do
+    let (h, defd, vars) := hyps[i]!
+    if defd.isSome then continue
+    let t ← instantiateMVars (← h.getType)
+    let some (_, _, b) := t.eq? | continue
+    unless b.isConstOf ``Bool.true || b.isConstOf ``Bool.false do continue
+    let mut seen : Std.HashSet FVarId := {}
+    let mut todo := vars
+    let mut term := (t.find? (·.isConstOf ``St.bad)).isSome
+    while !todo.isEmpty do
+      let x := todo.back!
+      todo := todo.pop
+      if seen.contains x then continue
+      seen := seen.insert x
+      for k in trig.getD x #[] do
+        let (h', defd', vars') := hyps[k]!
+        if defd' == some x then
+          todo := todo ++ vars'
+          if ((← h'.getType).find? (·.isConstOf ``St.bad)).isSome then term := true
+    if !term || flagGoal then
+      keep := keep.insert h
+      for y in vars do
+        unless rel.contains y do rel := rel.insert y; work := work.push y
   while !work.isEmpty do
     let x := work.back!
     work := work.pop
@@ -631,7 +718,7 @@ def pruneHypsWith (cache : HypCache) : TacticM Unit := withMainContext do
     if !d.isImplementationDetail && need.contains d.fvarId then sel := sel.push d.toExpr
   let ty ← mkForallFVars sel tgt
   let mv ← withLCtx {} {} (mkFreshExprMVar ty .syntheticOpaque (← g.getTag))
-  g.assign (mkAppN (mkApp2 (mkConst ``id [levelZero]) ty mv) sel)
+  g.assign (mkAppN (mkApp2 (mkConst ``id [Level.zero]) ty mv) sel)
   let (_, g') ← mv.mvarId!.introNP sel.size
   replaceMainGoal [g']
 
@@ -881,7 +968,7 @@ def oracleCongr (secs : Nat) : TacticM Unit := do
           exprs := exprs.push (← instantiateMVars d.type)
       let isApp := fun (x : Lean.Expr) =>
         x.getAppNumArgs == 2 && x.getAppFn.isFVar && os.contains x.getAppFn.fvarId! &&
-          (x.getArg! 1).isAppOfArity ``St.mk 4 && !x.hasLooseBVars
+          (x.getArg! 1).isAppOfArity ``St.mk 5 && !x.hasLooseBVars
       let mut apps : Array Lean.Expr := #[]
       for e in exprs do
         for x in ← collectSubterms e isApp do
@@ -984,31 +1071,45 @@ def closeSyntactic (g : MVarId) : MetaM Bool := g.withContext do
     if a == b then g.assign (← mkEqRefl a); return true
   return false
 
-/-- Finish: unfold list reads, simplify the residual goal, add Ackermann
-    facts for the initial-storage reads. Leaves a goal for `bv_decide`. -/
-elab "mc_finish" : tactic => do
-  dropJunk
-  -- 0. Effect lists were named while stepping: compare them entry by entry.
-  substOutLists
-  -- 1. Unfold reads everywhere except inside the pointwise equations.
-  withMainContext do
-    let ctx ← getLCtx
-    let mut pw : Array FVarId := #[]
-    let mut targets : Array FVarId := #[]
-    for d in ctx do
-      if d.isImplementationDetail then continue
-      if (d.userName.toString).startsWith "hc" then
-        pw := pw.push d.fvarId
-      else if (← isProp d.type) then
-        targets := targets.push d.fvarId
-    simpWith finishConsts finishProcs pw targets
-  if (← getGoals).isEmpty then return
-  dbgLog "finish: reads unfolded"
-  -- 1b. Merge oracle calls on provably equal states (named results first).
+/-- A named `halted` flag of a call whose entry state equals no other call's:
+    the two sides call the function under different conditions (a loop
+    replaced by its formula in some range), and the calls can only be
+    compared where both happen. -/
+def splitFlag? (done : Array FVarId) : TacticM (Option FVarId) := withMainContext do
+  let mut calls : Array (Lean.Expr × Lean.Expr) := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? then
+      if rhs.isFVar && isOracleApp lhs && (lhs.getArg! 1).isAppOfArity ``St.mk 5 then
+        if (← inferType rhs).isConstOf ``St then
+          calls := calls.push (lhs.appFn!, (lhs.getArg! 1).getArg! 2)
+  if calls.size < 2 || calls.size > 12 then return none
+  for i in [0:calls.size] do
+    for k in [0:calls.size] do
+      let (f, h) := calls[i]!
+      let (g, h') := calls[k]!
+      if i != k && f == g && h != h' && h.isFVar && !done.contains h.fvarId! then
+        return some h.fvarId!
+  return none
+
+/-- Merge calls, splitting on such flags (at most `n` deep). -/
+partial def mergeCalls (n : Nat) : TacticM Unit := do
   oracleCongrDefs 10
   oracleCongr 10
   mergeGoalVals 10
-  dbgLog "finish: oracleCongr done"
+  if n == 0 then return
+  let some h ← splitFlag? #[] | return
+  dbgLog "finish: case split on a call's guard"
+  let gs := (← (← getMainGoal).cases h).map (·.mvarId)
+  let mut out := #[]
+  for g in gs do
+    setGoals [g]
+    mergeCalls (n - 1)
+    out := out ++ (← getGoals)
+  setGoals out.toList
+
+/-- `mc_finish` for one goal, once its calls are merged. -/
+def finishRest : TacticM Unit := do
   -- 2. Ackermann: equal indices ⇒ equal initial-storage reads.
   withMainContext do
     let ctx ← getLCtx
@@ -1103,5 +1204,35 @@ elab "mc_finish" : tactic => do
     out := out ++ (← getGoals)
   setGoals out.toList
   dbgLog s!"finish: split into {out.size} goals"
+
+/-- Finish: unfold list reads, simplify the residual goal, add Ackermann
+    facts for the initial-storage reads. Leaves a goal for `bv_decide`. -/
+elab "mc_finish" : tactic => do
+  dropJunk
+  -- 0. Effect lists were named while stepping: compare them entry by entry.
+  substOutLists
+  -- 1. Unfold reads everywhere except inside the pointwise equations.
+  withMainContext do
+    let ctx ← getLCtx
+    let mut pw : Array FVarId := #[]
+    let mut targets : Array FVarId := #[]
+    for d in ctx do
+      if d.isImplementationDetail then continue
+      if (d.userName.toString).startsWith "hc" then
+        pw := pw.push d.fvarId
+      else if (← isProp d.type) then
+        targets := targets.push d.fvarId
+    simpWith finishConsts finishProcs pw targets
+  if (← getGoals).isEmpty then return
+  dbgLog "finish: reads unfolded"
+  -- 1b. Merge oracle calls on provably equal states (named results first).
+  mergeCalls 3
+  dbgLog "finish: oracleCongr done"
+  let mut out := #[]
+  for g in ← getGoals do
+    setGoals [g]
+    finishRest
+    out := out ++ (← getGoals)
+  setGoals out.toList
 
 end Mcf

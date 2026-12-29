@@ -47,32 +47,36 @@ def constSlots (names : Array String) : List (Nat × Val) :=
 /-- Field ids of the named compound fields (`Mcf.Sem`: ids ≥ 2). -/
 def fieldIds (t : Parse.Tab) : List Nat := (List.range t.fieldNames.size).map (· + 2)
 
-/-- Observable agreement of `ref` run with oracle `O1` and `cand` run with
-    `O2` (`n` = number of slots, `nl` = number of storage lists). The element
-    index `j` is universally quantified, so the storage part says "every
-    in-range element agrees". -/
-def ObsEq (n nl : Nat) (O1 O2 : Oracle) (ref cand : Cmds) (obs : List Nat)
-    (consts : List (Nat × Val)) (roots flds : List Nat) : Prop :=
-  ∀ (sc len0 : Nat → Val) (ih : Nat → Val → Nat → Bool) (iv : Nat → Val → Nat → Val)
-    (j : Val),
-    (∀ p ∈ consts, sc p.1 = p.2) → (∀ r ∈ roots, (0 : Val).sle (len0 r) = true) →
-    (∀ k ∈ obs, (run O1 n nl ref ⟨sc, len0, ih, iv⟩).get k =
-                (run O2 n nl cand ⟨sc, len0, ih, iv⟩).get k) ∧
-    (run O1 n nl ref ⟨sc, len0, ih, iv⟩).out = (run O2 n nl cand ⟨sc, len0, ih, iv⟩).out ∧
-    (∀ r ∈ roots,
-      ((run O1 n nl ref ⟨sc, len0, ih, iv⟩).list r).len =
-        ((run O2 n nl cand ⟨sc, len0, ih, iv⟩).list r).len ∧
-      (inRange j ((run O1 n nl ref ⟨sc, len0, ih, iv⟩).list r).len = true →
-        cellEq ((run O1 n nl ref ⟨sc, len0, ih, iv⟩).list r)
-               ((run O2 n nl cand ⟨sc, len0, ih, iv⟩).list r) flds j = true))
+/-- What an observer sees of two final states: the slots `obs`, the effects
+    that happened, and every element of the storage lists. -/
+def Same (obs roots flds : List Nat) (a b : St) : Prop :=
+  (∀ k ∈ obs, a.get k = b.get k) ∧ live a.out = live b.out ∧
+  ∀ r ∈ roots, (a.list r).len = (b.list r).len ∧
+    ∀ j, inRange j (a.list r).len = true → cellEq (a.list r) (b.list r) flds j = true
 
-/-- The per-pair statement `mc_equiv` proves: observable agreement when both
-    sides' oracle calls are answered by the same, arbitrary oracle, except
-    for the slots `D` calls dead (Mcf/Dead.lean). -/
-def EquivSpec (n nl : Nat) (D : Dead) (ref cand : Cmds) (obs : List Nat)
-    (consts : List (Nat × Val)) (roots flds : List Nat) : Prop :=
-  ∀ (O : Oracle) (J1 J2 : Junk),
-    ObsEq n nl (wrap n D O J1) (wrap n D O J2) ref cand obs consts roots flds
+/-- The per-pair statement `mc_equiv` proves: from every initial state that
+    satisfies the preconditions, with calls answered as the plan `P` allows
+    (Mcf/Dead.lean), if the reference terminates then so does the candidate,
+    and they agree. The reference's calls of `u` are unrolled `k` times. The
+    element index `j` is universally quantified, so the storage part says
+    "every in-range element agrees". -/
+def EquivSpec (n nl : Nat) (P : Plan) (E : String → Cmds) (u : String) (k : Nat) (ref cand : Cmds)
+    (obs : List Nat) (consts : List (Nat × Val)) (roots flds : List Nat) : Prop :=
+  ∀ (O : Oracle) (J1 J2 : Junk) (sc len0 : Nat → Val) (ih : Nat → Val → Nat → Bool)
+    (iv : Nat → Val → Nat → Val) (j : Val),
+    (∀ p ∈ consts, sc p.1 = p.2) → (∀ r ∈ roots, (0 : Val).sle (len0 r) = true) →
+    (run (unf n nl E u k (wrap n nl P O J1)) n nl ref ⟨sc, len0, ih, iv⟩).bad = false →
+    (run (wrapC n nl P O J2) n nl cand ⟨sc, len0, ih, iv⟩).bad = false ∧
+    (∀ x ∈ obs, (run (unf n nl E u k (wrap n nl P O J1)) n nl ref ⟨sc, len0, ih, iv⟩).get x =
+                (run (wrapC n nl P O J2) n nl cand ⟨sc, len0, ih, iv⟩).get x) ∧
+    (run (unf n nl E u k (wrap n nl P O J1)) n nl ref ⟨sc, len0, ih, iv⟩).out =
+      (run (wrapC n nl P O J2) n nl cand ⟨sc, len0, ih, iv⟩).out ∧
+    (∀ r ∈ roots,
+      ((run (unf n nl E u k (wrap n nl P O J1)) n nl ref ⟨sc, len0, ih, iv⟩).list r).len =
+        ((run (wrapC n nl P O J2) n nl cand ⟨sc, len0, ih, iv⟩).list r).len ∧
+      (inRange j ((run (unf n nl E u k (wrap n nl P O J1)) n nl ref ⟨sc, len0, ih, iv⟩).list r).len = true →
+        cellEq ((run (unf n nl E u k (wrap n nl P O J1)) n nl ref ⟨sc, len0, ih, iv⟩).list r)
+               ((run (wrapC n nl P O J2) n nl cand ⟨sc, len0, ih, iv⟩).list r) flds j = true))
 
 /-- One side's bodies of the recursive functions (`true` = reference). -/
 def bodyOf (side : Bool) (bodies : List (String × Cmds × Cmds)) (g : String) : Cmds :=
@@ -80,69 +84,127 @@ def bodyOf (side : Bool) (bodies : List (String × Cmds × Cmds)) (g : String) :
   | some b => if side then b.2.1 else b.2.2
   | none => .nil
 
-/-- The dead slots `ds` gives the functions in `bodies`; none for others. -/
-def deadOf (bodies : List (String × Cmds × Cmds)) (ds : List (String × List Nat × List Nat)) : Dead :=
-  fun g => if (bodies.find? (·.1 == g)).isSome then
-      ((ds.find? (·.1 == g)).map (·.2)).getD ([], [])
-    else ([], [])
+abbrev DeadL := List (String × List Nat × List Nat)
+abbrev ConL := List (String × String × Pre)
+abbrev SumL := List (String × Pre × Cmds)
 
-/-- What must hold of the bodies: each satisfies `BodyRel` for its own dead
-    slots. -/
-def BodiesOk (n nl : Nat) (bodies : List (String × Cmds × Cmds)) (D : Dead) : Prop :=
-  ∀ b ∈ bodies, BodyRel n nl D (D b.1).1 (D b.1).2 b.2.1 b.2.2
+/-- The plan given by lists; contracts only for functions in `bodies`. -/
+def planOf (bodies : List (String × Cmds × Cmds)) (ds : DeadL) (cs : ConL) (ss : SumL) : Plan where
+  dead g := ((ds.find? (·.1 == g)).map (·.2)).getD ([], [])
+  con h := if (bodies.find? (·.1 == h)).isSome then
+      ((cs.find? (·.1 == h)).map fun c => ⟨c.2.1, c.2.2⟩).getD ⟨h, []⟩
+    else ⟨h, []⟩
+  sum g := (ss.find? (·.1 == g)).map (·.2)
 
-theorem bodies_agree (n nl : Nat) (bodies : List (String × Cmds × Cmds))
-    (ds : List (String × List Nat × List Nat)) (h : BodiesOk n nl bodies (deadOf bodies ds))
-    (d : Nat) :
-    Agree n (deadOf bodies ds) (oracleN n nl (bodyOf true bodies) d)
-      (oracleN n nl (bodyOf false bodies) d) := by
-  refine oracleN_agree n nl _ _ _ (fun g => ?_) d
-  cases hf : bodies.find? (·.1 == g) with
-  | none =>
-    have hd : deadOf bodies ds g = ([], []) := by simp [deadOf, hf]
-    simp only [bodyOf, hf, hd]
-    exact bodyRel_self rfl
-  | some b =>
-    have hb := h b (List.mem_of_find?_eq_some hf)
-    have hg : b.1 = g := by simpa using List.find?_some hf
-    rw [hg] at hb
-    simp only [bodyOf, hf, if_true, Bool.false_eq_true, if_false]
-    exact hb
+/-- What must hold of the bodies (`PlanOk`), one obligation per entry. -/
+structure BodiesOk (n nl : Nat) (bodies : List (String × Cmds × Cmds)) (P : Plan) (ds : DeadL)
+    (ss : SumL) : Prop where
+  self : ∀ d ∈ ds, d.2.1 = [] ∨
+    SelfRel n nl P (P.dead d.1).1 (P.dead d.1).2 (bodyOf true bodies d.1)
+  con : ∀ b ∈ bodies, ∃ u k, BodyRel n nl P (bodyOf true bodies) u k (P.dead (P.con b.1).fn).2
+    (P.con b.1).pre (bodyOf true bodies (P.con b.1).fn) b.2.2
+  sum : ∀ s ∈ ss, (∃ u k, BodyRel n nl P (bodyOf true bodies) u k (P.dead s.1).2 s.2.1
+      (bodyOf true bodies s.1) s.2.2) ∧
+    callsAllL false (fun _ => false) s.2.2 = true ∧
+    ∃ q : List String, (∀ g ∈ q, callsAllL true q.contains (bodyOf true bodies g) = true) ∧
+      q.contains s.1 = true
 
-/-- The end-to-end claim about the actual file texts. -/
+theorem BodiesOk.plan {n nl bodies ds cs ss} (h : BodiesOk n nl bodies (planOf bodies ds cs ss) ds ss) :
+    PlanOk n nl (planOf bodies ds cs ss) (bodyOf true bodies) (bodyOf false bodies) := by
+  refine ⟨fun g hg => ?_, fun g => ?_, fun g pre code hg => ?_⟩
+  · cases hf : ds.find? (·.1 == g) with
+    | none => simp [planOf, hf] at hg
+    | some d =>
+      have he : d.1 = g := by simpa using List.find?_some hf
+      have := h.self d (List.mem_of_find?_eq_some hf)
+      rw [he] at this
+      refine this.resolve_left fun h0 => hg ?_
+      simp [planOf, hf, h0]
+  · cases hf : bodies.find? (·.1 == g) with
+    | none =>
+      have hc : (planOf bodies ds cs ss).con g = ⟨g, []⟩ := by simp [planOf, hf]
+      have h1 : bodyOf true bodies g = .nil := by simp [bodyOf, hf]
+      have h2 : bodyOf false bodies g = .nil := by simp [bodyOf, hf]
+      rw [hc]
+      simp only [h1, h2]
+      exact ⟨"", 0, fun O J1 J2 sc len0 ih iv _ _ => by simp only [runList]⟩
+    | some b =>
+      have hb := h.con b (List.mem_of_find?_eq_some hf)
+      have he : b.1 = g := by simpa using List.find?_some hf
+      rw [he] at hb
+      have h2 : bodyOf false bodies g = b.2.2 := by simp [bodyOf, hf]
+      rw [h2]; exact hb
+  · cases hf : ss.find? (·.1 == g) with
+    | none => simp [planOf, hf] at hg
+    | some s =>
+      have he : s.1 = g := by simpa using List.find?_some hf
+      have h' := h.sum s (List.mem_of_find?_eq_some hf)
+      have hs : s.2 = (pre, code) := by simpa [planOf, hf] using hg
+      rw [he, hs] at h'
+      obtain ⟨h1, h2, q, h3, h4⟩ := h'
+      exact ⟨h1, h2, q.contains, fun g hg => h3 g (by simpa using hg), h4⟩
+
+/-- The end-to-end claim about the actual file texts. Everything under the
+    `∃` is chosen by the proof generator or by the rewrite's author; the
+    trusted parts are `resolvePair`, `Scan` and the shape of `EquivSpec`. -/
 def Verified (refFiles candFiles : List (String × String)) (f : String) : Prop :=
   ∃ (modular helpers : Bool) (ref cand : Cmds) (t : Parse.Tab) (obs : List Nat) (consts : List (Nat × Val))
     (roots flds : List Nat) (bodies : List (String × Cmds × Cmds))
-    (ds : List (String × List Nat × List Nat)),
+    (ds : DeadL) (cs : ConL) (ss : SumL) (u : String) (k : Nat),
     Parse.resolvePair modular helpers refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
-    Scan.violations t ref cand bodies = [] ∧
+    Scan.violations t ref cand bodies (fun h => ((planOf bodies ds cs ss).con h).fn) = [] ∧
     obs = Scan.obsSlots f t ref bodies ∧ consts = constSlots t.slots ∧
-    roots = List.range t.roots.size ∧ flds = fieldIds t ∧
-    EquivSpec t.slots.size t.roots.size (deadOf bodies ds) ref cand obs consts roots flds ∧
-    BodiesOk t.slots.size t.roots.size bodies (deadOf bodies ds)
+    roots = List.range t.roots.size ∧ flds = fieldIds t ∧ 0 < t.slots.size ∧
+    EquivSpec t.slots.size t.roots.size (planOf bodies ds cs ss) (bodyOf true bodies) u k
+      ref cand obs consts roots flds ∧
+    BodiesOk t.slots.size t.roots.size bodies (planOf bodies ds cs ss) ds ss
 
-/-- What `Verified` means for the real programs: at every recursion depth
-    bound `d`, the reference (its recursive functions running their
-    reference bodies) and the candidate (running theirs) agree
-    observably. Every terminating execution is the depth-`d` one for all
-    large enough `d`. -/
+/-- What `Verified` means for the real programs, from every initial state
+    `I` that satisfies the preconditions: if the reference terminates (within
+    recursion depth `d`), then the candidate terminates (within some depth
+    `d'`), and an observer cannot tell their final states apart. -/
 theorem Verified.sound {refFiles candFiles : List (String × String)} {f : String}
     (h : Verified refFiles candFiles f) :
-    ∃ (modular helpers : Bool) (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds)),
+    ∃ (modular helpers : Bool) (ref cand : Cmds) (t : Parse.Tab) (bodies : List (String × Cmds × Cmds))
+      (like : String → String),
       Parse.resolvePair modular helpers refFiles candFiles f = .ok (ref, cand, t, bodies) ∧
-      Scan.violations t ref cand bodies = [] ∧
-      ∀ d, ObsEq t.slots.size t.roots.size
-        (oracleN t.slots.size t.roots.size (bodyOf true bodies) d)
-        (oracleN t.slots.size t.roots.size (bodyOf false bodies) d)
-        ref cand (Scan.obsSlots f t ref bodies) (constSlots t.slots) (List.range t.roots.size)
-        (fieldIds t) := by
-  obtain ⟨modular, helpers, ref, cand, t, obs, consts, roots, flds, bodies, ds, hr, hs, ho, hc, hro, hf, he, hb⟩ := h
-  refine ⟨modular, helpers, ref, cand, t, bodies, hr, hs, fun d => ?_⟩
-  obtain ⟨O, J1, J2, e1, e2⟩ := agree_wrap (bodies_agree _ _ bodies ds hb d)
-    (oracleN_tidy _ _ _ _) (oracleN_tidy _ _ _ _)
-  rw [e1, e2]
+      Scan.violations t ref cand bodies like = [] ∧
+      ∀ (I : Init), (∀ p ∈ constSlots t.slots, I.sc p.1 = p.2) →
+        (∀ r ∈ List.range t.roots.size, (0 : Val).sle (I.len0 r) = true) →
+        ∀ d, (run (oracleN t.slots.size t.roots.size (bodyOf true bodies) d)
+            t.slots.size t.roots.size ref I).bad = false →
+          ∃ d', ∀ d'', d' ≤ d'' →
+            (run (oracleN t.slots.size t.roots.size (bodyOf false bodies) d'')
+              t.slots.size t.roots.size cand I).bad = false ∧
+            Same (Scan.obsSlots f t ref bodies) (List.range t.roots.size) (fieldIds t)
+              (run (oracleN t.slots.size t.roots.size (bodyOf true bodies) d)
+                t.slots.size t.roots.size ref I)
+              (run (oracleN t.slots.size t.roots.size (bodyOf false bodies) d'')
+                t.slots.size t.roots.size cand I) := by
+  obtain ⟨modular, helpers, ref, cand, t, obs, consts, roots, flds, bodies, ds, cs, ss, u, k,
+    hr, hs, ho, hc, hro, hf, hn, he, hb⟩ := h
+  refine ⟨modular, helpers, ref, cand, t, bodies, _, hr, hs, fun I h1 h2 d hd => ?_⟩
   subst ho hc hro hf
-  exact he _ _ _
+  obtain ⟨O, J1, J2, e1, e2⟩ := plan_sound hn hb.plan ref cand I u k d hd
+  obtain ⟨sc, len0, ih, iv⟩ := I
+  have H := fun j => he O J1 J2 sc len0 ih iv j h1 h2 (e1.bad.trans hd)
+  obtain ⟨d', e2⟩ := e2 (H 0).1
+  refine ⟨d', fun d'' hd'' => ?_⟩
+  have e3 := e2 d'' hd''
+  refine ⟨e3.bad.trans (H 0).1, ?_⟩
+  obtain ⟨o1, q1, l1⟩ := e1
+  obtain ⟨o3, q3, l3⟩ := e3
+  refine ⟨fun x hx => ?_, ?_, fun r hr => ⟨?_, fun j hj => ?_⟩⟩
+  · have := (H 0).2.1 x hx
+    rw [q1] at this; rw [q3]; exact this
+  · rw [q3]
+    have := congrArg live (H 0).2.2.1
+    rw [q1] at this
+    exact (l1.symm.trans this).trans l3.symm
+  · have := ((H 0).2.2.2 r hr).1
+    rw [q1] at this; rw [q3]; exact this
+  · have := ((H j).2.2.2 r hr).2
+    rw [q1] at this; rw [q3]; exact this hj
 
 /-- The proof tactic: symbolically execute both programs with a CONTROLLED
     `simp only` set (the full simp set wanders: e.g. it evaluated
@@ -156,7 +218,7 @@ macro_rules
   | `(tactic| mc_equiv [$ls,*]) => `(tactic| mc_equiv [$ls,*] 10)
   | `(tactic| mc_equiv [$ls,*] $t:num) =>
     `(tactic| (
-        unfold EquivSpec ObsEq
+        unfold EquivSpec
         intro O J1 J2 sc len0 ih iv j hpre hlen
         simp only [$ls,*, run, initSlots, initLs, initL, Cmds.ofList, St.get, St.list,
           Nat.reduceAdd,
@@ -166,19 +228,21 @@ macro_rules
         all_goals mc_finish
         all_goals bv_decide (config := { timeout := $t })))
 
-/-- The proof tactic for `BodyRel`: run both bodies from arbitrary states
-    that agree outside the dead slots, then compare the final states
-    component by component. -/
+/-- The proof tactic for `BodyRel` and `SelfRel`: run both bodies, then
+    compare the final states component by component. -/
 syntax "mc_body" "[" Lean.Parser.Tactic.simpLemma,* "]" (num)? : tactic
 
 macro_rules
   | `(tactic| mc_body [$ls,*]) => `(tactic| mc_body [$ls,*] 10)
   | `(tactic| mc_body [$ls,*] $t:num) =>
     `(tactic| (
-        unfold BodyRel
-        intro O J1 J2 sc sc' len0 ih iv
+        first
+          | (unfold BodyRel; intro O J1 J2 sc len0 ih iv hpre)
+          | (unfold SelfRel; intro O J1 J2 sc sc' len0 ih iv; have hpre := True.intro)
         simp only [$ls,*, mkSt, mkLs, initSlots, entry, Nat.reduceAdd, memN, Nat.reduceBEq,
-          true_or_p, false_or_p, or_false_p, cond_true_p, cond_false_p]
+          true_or_p, false_or_p, or_false_p, cond_true_p, cond_false_p, allHold, holds, evalCond,
+          St.get, getAt, St.list, getL, lit, pathExists, locOk, locIdx, normIdx, nidx, inRange,
+          true_and_p, and_true_p, BitVec.reduceOfInt] at hpre ⊢
         all_goals mc_symexec
         all_goals try simp only [hide_mk, initSlots, getAt, memN, Nat.reduceAdd, Nat.reduceBEq,
           true_or_p, false_or_p, or_false_p, cond_true_p, cond_false_p,

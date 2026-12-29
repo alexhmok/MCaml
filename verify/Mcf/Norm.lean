@@ -43,7 +43,7 @@ theorem mkLs_getL (pre l : List LSt) :
     simp only [List.length_cons, mkLs, h, this]
 
 theorem norm_eq {n nl : Nat} {s : St} (h : Good n nl s) (h0 : getAt s.sc 0 = 0) :
-    norm n nl s = ⟨s.sc, s.ls, false, []⟩ := by
+    norm n nl s = ⟨s.sc, s.ls, false, [], false⟩ := by
   obtain ⟨rfl, rfl⟩ := h
   have h1 := initSlots_getAt [] s.sc
   have he : entry (getAt s.sc) = getAt s.sc := by
@@ -177,31 +177,15 @@ theorem run_good (O : Oracle) (hn : 0 < n) (p : Cmds) (I : Init) : Good n nl (ru
     caller's own slots and lists; its caller gets all of the result but the
     `halted` flag, which `St.sel` would drop anyway (`sel_halted`). -/
 theorem oracleN_step (hn : 0 < n) (E : String → Cmds) (d : Nat) (g : String) {s : St}
-    (h : Good n nl s) (hs : s.halted = false)
-    (h0 : getAt s.sc 0 = 0) :
+    (h : Good n nl s) (h0 : getAt s.sc 0 = 0) :
     oracleN n nl E (d + 1) g s =
-      St.haltedTo false (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩) := by
-  have hg : Good n nl (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩) :=
+      St.haltedTo false (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, [], false⟩) := by
+  have hg : Good n nl (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, [], false⟩) :=
     runList_good _ hn _ _ _ h
-  have h1 := initSlots_getAt [] (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, []⟩).sc
+  have h1 := initSlots_getAt [] (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, [], false⟩).sc
   simp only [List.nil_append, List.length_nil, hg.1] at h1
-  simp only [oracleN, hs, Bool.cond_false, norm_eq h h0, tidy, h1, St.haltedTo]
+  simp only [oracleN, norm_eq h h0, tidy, h1, St.haltedTo]
 
 theorem sel_halted (pc b : Bool) (r s : St) : St.sel pc (St.haltedTo b r) s = St.sel pc r s := rfl
-
-theorem selSc_false (rs : List Val) (i : Nat) (l : List Val) : selSc false rs i l = l := by
-  induction l generalizing i with
-  | nil => rfl
-  | cons _ _ ih => simp [ih]
-
-theorem selLs_false (rs : List LSt) (i : Nat) (l : List LSt) : selLs false rs i l = l := by
-  induction l generalizing i with
-  | nil => rfl
-  | cons _ _ ih => simp [ih]
-
-/-- A call that is gated off leaves its caller's state alone. -/
-theorem oracleN_gated (E : String → Cmds) (d : Nat) (g : String) (s s' : St)
-    (h : s'.halted = true) : St.sel false (oracleN n nl E d g s') s = s := by
-  cases d <;> simp [oracleN, h, lost, St.sel, selSc_false, selLs_false]
 
 end Mcf

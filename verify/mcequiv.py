@@ -347,6 +347,18 @@ def check(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = Fal
     return r
 
 
+def has_hints(canddir: str) -> bool:
+    """Whether a candidate directory has `#!` lines or `.sum` files."""
+    for f in os.listdir(canddir):
+        if f.endswith(".sum"):
+            return True
+        if f.endswith(".mcfunction"):
+            with open(os.path.join(canddir, f), encoding="utf-8") as h:
+                if any(l.lstrip().startswith("#! ") for l in h):
+                    return True
+    return False
+
+
 def check_lean(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool = False,
                wall: int = 600) -> dict:
     """Up to four attempts, each a complete proof attempt of the same theorem:
@@ -358,7 +370,8 @@ def check_lean(refdir: str, canddir: str, fn: str, budget: int = 10, keep: bool 
     confirmed refutation."""
     first = None
     for inline in (False, True):
-        for dead in (False, True):
+        # A rewrite with hints is about functions that differ in registers.
+        for dead in ((True, False) if has_hints(canddir) else (False, True)):
             if first and (inline and not first["opaque_calls"] or dead and not first["dead_slots"]):
                 continue
             # The random part of the witness search does not depend on the mode.
