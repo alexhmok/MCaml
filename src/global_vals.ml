@@ -62,7 +62,7 @@ let collect program : (string * typ * int list) list =
                "global val '%s': a top-level val must be an array \
                 literal `[| ... |]` of int or float literals — for any \
                 other value, use a function" name)
-      | Fun _ | TypeDecl _ | RecordDecl _ -> None
+      | Fun _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> None
     ) program
   in
   List.iter (fun (name, ty, ints) ->

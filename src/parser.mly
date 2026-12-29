@@ -18,6 +18,17 @@ let strip_tyvar tv = String.sub tv 1 (String.length tv - 1)
 (* Wrap a compound expression with its source location (diagnostics
    only; see Ast.Loc). Value atoms are never wrapped. *)
 let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
+
+let mk_or a b =
+  let alts = function POr ps -> ps | p -> [p] in
+  POr (alts a @ alts b)
+
+(* `type t = foo` parses as a one-constructor list; a lowercase name is
+   no constructor, so it is an alias of type foo. *)
+let type_decl name params ctors =
+  match ctors with
+  | [(c, [])] when not (is_ctor_name c) -> TypeAlias (name, params, TAdt (c, []))
+  | _ -> TypeDecl (name, params, ctors)
 %}
 
 /* Tokens */
@@ -44,6 +55,8 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 %token CONS
 %token REGION ARROW
 %token TYPE MATCH WITH OF BAR
+%token ANDKW REC WHEN AS FUNCTION WHILE DOWNTO BEGIN END AT LNOT
+%token <Ast.bitop> BITOP SHIFTOP
 
 /* Virtual precedence marker used to lower seq_expr reduction below operators */
 %token BELOW_SEMI
@@ -59,6 +72,14 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 /* Return Types */
 %type <Ast.program> prog
 %type <Ast.def> definition
+%type <Ast.def> type_binding
+%type <Ast.def list> type_bindings
+%type <Ast.typ> alias_typ
+%type <Ast.typ> typ_atom_nonid
+%type <Ast.local_fun> local_fun
+%type <Ast.local_fun list> local_funs
+%type <Ast.pattern> or_pattern
+%type <Ast.pattern> cons_pattern
 %type <Ast.def> fun_definition
 %type <Ast.def list> list_definition
 %type <Ast.expr> expr
@@ -88,7 +109,7 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 %type <(string * Ast.typ) list> record_field_decls
 %type <(string * Ast.expr) list> record_field_exprs
 %type <(string * Ast.pattern) list> record_field_pats
-%type <unit> opt_bar
+%type <Ast.expr> update_base
 
 /* Precedence */
 %nonassoc BELOW_SEMI
@@ -96,15 +117,19 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 %nonassoc BELOW_BAR
 %left BAR
 %right PIPE
-%nonassoc IN ELSE
+/* `if a then b` without else: ELSE still attaches to the nearest if. */
+%nonassoc THEN
+%nonassoc ELSE
 %right COLEQ
 %left OR
 %left AND
 %left EQUAL NEQ LT GT LEQ GEQ
+%right AT
 %right CONS
 %left PLUS MINUS PLUSDOT MINUSDOT
-%left TIMES DIV PERCENT TIMESDOT DIVDOT
-%nonassoc BANG REF
+%left TIMES DIV PERCENT TIMESDOT DIVDOT BITOP
+%right SHIFTOP
+%nonassoc BANG REF LNOT
 %left LBRACK DOT
 
 %start prog
@@ -141,27 +166,46 @@ definition:
            Ast.pub_funs := (name, Srcloc.of_lexpos $startpos) :: !Ast.pub_funs
        | _ -> ());
       d }
-  | TYPE name = ID EQUAL opt_bar ctors = ctor_list
-    { TypeDecl(name, [], ctors) }
-  /* G4: single-param parameterized decl, e.g. `type 'a option = ...`.
-     v1 scope: exactly one param (§13.11 decision 4); multi-param
-     decls are a deferred follow-up. */
-  | TYPE tv = TYVAR name = ID EQUAL opt_bar ctors = ctor_list
-    { TypeDecl(name, [strip_tyvar tv], ctors) }
-  /* G4b: multi-param decl, e.g. `type ('a, 'b) either = ...`.
-     Duplicate param names are rejected in typing (register_type_decl). */
-  | TYPE LPAREN tvs = tyvar_comma_list RPAREN name = ID EQUAL opt_bar ctors = ctor_list
-    { TypeDecl(name, List.map strip_tyvar tvs, ctors) }
+  | TYPE ds = type_bindings
+    { match ds with [d] -> d | ds -> TypeRec ds }
+
+type_bindings:
+  | d = type_binding { [d] }
+  | d = type_binding ANDKW rest = type_bindings { d :: rest }
+
+type_binding:
+  | ps = type_params name = ID EQUAL opt_bar ctors = ctor_list
+    { type_decl name ps ctors }
+  | ps = type_params name = ID EQUAL t = alias_typ
+    { TypeAlias (name, ps, t) }
   /* D8: record declaration. Fields in decl order; registration and
      the global-field-namespace check live in typing.ml. */
-  | TYPE name = ID EQUAL LBRACE fields = record_field_decls RBRACE
+  | name = ID EQUAL LBRACE fields = record_field_decls RBRACE
     { RecordDecl(name, fields) }
+
+/* G4/G4b: `'a`, `('a, 'b)` or nothing. Duplicate names are rejected in
+   typing (register_type_decl). */
+%inline type_params:
+  | { [] }
+  | tv = TYVAR { [strip_tyvar tv] }
+  | LPAREN tvs = tyvar_comma_list RPAREN { List.map strip_tyvar tvs }
+
+/* The right side of an alias: any type but a lone name, which reaches
+   type_decl through ctor_list instead (`type t = foo`). */
+alias_typ:
+  | t = typ_atom_nonid { t }
+  | t = typ_atom TIMES ts = star_typ_list { TTuple (t :: ts) }
+  | t = star_typ_list ARROW ret = typ
+      { TFun ([(match t with [x] -> x | ts -> TTuple ts)], ret) }
+  | LPAREN RPAREN ARROW ret = typ { TFun ([], ret) }
+  | LPAREN t = typ COMMA rest = typ_comma_list RPAREN ARROW ret = typ
+      { TFun (t :: rest, ret) }
 
 record_field_decls:
   | f = ID COLON t = typ { [(f, t)] }
   | f = ID COLON t = typ SEMICOLON rest = record_field_decls { (f, t) :: rest }
 
-opt_bar:
+%inline opt_bar:
   | { () }
   | BAR { () }
 
@@ -232,6 +276,10 @@ star_typ_list:
   | t = typ_atom TIMES rest = star_typ_list { t :: rest }
 
 typ_atom:
+  | name = ID { TAdt (name, []) }   /* Phase D: nominal reference to a declared ADT; existence checked in typing */
+  | t = typ_atom_nonid { t }
+
+typ_atom_nonid:
   | T_INT { TInt }
   | T_FLOAT { TFloat }
   | T_BOOL { TBool }
@@ -244,7 +292,6 @@ typ_atom:
   | T_MAT LBRACK T_FLOAT COMMA m = INT COMMA n = INT RBRACK { TMat(TFloat, m, n) }
   | T_LIST { TList TInt }
   | T_DARR { TArrDyn TInt }
-  | name = ID { TAdt (name, []) }   /* Phase D: nominal reference to a declared ADT; existence checked in typing */
   | REF T_INT { TRef TInt }
   | REF T_BOOL { TRef TBool }
   | LPAREN t = typ RPAREN { t }   /* D7: grouping, e.g. a tuple-typed ctor field `of (int * int) * t` */
@@ -286,6 +333,10 @@ expr:
   | CMD s = STRING { at $startpos (Command s) }
 
   | e1 = expr op = binop e2 = expr { at $startpos(op) (BinOp(op, e1, e2)) }
+  | e1 = expr AT e2 = expr { at $startpos($2) (Sugar (Append(e1, e2))) }
+  | e1 = expr op = BITOP e2 = expr { at $startpos(op) (Sugar (Bit(op, e1, e2))) }
+  | e1 = expr op = SHIFTOP e2 = expr { at $startpos(op) (Sugar (Bit(op, e1, e2))) }
+  | LNOT e = expr { at $startpos (Sugar (Lnot e)) }
   | e1 = expr CONS e2 = expr { at $startpos($2) (Cons(e1, e2)) }
 
   | LET x = ID EQUAL e1 = seq_expr IN e2 = seq_expr { at $startpos (Let(x, e1, e2)) }
@@ -295,6 +346,9 @@ expr:
      `let (0, b) = e`) exactly as it would a one-arm match. */
   | LET LPAREN p = pattern COMMA ps = pattern_comma_list RPAREN EQUAL e1 = seq_expr IN e2 = seq_expr
       { at $startpos (Match(e1, [ (PTuple (p :: ps), e2) ])) }
+  | LET f = local_fun IN e2 = seq_expr { at $startpos (LetFun(false, [f], e2)) }
+  | LET REC fs = local_funs IN e2 = seq_expr { at $startpos (LetFun(true, fs, e2)) }
+  | IF cond = expr THEN e1 = expr %prec THEN { at $startpos (Sugar (IfThen(cond, e1))) }
   | IF cond = expr THEN e1 = expr ELSE e2 = expr { at $startpos (If(cond, e1, e2)) }
 
   | func = ID LPAREN args = arg_list RPAREN { at $startpos (App(func, args)) }
@@ -306,6 +360,9 @@ expr:
 
   | LPAREN e = seq_expr RPAREN { e }
   | LPAREN RPAREN { Unit }
+  /* begin/end are parentheses, as in OCaml. */
+  | BEGIN e = seq_expr END { e }
+  | BEGIN END { Unit }
   /* D7: tuple expression. Reuses nonempty_arg_list for the tail, so
      `(a, b, c)` is Tuple [a; b; c] while `f(a, b)` stays a two-arg
      App (the App production consumes its own LPAREN). */
@@ -313,6 +370,8 @@ expr:
 
   /* D8: record literal and field access. */
   | LBRACE fields = record_field_exprs RBRACE { at $startpos (Record fields) }
+  | LBRACE e = update_base WITH fields = record_field_exprs RBRACE
+    { at $startpos (Sugar (Update(e, fields))) }
   | e = expr DOT field = ID { at $startpos(field) (Field(e, field)) }
 
   | REF e = expr { at $startpos (Ref e) }
@@ -334,6 +393,10 @@ expr:
       | e -> at $startpos (BinOp(Sub, Int 0, e)) }
   | e1 = expr COLEQ e2 = expr { at $startpos($2) (RefSet(e1, e2)) }
   | FOR i = ID EQUAL lo = expr TO hi = expr DO body = seq_expr DONE { at $startpos (For(i, lo, hi, body)) }
+
+  | FOR i = ID EQUAL hi = expr DOWNTO lo = expr DO body = seq_expr DONE
+    { at $startpos (Sugar (Downto(i, hi, lo, body))) }
+  | WHILE cond = seq_expr DO body = seq_expr DONE { at $startpos (Sugar (While(cond, body))) }
 
   | LBAR elems = expr_semi_list RBAR { at $startpos (Array elems) }
   | LBRACK RBRACK { Nil }
@@ -364,6 +427,26 @@ expr:
     { at $startpos (Lambda (params, body)) }
 
   | MATCH e = seq_expr WITH opt_bar arms = match_arms { at $startpos (Match(e, arms)) }
+  | FUNCTION opt_bar arms = match_arms { at $startpos (Sugar (Function arms)) }
+
+local_fun:
+  | name = ID LPAREN params = param_list RPAREN COLON ret = typ EQUAL body = seq_expr
+    { (name, params, ret, body) }
+  | name = ID LPAREN params = param_list RPAREN EQUAL body = seq_expr
+    { (name, params, TVar (ref None), body) }
+
+local_funs:
+  | f = local_fun { [f] }
+  | f = local_fun ANDKW rest = local_funs { f :: rest }
+
+/* What `{ e with ... }` may start from: a full expr would clash with the
+   record literal `{ f = ...`. Anything else goes in parentheses. */
+update_base:
+  | x = ID { Var x }
+  | f = ID LPAREN args = arg_list RPAREN { at $startpos (App(f, args)) }
+  | e = update_base DOT field = ID { at $startpos(field) (Field(e, field)) }
+  | BANG e = update_base { at $startpos (Deref e) }
+  | LPAREN e = seq_expr RPAREN { e }
 
 match_arms:
   | a = match_arm %prec BELOW_BAR { [a] }
@@ -376,6 +459,7 @@ match_arm:
      left operand. Same resolution gives trailing `| arm`s to the
      innermost match. */
   | p = pattern ARROW body = expr %prec BELOW_BAR { (p, body) }
+  | p = pattern WHEN g = expr ARROW body = expr %prec BELOW_BAR { (p, When(g, body)) }
 
 /* D6: `::` in pattern position. A layered grammar (atom / cons chain)
    gives right associativity without touching the expr-level %right CONS
@@ -383,8 +467,21 @@ match_arm:
    after `with` / `|`), so no conflict with expr `::` and no BELOW_BAR
    interaction: the CONS token inside a pattern is consumed before ARROW
    is ever seen. */
+/* OCaml's layering: `as` loosest, then `|`, then `::`. */
 pattern:
-  | p = atom_pattern CONS rest = pattern { PCons(p, rest) }
+  | p = or_pattern { p }
+  | p = pattern AS x = ID
+      { if is_ctor_name x || x = "_" then
+          Srcloc.at_name x (fun () -> failwith (Printf.sprintf
+            "pattern ... as %s: expected a variable name" x));
+        PAs(p, x) }
+
+or_pattern:
+  | p = cons_pattern { p }
+  | p = or_pattern BAR q = cons_pattern { mk_or p q }
+
+cons_pattern:
+  | p = atom_pattern CONS rest = cons_pattern { PCons(p, rest) }
   | p = atom_pattern { p }
 
 atom_pattern:

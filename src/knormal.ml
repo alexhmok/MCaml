@@ -237,7 +237,7 @@ let rec seed_refs_expr (e : expr) : unit =
   | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> ()
   | BinOp (_, a, b) | Let (_, a, b) | Seq (a, b) | Cons (a, b)
-  | RefSet (a, b) | Index1 (a, b) ->
+  | RefSet (a, b) | Index1 (a, b) | When (a, b) ->
       seed_refs_expr a; seed_refs_expr b
   | If (a, b, c) | Index2 (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) ->
@@ -253,12 +253,14 @@ let rec seed_refs_expr (e : expr) : unit =
       List.iter (fun (_, body) -> seed_refs_expr body) arms
   | Record fields ->
       List.iter (fun (_, fe) -> seed_refs_expr fe) fields
+  | LetFun _ | Sugar _ -> ()   (* gone since for_lift / desugar *)
 
 let seed_ref_env (program : Ast.program) : unit =
   List.iter (function
     | Ast.Fun (_, _, _, body) -> seed_refs_expr body
     | Ast.Val (_, e) -> seed_refs_expr e
-    | Ast.TypeDecl _ | Ast.RecordDecl _ -> ()) program
+    | Ast.TypeDecl _ | Ast.RecordDecl _ | Ast.TypeAlias _ | Ast.TypeRec _ ->
+        ()) program
 
 (* Is every element of this expression list a constant Int? *)
 let rec all_ints (es : expr list) : int list option =
@@ -791,7 +793,10 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          two commands per match vs. a trap arm). *)
       let t_s = new_temp () in
       let k_s = normalize_to (Some t_s) scrut in
-      let rows = List.map (fun (p, body) -> ([p], [], body)) arms in
+      (* An or-pattern is one row per alternative, sharing the body. *)
+      let rows =
+        List.concat_map (fun (p, body) ->
+          List.map (fun p -> ([p], [], body)) (expand_or p)) arms in
       KLet (t_s, KUnit, KSeq (k_s, compile_match dest [t_s] rows))
 
   | Region (tr, body) ->
@@ -818,6 +823,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      (§13.12 F1 sub-decision 3). Kept only for match exhaustiveness /
      defensive correctness; a loud failure here means for_lift missed
      a case, which is itself a bug worth surfacing loudly. *)
+  | When _ -> failwith "internal error: `when` outside a match arm"
+  | LetFun _ | Sugar _ ->
+      failwith "internal error: local function or surface syntax reached knormal"
   | Lambda (_, _) ->
       failwith "internal error: raw Lambda reached knormal — for_lift \
                 should have converted it to Closure"
@@ -1123,6 +1131,37 @@ and macro_read (dest : string option) (e : expr)
         KSeq(k,
           KLet(d, KUnit, mk d t)))
 
+(* Join neighbours whose rows are the very same (possible only when the
+   alternatives of one or-pattern lead there), so the shared body is
+   lowered once. [None] = never joined. *)
+and group_same_rows :
+    'k. ('k * (Ast.pattern list * (string * string) list * Ast.expr) list
+              option) list
+    -> 'k list list = fun l ->
+  let same a b =
+    List.compare_lengths a b = 0
+    && List.for_all2 (fun (ps, bs, e) (ps', bs', e') ->
+         e == e' && ps = ps' && bs = bs') a b in
+  List.fold_right (fun (k, rows) acc ->
+    match rows, acc with
+    | Some r, (ks, Some r') :: rest when same r r' -> (k :: ks, rows) :: rest
+    | _ -> ([k], rows) :: acc) l []
+  |> List.map fst
+
+(* [body t] with [t] true when [occ] equals one of [ks]. *)
+and test_any (occ : string) (ks : int list) (body : string -> kexpr) : kexpr =
+  let eq k cont =
+    let t_c = new_temp () in
+    let t_b = new_temp () in
+    KLet (t_c, KInt k, KLet (t_b, KBinOp (Ast.Eq, occ, t_c), cont t_b)) in
+  let rec more t = function
+    | [] -> body t
+    | k :: ks ->
+        eq k (fun t' ->
+          let t_o = new_temp () in
+          KLet (t_o, KBinOp (Ast.Or, t, t'), more t_o ks)) in
+  eq (List.hd ks) (fun t -> more t (List.tl ks))
+
 and compile_match (dest : string option) (occs : string list)
     (rows : (Ast.pattern list * (string * string) list * Ast.expr) list)
     : kexpr =
@@ -1134,13 +1173,28 @@ and compile_match (dest : string option) (occs : string list)
        test. *)
     | Ast.PInt _ | Ast.PCtor _ | Ast.PNil | Ast.PCons _
     | Ast.PTuple _ | Ast.PRecord _ -> false
+    | Ast.POr _ | Ast.PAs _ -> assert false
+  in
+  (* `p as x` binds x to the column's occurrence and leaves p. *)
+  let rows =
+    if List.exists (fun (ps, _, _) ->
+         List.exists (function Ast.PAs _ -> true | _ -> false) ps) rows
+    then
+      List.map (fun (ps, binds, body) ->
+        let binds = ref binds in
+        let rec strip o = function
+          | Ast.PAs (p, x) -> binds := (x, o) :: !binds; strip o p
+          | p -> p in
+        let ps = List.map2 strip occs ps in
+        (ps, !binds, body)) rows
+    else rows
   in
   match rows with
   | [] ->
       failwith
         "internal error: match lowering: empty pattern matrix — typing \
          exhaustiveness invariant broken"
-  | (ps, binds, body) :: _ when List.for_all is_irrefutable ps ->
+  | (ps, binds, body) :: below when List.for_all is_irrefutable ps ->
       (* First row matches unconditionally: discharge its binders
          against the occurrence vregs and emit the arm body. *)
       let binds =
@@ -1149,7 +1203,21 @@ and compile_match (dest : string option) (occs : string list)
              match p with Ast.PVar x -> (x, o) :: acc | _ -> acc)
           binds ps occs
       in
-      let k_body = normalize_to dest body in
+      let k_body =
+        match body with
+        | When (guard, e) ->
+            (* A failed guard goes on with the arms below, which still
+               cover every value: typing counts no guarded arm. Not with
+               this arm's other alternatives: like OCaml, the first one
+               that matches decides. *)
+            let below = List.filter (fun (_, _, b) -> b != body) below in
+            let t_g = new_temp () in
+            let k_g = normalize_to (Some t_g) guard in
+            let k_then = normalize_to dest e in
+            KLet (t_g, KUnit,
+              KSeq (k_g, KIf (t_g, k_then, compile_match dest occs below)))
+        | body -> normalize_to dest body
+      in
       List.fold_left
         (fun acc (x, o) -> KSeq (KLet (x, KVar o, KUnit), acc))
         k_body binds
@@ -1220,15 +1288,15 @@ and compile_match (dest : string option) (occs : string list)
                 typing exhaustiveness invariant broken";
            let else_k = compile_match dest occs_rest default_rows in
            List.fold_right
-             (fun lit acc ->
-                let t_c = new_temp () in
-                let t_b = new_temp () in
-                KLet (t_c, KInt lit,
-                  KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
-                    KIf (t_b,
-                         compile_match dest occs_rest (specialize_int lit),
-                         acc))))
-             lits else_k
+             (fun group acc ->
+                test_any occ group (fun t_b ->
+                  KIf (t_b,
+                       compile_match dest occs_rest
+                         (specialize_int (List.hd group)),
+                       acc)))
+             (group_same_rows
+                (List.map (fun k -> (k, Some (specialize_int k))) lits))
+             else_k
        | Ast.PCtor (c0, _) ->
            (* ADT column: read the tag ONCE, then an Eq-chain over the
               ctors present. Complete signature → last ctor's subtree
@@ -1255,6 +1323,23 @@ and compile_match (dest : string option) (occs : string list)
                  | Ast.PCtor (c', subs) when c' = c -> Some subs
                  | _ -> None)
            in
+           (* Constructors an or-pattern sends to the same rows without
+              looking inside (`A | B -> e`) share one test and one branch. *)
+           let blind_rows c =
+             let mine =
+               List.filter_map (fun row ->
+                 let (p, rest, binds, body) = split_row row in
+                 match p with
+                 | Ast.PCtor (c', subs) when c' = c ->
+                     Some (List.for_all (( = ) Ast.PWild) subs,
+                           (Ast.PWild :: rest, binds, body))
+                 | Ast.PCtor _ -> None
+                 | p -> Some (true, (p :: rest, binds, body))) rows in
+             if List.for_all fst mine then Some (List.map snd mine) else None
+           in
+           let heads =
+             group_same_rows (List.map (fun c -> (c, blind_rows c)) heads) in
+           let branch_for group = branch_for (List.hd group) in
            let tests, else_k =
              if complete then
                match List.rev heads with
@@ -1276,13 +1361,11 @@ and compile_match (dest : string option) (occs : string list)
              let t_tag = new_temp () in
              let chain =
                List.fold_right
-                 (fun c acc ->
-                    let (_, _, tag) = Hashtbl.find Typing.ctor_info c in
-                    let t_c = new_temp () in
-                    let t_b = new_temp () in
-                    KLet (t_c, KInt tag,
-                      KLet (t_b, KBinOp (Ast.Eq, t_tag, t_c),
-                        KIf (t_b, branch_for c, acc))))
+                 (fun group acc ->
+                    let tag c =
+                      let (_, _, tag) = Hashtbl.find Typing.ctor_info c in tag in
+                    test_any t_tag (List.map tag group) (fun t_b ->
+                      KIf (t_b, branch_for group, acc)))
                  tests else_k
              in
              KLet (t_tag, KUnit, KSeq (KTagGet (t_tag, occ), chain))
@@ -1414,7 +1497,7 @@ and compile_match (dest : string option) (occs : string list)
            KLet (t_c, KInt (-1),
              KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
                KIf (t_b, then_k, else_k)))
-       | Ast.PWild | Ast.PVar _ -> assert false)
+       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ -> assert false)
 
 (* Shared tail of the three component-unfolding columns (PCtor fields,
    PTuple, PRecord — always-complete signatures whose components unfold

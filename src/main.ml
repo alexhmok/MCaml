@@ -158,16 +158,7 @@ let check_reserved_names program =
    RHS types, which needs the ctor environment populated. Source
    order means a type must be declared before first use (no
    forward references between type declarations in v1). *)
-let register_type_decls program =
-  List.iter (function
-    | TypeDecl (name, params, ctors) ->
-        Srcloc.at_name name (fun () ->
-          Typing.register_type_decl name params ctors)
-    | RecordDecl (name, fields) ->
-        Srcloc.at_name name (fun () ->
-          Typing.register_record_decl name fields)
-    | _ -> ()
-  ) program
+let register_type_decls = Typing.register_types
 
 (* Phase G: top-level `val`s — see global_vals.ml (shared with the
    language server). *)
@@ -215,7 +206,7 @@ let build_fn_table program
   let fn_order : string list ref = ref [] in
   ignore (per_def_errors (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ -> ()
+    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, _, _, _) ->
         (match Codegen.compile_def_to_cfg def with
          | None -> ()
@@ -493,9 +484,9 @@ let compute_entry_info fn_table closure_layout
         failwith
           (Printf.sprintf
              "in function '%s': region (fun () -> ...) cannot appear \
-              inside a for-loop body or a lambda — put the region \
-              around the whole loop (or the code using the lambda) \
-              instead"
+              inside a loop body, a lambda or a local function — put \
+              the region around the whole loop (or the code using the \
+              lambda) instead"
              (Srcloc.user_fun name))
       else if contains_region && Hashtbl.mem called_by_other name then
         failwith
@@ -976,11 +967,15 @@ let () =
     in
     check_reserved_names program;
     let parsed = program in
+    (* Surface forms -> core; may add compiler-supplied functions. *)
+    let program = Desugar.run ~each:per_def_errors program in
     let user_funs =
       List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
-        program
+        parsed
     in
-    Layout.set_user_functions user_funs;
+    Layout.set_user_functions
+      (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
+         program);
     let user_fns = user_funs in
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)

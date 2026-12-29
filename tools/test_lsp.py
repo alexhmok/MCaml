@@ -418,6 +418,29 @@ def main():
     got = definition(c, uri, FIXED, "a + b")
     check(got == pos(FIXED, "a : int"), f"definition of param a (got {got})")
 
+    # 4b. local functions, or-/as-patterns, guards, type groups.
+    text3 = ("type t = A of u and u = B | C of t\n"
+             "fun f(x : int) : int =\n"
+             "  let k = 2 in\n"
+             "  let rec go(i, acc) = if i = 0 then acc else go(i - 1, acc + k) in\n"
+             "  match (go(x, 0), 1) with\n"
+             "  | (1, y) | (y, 1) when y > 0 -> y\n"
+             "  | (_, _) as whole -> (match whole with (a, _) -> a)\n")
+    uri3 = "file://" + os.path.join(tmp, "syntax.mcaml")
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uri3, "languageId": "mcaml", "version": 1, "text": text3}})
+    d = c.diagnostics(uri3)
+    check(d == [], f"new syntax has no diagnostics (got {d})")
+    h = hover_text(c, uri3, text3, "go(x")
+    check(h is not None and "go : (int, int) -> int" in h,
+          f"hover on local function go, without its captures (got {h!r})")
+    h = hover_text(c, uri3, text3, "whole with")
+    check(h is not None and "int * int" in h, f"hover on as-name (got {h!r})")
+    got = definition(c, uri3, text3, "go(i - 1")
+    check(got == pos(text3, "go(i, acc)"), f"definition of go (got {got})")
+    got = definition(c, uri3, text3, "y > 0")
+    check(got == pos(text3, "y) |"), f"definition of or-pattern y (got {got})")
+
     # 5. a second document: include resolved next to it; parse error.
     with open(os.path.join(tmp, "lib.mcaml"), "w") as f:
         f.write("fun twice(x : int) : int = x * 2\n")

@@ -458,7 +458,7 @@ class Repl:
             if self.incomplete(text):
                 continue
             # It parses, but a match / sum type may go on with more
-            # `| …` arms (or indented lines): scripted input peeks at the
+            # `| …` arms, `and` types (or indented lines): scripted input peeks at the
             # next line; at a terminal, a buffer ending in an arm waits
             # for a blank line.
             if tty:
@@ -469,7 +469,8 @@ class Repl:
                 if nxt is not None:
                     ahead.append(nxt)
                     if nxt.strip() and (nxt[0].isspace()
-                                        or nxt.lstrip().startswith("|")):
+                                        or nxt.lstrip().startswith("|")
+                                        or re.match(r"and\b", nxt)):
                         continue
             self.submit(text)
             buf = []

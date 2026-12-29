@@ -63,10 +63,115 @@ let fresh_lambda_name parent =
 let ref_captures : (string, (string * Ast.typ) list) Hashtbl.t =
   Hashtbl.create 16
 
+(* The refs among [fvs], with the type [env] gives them. *)
+let ref_fvs (env : typ M.t) (fvs : S.t) : (string * typ) list =
+  S.elements fvs
+  |> List.filter_map (fun n ->
+       match M.find_opt n env with
+       | Some (TRef _ as t) -> Some (n, t)
+       | _ -> None)
+
 let ref_captures_of (name : string) : (string * Ast.typ) list =
   match Hashtbl.find_opt ref_captures name with
   | Some l -> l
   | None -> []
+
+(* ---- local functions ----------------------------------------------------
+
+   `let rec g (ps) = b in e` becomes a top-level helper
+   `<def>__rec<N>(captures, ps) = b`. Every call g(args) becomes the
+   direct call helper(captures, args), so a local loop is an ordinary
+   self tail call; g used as a value becomes the closure
+   Closure(helper, captures), like a lambda. [lifted] maps the
+   (alpha-unique) local name to its helper. *)
+type lifted = {
+  helper : string;
+  arity : int;
+  caps : (string * typ) list;
+}
+
+let lifted : (string, lifted) Hashtbl.t = Hashtbl.create 16
+
+(* Helpers that capture nothing: placed before the def they come from, so
+   they are typed first and are as polymorphic as a top-level function. *)
+let before : def list ref = ref []
+
+let fresh_local_name parent source =
+  incr counter;
+  let n = Printf.sprintf "%s__rec%d" parent !counter in
+  Hashtbl.replace Typing_core.shown_as n source;
+  Srcloc.register_derived ~derived:n ~from:parent Srcloc.Lifted;
+  n
+
+(* Replace uses of the local functions in [lifted] by their helpers. *)
+let rec use_helpers (e : expr) : expr =
+  let r = use_helpers in
+  match e with
+  | App (f, args) ->
+      let args = List.map r args in
+      (match Hashtbl.find_opt lifted f with
+       | None -> App (f, args)
+       | Some l ->
+           if List.length args <> l.arity then
+             Srcloc.at_name f (fun () ->
+               raise (Typing.Error (Printf.sprintf
+                 "App %s: expected %d argument(s), got %d"
+                 (Srcloc.user_var f) l.arity (List.length args))));
+           App (l.helper, List.map (fun (n, _) -> Var n) l.caps @ args))
+  | Var f ->
+      (match Hashtbl.find_opt lifted f with
+       | None -> e
+       | Some l -> Closure (l.helper, List.map (fun (n, _) -> Var n) l.caps))
+  | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
+  | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
+  | Command _ | Unit | Nil -> e
+  | BinOp (op, a, b) -> let a = r a in BinOp (op, a, r b)
+  | Let (x, a, b) -> let a = r a in Let (x, a, r b)
+  | If (c, a, b) -> let c = r c in let a = r a in If (c, a, r b)
+  | Seq (a, b) -> let a = r a in Seq (a, r b)
+  | When (a, b) -> let a = r a in When (a, r b)
+  | Array es -> Array (List.map r es)
+  | Tuple es -> Tuple (List.map r es)
+  | Closure (f, es) -> Closure (f, List.map r es)
+  | Index1 (a, i) -> Index1 (r a, r i)
+  | Index2 (a, i, j) -> Index2 (r a, r i, r j)
+  | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
+  | IndexSet2 (a, i, j, v) -> IndexSet2 (r a, r i, r j, r v)
+  | Ref a -> Ref (r a)
+  | Deref a -> Deref (r a)
+  | RefSet (a, b) -> RefSet (r a, r b)
+  | For (i, lo, hi, b) -> For (i, r lo, r hi, r b)
+  | Cons (a, b) -> Cons (r a, r b)
+  | Region (tr, a) -> Region (tr, r a)
+  | Match (s, arms) -> Match (r s, List.map (fun (p, b) -> (p, r b)) arms)
+  | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
+  | Field (a, f) -> Field (r a, f)
+  | Lambda (ps, b) -> Lambda (ps, r b)
+  | LetFun (rc, fs, b) ->
+      LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, r b)) fs, r b)
+  | Sugar _ -> e
+
+(* Until build_sigs runs, [fun_sigs] describes a helper to the typing
+   oracle with stand-ins for whatever its annotations leave open (the
+   real variables must not be bound by a guess). An oracle answer that
+   mentions one gets a fresh variable per use instead ([own_tvars]). *)
+let stand_ins : typ option ref list ref = ref []
+
+let stand_in (t : typ) : typ =
+  let rec ground t =
+    match Typing_unify.resolve t with
+    | TVar _ -> false
+    | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        ground t
+    | TTuple ts | TAdt (_, ts) -> List.for_all ground ts
+    | TFun (ps, r) -> List.for_all ground (r :: ps)
+    | TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ -> true in
+  if ground t then t
+  else begin
+    let r = ref None in
+    stand_ins := r :: !stand_ins;
+    TVar r
+  end
 
 (* Is this def name a synthesized for helper? Used by main.ml to skip
    typing (helpers reference the enclosing function's locals directly,
@@ -150,6 +255,14 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
   | Closure (_, caps) ->
       List.fold_left (fun acc c -> S.union acc (free_vars bound c))
         S.empty caps
+  | When (g, b) -> S.union (free_vars bound g) (free_vars bound b)
+  | LetFun (_, fs, b) ->
+      let bound =
+        List.fold_left (fun m (n, _, _, _) -> S.add n m) bound fs in
+      List.fold_left (fun acc (_, ps, _, b) ->
+        S.union acc (free_vars (S.union bound (S.of_list (List.map fst ps))) b))
+        (free_vars bound b) fs
+  | Sugar _ -> S.empty
   | Loc (_, e) -> free_vars bound e
   | Match (e, arms) ->
       List.fold_left (fun acc (p, body) ->
@@ -157,16 +270,7 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
         (free_vars bound e) arms
 
 (* Phase D: names bound by a pattern (PVar binders, recursively). *)
-and pattern_vars (p : pattern) : S.t =
-  match p with
-  | PWild | PInt _ | PNil -> S.empty
-  | PVar x -> S.singleton x
-  | PCtor (_, ps) | PTuple ps ->
-      List.fold_left (fun acc p -> S.union acc (pattern_vars p)) S.empty ps
-  | PRecord fields ->
-      List.fold_left (fun acc (_, p) -> S.union acc (pattern_vars p))
-        S.empty fields
-  | PCons (ph, pt) -> S.union (pattern_vars ph) (pattern_vars pt)
+and pattern_vars (p : pattern) : S.t = S.of_list (pattern_binders p)
 
 (* Compute the capture list for a hoisted helper: the free vars that
    are known in [env] (S.elements order — deterministic), minus
@@ -181,6 +285,31 @@ let capture_list (env : typ M.t) (fvs : S.t) : (string * typ) list =
        | Some t -> Some (n, t)
        | None -> None)
   |> List.filter (fun (_, t) -> match t with TRef _ -> false | _ -> true)
+
+(* [t], with a fresh variable for every one that stands for part of a
+   local function's type: each use of the function may solve it
+   differently, and typing proper links the fresh one to the truth. *)
+let own_tvars (t : typ) : typ =
+  let seen = ref [] in
+  let rec go t =
+    match Typing_unify.resolve t with
+    | TVar r when List.memq r !stand_ins ->
+        (match List.assq_opt r !seen with
+         | Some f -> f
+         | None ->
+             let f = TVar (ref None) in
+             seen := (r, f) :: !seen; f)
+    | TList t -> TList (go t)
+    | TArrDyn t -> TArrDyn (go t)
+    | TRef t -> TRef (go t)
+    | TArrStatic (t, n) -> TArrStatic (go t, n)
+    | TMat (t, m, n) -> TMat (go t, m, n)
+    | TTuple ts -> TTuple (List.map go ts)
+    | TAdt (n, ts) -> TAdt (n, List.map go ts)
+    | TFun (ps, r) -> TFun (List.map go ps, go r)
+    | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ | TVar _)
+      as t -> t in
+  if !stand_ins = [] then t else go t
 
 (* [t] with every unresolved type variable read as int — the same
    default the knormal boundary applies — WITHOUT binding the variables
@@ -197,6 +326,14 @@ let rec default_tvars (t : typ) : typ =
   | TAdt (n, ts) -> TAdt (n, List.map default_tvars ts)
   | TFun (ps, r) -> TFun (List.map default_tvars ps, default_tvars r)
   | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
+
+(* Like [default_tvars] but leaving unresolved parts open. *)
+let open_tvars (t : typ) : typ =
+  let saved = !stand_ins in
+  stand_ins := Typing_unify.free_tvars [] t;
+  let t = own_tvars t in
+  stand_ins := saved;
+  t
 
 (* Walk an expression carrying a type env. Returns (new_expr, extra_defs).
 
@@ -246,6 +383,7 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
         try Typing.infer_speculative (M.bindings env) e1
         with Typing.Error _ -> TInt
       in
+      let tx = own_tvars tx in
       let env' = M.add x tx env in
       let (e2', d2) = walk parent env' e2 in
       (Let (x, e1', e2'), d1 @ d2)
@@ -316,14 +454,10 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       (* Ref-typed fvs are not in [fv_list] (see [capture_list]); the
          helper body references them by their globally-stable slot
          names. Record them so typing can bind them. *)
-      let ref_fvs =
-        S.elements fvs
-        |> List.filter_map (fun n ->
-             match M.find_opt n env with
-             | Some (TRef _ as t) -> Some (n, t)
-             | _ -> None)
-      in
-      if ref_fvs <> [] then Hashtbl.replace ref_captures synth ref_fvs;
+      let refs = ref_fvs env fvs in
+      if refs <> [] then Hashtbl.replace ref_captures synth refs;
+      if !stand_ins <> [] then
+        List.iter (fun (n, t) -> Hashtbl.add Typing_core.borrowed_refs n t) refs;
       let helper_params = fv_list @ params in
       let fv_args = List.map (fun (n, _) -> Var n) fv_list in
       (* E4-style optional return annotation: mint an unbound tvar so
@@ -332,6 +466,9 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
          it from body' normally. *)
       let helper = Fun (synth, helper_params, TVar (ref None), body') in
       (Closure (synth, fv_args), d_inner @ [helper])
+  | When (g, b) -> walk2 parent env (fun g b -> When (g, b)) g b
+  | LetFun (_, fs, e2) -> lift_local parent env fs e2
+  | Sugar _ -> failwith "internal error: surface syntax reached for_lift"
   (* Only ever produced by this walk itself (see above), never present
      in the input program — kept for match exhaustiveness / defensive
      correctness if a Closure ever arrives already-converted. *)
@@ -352,7 +489,10 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
          part reads as int); a binder whose typing fails keeps the TInt
          default. *)
       let scrut_ty =
-        try Some (Typing.infer (M.bindings env) e)
+        try
+          Some
+            (if !stand_ins = [] then Typing.infer (M.bindings env) e
+             else own_tvars (Typing.infer_speculative (M.bindings env) e))
         with Typing.Error _ -> None
       in
       let binder_types p =
@@ -360,8 +500,9 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
         | None -> []
         | Some t ->
             (try
-               List.map (fun (v, t) -> (v, default_tvars t))
-                 (Typing_patterns.check_pattern t p)
+               let binds = Typing_patterns.check_pattern t p in
+               let fix = if !stand_ins = [] then default_tvars else open_tvars in
+               List.map (fun (v, t) -> (v, fix t)) binds
              with _ -> [])
       in
       let pairs = List.map (fun (p, body) ->
@@ -378,6 +519,48 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
   | Command _ | Unit | Var _ -> (e, [])
   | Loc (l, e) ->
       Srcloc.with_loc l (fun () -> walk1 parent env (fun e -> Loc (l, e)) e)
+
+(* See [lifted]. [use_helpers] runs before the walk, so lambdas and loops
+   that call a local function see (and capture) its captures, not it. *)
+and lift_local parent env fs e2 =
+  let names = List.map (fun (n, _, _, _) -> n) fs in
+  let is_value =
+    let rec uses e =
+      match strip_loc e with
+      | Var x -> List.mem x names
+      | e -> List.exists uses (sub_exprs e) in
+    List.exists uses (e2 :: List.map (fun (_, _, _, b) -> b) fs) in
+  (* Uses of outer local functions are already replaced in the bodies, so
+     their free variables are the group's captures; one list serves all. *)
+  let fvs =
+    List.fold_left (fun acc (_, ps, _, b) ->
+      S.union acc
+        (free_vars (S.of_list (names @ List.map fst ps)) b)) S.empty fs in
+  let caps = capture_list env fvs in
+  let refs = ref_fvs env fvs in
+  List.iter (fun (n, t) -> Hashtbl.add Typing_core.borrowed_refs n t) refs;
+  List.iter (fun (n, ps, ret, _) ->
+    let helper = fresh_local_name parent (Srcloc.user_var n) in
+    Hashtbl.replace Typing.fun_sigs helper
+      (List.map (fun (_, t) -> stand_in t) (caps @ ps), stand_in ret);
+    Hashtbl.replace lifted n { helper; arity = List.length ps; caps }) fs;
+  let closed = caps = [] && refs = [] && not is_value in
+  let defs =
+    List.concat_map (fun (n, ps, ret, body) ->
+      let l = Hashtbl.find lifted n in
+      let benv = List.fold_left (fun m (p, t) -> M.add p t m) env ps in
+      let (body, inner) = walk l.helper benv (use_helpers body) in
+      let params = caps @ ps in
+      if refs <> [] then Hashtbl.replace ref_captures l.helper refs;
+      if not closed then begin
+        Hashtbl.replace Typing_core.lambda_parent l.helper parent;
+        Hashtbl.replace Typing_core.pending_local l.helper
+          (params, ret, body, refs)
+      end;
+      Fun (l.helper, params, ret, body) :: inner) fs in
+  let (e2, d2) = walk parent env (use_helpers e2) in
+  if closed then (before := !before @ defs; (e2, d2))
+  else (e2, defs @ d2)
 
 (* Walk each expression of a list left-to-right, concatenating the
    hoisted defs in traversal order (helper emission order is
@@ -405,15 +588,21 @@ and walk3 parent env mk a b c =
   let (c', d3) = walk parent env c in
   (mk a' b' c', d1 @ d2 @ d3)
 
+let local_functions () =
+  Hashtbl.fold (fun n l acc -> (n, l.helper, List.length l.caps) :: acc)
+    lifted []
+
 let lift_def (d : def) : def list =
   match d with
-  | Val _ | TypeDecl _ | RecordDecl _ -> [d]
+  | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> [d]
   | Fun (name, params, ret, body) ->
       let env =
         List.fold_left (fun m (p, t) -> M.add p t m) M.empty params
       in
+      before := [];
+      stand_ins := [];
       let (body', extras) = walk name env body in
-      Fun (name, params, ret, body') :: extras
+      !before @ (Fun (name, params, ret, body') :: extras)
 
 let run (prog : program) : program =
   List.concat_map lift_def prog
@@ -421,4 +610,7 @@ let run (prog : program) : program =
 (* Restart helper numbering and forget captures (language server). *)
 let reset () =
   counter := 0;
-  Hashtbl.reset ref_captures
+  Hashtbl.reset ref_captures;
+  Hashtbl.reset lifted;
+  before := [];
+  stand_ins := []

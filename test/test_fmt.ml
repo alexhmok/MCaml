@@ -45,11 +45,15 @@ let gen_param () =
 let rec gen_pat d =
   if d = 0 then pick [ PWild; PVar "p"; PInt 3; PInt (-2); PCtor ("A", []); PNil ]
   else
-    match Random.State.int rnd 6 with
+    match Random.State.int rnd 8 with
     | 0 -> PCtor ("B", List.init (1 + Random.State.int rnd 2) (fun _ -> gen_pat (d - 1)))
     | 1 -> PCons (gen_pat (d - 1), gen_pat (d - 1))
     | 2 -> PTuple [ gen_pat (d - 1); gen_pat (d - 1) ]
     | 3 -> PRecord [ ("f", gen_pat (d - 1)); ("g", gen_pat (d - 1)) ]
+    | 4 -> PAs (gen_pat (d - 1), "whole")
+    | 5 ->
+        let alts = function POr ps -> ps | p -> [ p ] in
+        POr (alts (gen_pat (d - 1)) @ alts (gen_pat (d - 1)))
     | _ -> gen_pat 0
 
 let atom () =
@@ -66,7 +70,7 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 24 with
+    match Random.State.int rnd 36 with
     | 0 | 1 -> BinOp (pick binops, g (), g ())
     | 2 -> BinOp (Sub, Int 0, g ())
     | 3 -> Let (pick [ "a"; "b" ], g (), g ())
@@ -82,16 +86,48 @@ let rec gen d =
     | 13 -> For ("i", g (), g (), g ())
     | 14 -> Cons (g (), g ())
     | 15 -> Region (ref TUnit, g ())
-    | 16 -> Match (g (), List.init (1 + Random.State.int rnd 3) (fun _ -> (gen_pat 2, g ())))
+    | 16 -> Match (g (), List.init (1 + Random.State.int rnd 3) (fun _ -> gen_arm g))
     | 17 -> Tuple [ g (); g () ]
     | 18 -> Record [ ("f", g ()); ("g", g ()) ]
     | 19 -> Field (g (), "f")
     | 20 -> Lambda (List.init (Random.State.int rnd 3) (fun _ -> gen_param ()), g ())
     | 21 -> BinOp (FSub, Float 0.0, g ())
+    | 22 | 23 -> Sugar (IfThen (g (), g ()))
+    | 24 -> Sugar (While (g (), g ()))
+    | 25 -> Sugar (Downto ("i", g (), g (), g ()))
+    | 26 -> Sugar (Update (g (), [ ("f", g ()); ("g", g ()) ]))
+    | 27 -> Sugar (Update (pick [ Var "x"; Field (Deref (Var "x"), "f");
+                                  Deref (Field (Var "x", "f"));
+                                  App ("f", [ g () ]) ], [ ("f", g ()) ]))
+    | 28 -> Sugar (Function (List.init (1 + Random.State.int rnd 3)
+                               (fun _ -> gen_arm g)))
+    | 29 -> Sugar (Append (g (), g ()))
+    | 30 | 31 ->
+        Sugar (Bit (pick [ Land; Lor; Lxor; Lsl; Lsr; Asr ], g (), g ()))
+    | 32 -> Sugar (Lnot (g ()))
+    | 33 -> LetFun (false, [ gen_local g ], g ())
+    | 34 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
+                            (fun _ -> gen_local g), g ())
     | _ -> atom ()
 
+and gen_arm g =
+  (gen_pat 2, if chance 3 then When (g (), g ()) else g ())
+
+and gen_local g =
+  (pick [ "go"; "aux" ],
+   List.init (Random.State.int rnd 3) (fun _ -> gen_param ()),
+   (if chance 2 then TVar (ref None) else gen_typ ()), g ())
+
+let gen_type_def () =
+  match Random.State.int rnd 3 with
+  | 0 -> TypeAlias ("s", pick [ []; [ "a" ]; [ "a"; "b" ] ], gen_typ ())
+  | 1 -> TypeDecl ("t", [ "a" ], [ ("A", []); ("B", [ TInt; TParam "a" ]) ])
+  | _ -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
+
 let gen_def () =
-  match Random.State.int rnd 6 with
+  match Random.State.int rnd 8 with
+  | 6 -> gen_type_def ()
+  | 7 -> TypeRec (List.init (2 + Random.State.int rnd 2) (fun _ -> gen_type_def ()))
   | 0 -> Val ("v", gen 4)
   | 1 -> TypeDecl ("t", pick [ []; [ "a" ]; [ "a"; "b" ] ],
                    [ ("A", []); ("B", [ TInt; TTuple [ TInt; TBool ] ]);
@@ -141,6 +177,21 @@ let traps () =
       ("coords", "fun f() = cmd! \"x\"; g(<~, ~1, ^-2>, <1.5, -2, 3>)\n");
       ("types", "type ('a, 'b) e = L of 'a | R of 'b * (int * int) | F of (int -> int)\n\
                  fun f(g: (int, bool) -> int, h: int * int -> int, k: () -> int list, m: mat[float, 2, 3]): ref int = 0\n");
+      ("pipe in else", "fun f(c, x) = if c then (x |> g) else (x |> h)\n");
+      ("pipe after dangling if", "fun f(c) = if c then g() |> h; (if c then (x |> h))\n");
+      ("dangling else", "fun f(a, b) = if a then (if b then x) else y; if a then if b then x else y\n");
+      ("dangling if, scans", "fun f(a) = if a then (* c *) x; (* d *) y; (if a then x (* e *)); z\n");
+      ("record update", "fun f(p, a) = { p with x = 1 }.x + { (a[0]) with y = { !p.q with z = 2 }; x = 3 }.y\n");
+      ("update in match", "fun f(p) = match { p with x = 1 } with (* a *) | { x = 1 } -> 2 (* b *) | _ -> 3\n");
+      ("append and cons", "fun f(a, b) = (a @ b) @ a @ 1 :: (2 :: a @ b) @ b\n");
+      ("bit operators", "fun f(a, b) = (a lsl b) lsl a lsl (b land a) + lnot a lor -b * (a + b) lxor 3\n");
+      ("begin end", "fun f(a) = begin (* c *) a; begin a end + 1 end; begin end\n");
+      ("function", "fun f(g) = g((function 1 | 2 -> 3 | n when n > 2 -> n), 1); (function _ -> 1)\n");
+      ("or-pattern comments", "fun f(x) = match x with (* a *) 1 (* b *) | 2 (* c *) -> 3 (* d *) | 4 (* e *) | 5 -> 6 (* f *)\n");
+      ("patterns", "fun f(x) = match x with (1 | 2 as a) :: ((3 as b) as c) -> 1 | (a :: b as c) | c :: (_ | []) -> 2\n");
+      ("local functions", "fun f(x) =\n  let rec a(x: int): int = (* 1 *) b(x) (* 2 *)\n  (* 3 *) and b(y) = let c() = 1 in c() (* 4 *) in (* 5 *)\n  a(x); let d(x) = x in d(1)\n");
+      ("loops", "fun f(r) = while !r > 0; true do (* c *) r := !r - 1 done; for i = !r downto 0 do g(i) (* d *) done\n");
+      ("type group", "type 'a t = A of 'a * u (* 1 *)\n\n(* 2 *)\nand u = { x : int; (* 3 *) y : t }\nand v = int * int -> bool\ntype w = v\n");
       ("empty things", "fun f() = g([||], [], (), h())\n") ]
 
 (* ---- layout and comments ------------------------------------------- *)
