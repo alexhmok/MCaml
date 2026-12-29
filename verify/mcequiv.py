@@ -410,7 +410,7 @@ def axioms_ok(text: str) -> bool:
     return bool(m) and all(AXIOMS.fullmatch(a.strip()) for a in m.group(1).split(","))
 
 
-def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden, trials) -> dict:
+def _check_gen(refdir, canddir, fn, budget, keep, wall, out, g, hidden, trials=400) -> dict:
     if g.returncode == 3:
         return {"verdict": "unsupported", "reason": g.stdout.strip()[len("UNSUPPORTED: "):]}
     if g.returncode not in (0, 4, 5):

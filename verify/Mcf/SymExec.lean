@@ -795,6 +795,11 @@ def mergeGoalVals (secs : Nat) : TacticM Unit := do
     `vb := va` and drop `hb`. -/
 def oracleCongrDefs (secs : Nat) : TacticM Unit := do
   let mut failed : Std.HashSet (FVarId × FVarId) := {}
+  -- Pairs whose lists differ in form are tried last, and only until the
+  -- failed ones have taken a minute: a program that calls one function many
+  -- times has a quadratic number of them, most of them really different, and
+  -- each failure is a hard SAT problem.
+  let mut spent := 0
   for _ in [0:4096] do
     let g ← getMainGoal
     let defs ← g.withContext do
@@ -808,9 +813,10 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
       return out
     let mut found : Option (FVarId × FVarId × Lean.Expr) := none
     let mut again := false
-    for i in [0:defs.size] do
+    for (i, sameLists) in (List.range defs.size).map (·, true) ++ (List.range defs.size).map (·, false) do
       if found.isSome || again then break
       for k in [i+1:defs.size] do
+        if !sameLists && spent > 60000 then break
         let (ha, a, _) := defs[i]!
         let (hb, b, _) := defs[k]!
         if failed.contains (ha, hb) then continue
@@ -819,6 +825,8 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
         let sb := b.getArg! 1
         unless sa.getArg! 3 == sb.getArg! 3 do
           failed := failed.insert (ha, hb); continue
+        if (sa.getArg! 1 == sb.getArg! 1) != sameLists then continue
+        let t0 ← IO.monoMsNow
         match ← proveStEq sa sb secs with
         | some prf => found := some (ha, hb, prf); break
         | none =>
@@ -828,6 +836,7 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
               if ← mergeVals (la.getArg! 0) (lb.getArg! 0) secs then merged := true; break
           if merged then again := true; break
           failed := failed.insert (ha, hb)
+          unless sameLists do spent := spent + ((← IO.monoMsNow) - t0)
     if again then failed := {}; continue
     match found with
     | none => return
