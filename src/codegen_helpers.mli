@@ -29,7 +29,14 @@ val obj_tag_body : string
 val obj_field_body : int -> string
 val cmd_closure_make : string -> int -> string list -> string list
 val cmd_apply : string -> string list -> string list
-val apply_dispatch_body : int list -> string list
+(* The shared copy of one heap cell. *)
+val obj_cell_body : string
+val cmd_cell_read : string -> string -> string
+(* [apply] and [apply_jump] for these codes; [apply_jump] is a branch per
+   code until [lower_apply_jump], the last pass, makes it a macro line. *)
+val apply_dispatch_files : int list -> (string * string list) list
+val parse_apply_branch : string -> (string * string) option
+val lower_apply_jump : string list -> string list
 val apply_dispatch_trampoline_body : int -> int -> string -> string list
 val cmd_tail_jump : string -> string list -> string list
 val cmd_call_helper_body :

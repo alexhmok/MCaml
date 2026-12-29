@@ -416,7 +416,7 @@ let cmd_closure_make (d : string) (code : int) (caps : string list) : string lis
 
 (* IApply call-site lowering (F5 decision: one shared [mcaml:apply]
    dispatch function program-wide, not one per call-site shape — see
-   [apply_dispatch_body] below). Stages the closure handle into the
+   [apply_dispatch_files] below). Stages the closure handle into the
    shared macro-args idx slot (same convention as cons_head/obj_f<k>),
    stages each of THIS call site's own (non-captured) arguments into the
    reserved [$apply_arg_<i>] bank, then dispatches to [mcaml:apply].
@@ -435,50 +435,81 @@ let cmd_apply (cl : string) (args : string list) : string list =
   in
   (stage_idx_arg cl :: arg_stages) @ [ call_macro_helper "apply" ]
 
-(* Body of the shared [apply.mcfunction] (F5 decision 2: ONE dispatch
-   chain covering every closure-typed call site program-wide, not one
-   synthesized per call-site shape). Reads [$code] out of the closure
-   cell via the standard $(idx) macro-getter convention (mirrors
-   obj_tag), then chains one guarded dispatch per known shape. Each
-   branch uses `return run`, the same TTail idiom codegen_cfg.ml already
-   relies on (see its emit_term doc comment) so a matching branch
-   terminates this function instead of falling through to test the
-   remaining codes. [codes] must be every code value closure_layout.ml
-   assigned, in any order (rendered in ascending order here only for
-   readable output — dispatch is a flat if-chain, not a jump table, so
-   order has no correctness effect). *)
-let apply_dispatch_body (codes : int list) : string list =
-  let get_code =
-    macro_getter_into "$code" "mcaml:objpool cells[$(idx)].code"
-  in
-  let branches =
-    List.map (fun code ->
-      Printf.sprintf
-        "execute if score $code %s matches %d run return run function mcaml:apply_dispatch_%d with storage mcaml:tmp args"
-        obj_name code code)
-      (List.sort compare codes)
-  in
-  get_code :: branches
+(* A heap cell copied whole to a fixed path, so that reading its fields
+   needs no macro line per field ([apply]). The path holds
+   the copy only until the next call or cell copy. *)
+let cell_path = "mcaml:tmp cell"
 
-(* Body of one [apply_dispatch_<code>.mcfunction] trampoline (F5 decision
-   3: the env-unpack prelude lives HERE, as a per-shape thin wrapper, not
-   duplicated inline inside the shared [apply] dispatcher). Unpacks
-   env_0..env_{n_captured-1} from the closure cell (same $(idx) as the
-   caller) into param_0..param_{n_captured-1}, copies this call's own
-   args out of the [$apply_arg_*] bank into the trailing param slots,
-   then tail-dispatches to the concrete lifted lambda helper. Mirrors
-   for_lift's own "captures-as-leading-params" convention
-   (`helper_params = fv_list @ params`, for_lift.ml) — a direct ICall
-   never needs to reconstruct that split because the caller already has
-   every argument positioned correctly; the apply boundary is the one
-   place a runtime shape lookup stands between the two. n_captured +
-   n_args + 1 commands. *)
+(* Body of the shared helper [obj_cell]. *)
+let obj_cell_body : string =
+  "$data modify storage " ^ cell_path
+  ^ " set from storage mcaml:objpool cells[$(idx)]"
+
+(* [field]: h / t / tag / f<k> / code / env_<k>. *)
+let cmd_cell_read (d : string) (field : string) : string =
+  Printf.sprintf "execute store result score %s %s run data get storage %s.%s 1"
+    d obj_name cell_path field
+
+(* The shared dispatcher (F5 decision 2: one for every closure-typed call
+   site): [apply] copies the closure's cell, then [apply_jump] runs the
+   trampoline named by the cell's code. A single shape needs no jump.
+
+   [apply_jump] stays a list of one branch per code until every pass that
+   follows `function mcaml:NAME` references (pricing, pruning, pause
+   analysis, layout) has run; [lower_apply_jump] then turns it into the
+   one macro line. Its branches are exclusive and equally far away:
+   Cost.sum_lines prices the dearest one. *)
+let apply_branch = "execute if score $code " ^ obj_name ^ " matches "
+let apply_branch_run = " run return run function mcaml:"
+
+let apply_dispatch_files (codes : int list) : (string * string list) list =
+  let target c = Printf.sprintf "apply_dispatch_%d" c in
+  match List.sort compare codes with
+  | [] -> [ ("apply", []) ]   (* pruning left calls but nothing to call *)
+  | [c] ->
+      [ ("apply", [obj_cell_body; "return run function mcaml:" ^ target c]) ]
+  | codes ->
+      [ ("apply",
+         [ obj_cell_body;
+           "return run function mcaml:apply_jump with storage " ^ cell_path ]);
+        ("apply_jump",
+         List.map (fun c ->
+           Printf.sprintf "%s%d%s%s" apply_branch c apply_branch_run (target c))
+           codes) ]
+
+(* The code and target of an [apply_jump] branch. *)
+let parse_apply_branch (l : string) : (string * string) option =
+  let np = String.length apply_branch and nr = String.length apply_branch_run in
+  if not (String.starts_with ~prefix:apply_branch l) then None
+  else
+    match String.index_from_opt l np ' ' with
+    | Some i when i + nr <= String.length l
+                  && String.sub l i nr = apply_branch_run ->
+        Some (String.sub l np (i - np),
+              String.sub l (i + nr) (String.length l - i - nr))
+    | _ -> None
+
+let lower_apply_jump (cmds : string list) : string list =
+  match List.map parse_apply_branch cmds with
+  | Some (code, target) :: _ as branches ->
+      let base = String.sub target 0 (String.length target - String.length code) in
+      if List.for_all (function
+          | Some (c, t) -> t = base ^ c
+          | None -> false) branches
+      then [ "$return run function mcaml:" ^ base ^ "$(code)" ]
+      else failwith "internal error: apply_jump: a branch was rewritten"
+  | _ -> cmds
+
+(* Body of one [apply_dispatch_<code>] trampoline: unpacks the captures
+   from the copied cell into param_0.., this call's arguments from
+   [$apply_arg_*] into the params after them (for_lift's order: captures
+   first), then runs the lambda's helper. The copy is dead before the
+   helper starts. *)
 let apply_dispatch_trampoline_body
     (n_captured : int) (n_args : int) (target : string) : string list =
   let env_reads =
     List.init n_captured (fun i ->
-      macro_getter_into (Printf.sprintf "param_%d" i)
-        (Printf.sprintf "mcaml:objpool cells[$(idx)].env_%d" i))
+      cmd_cell_read (Printf.sprintf "param_%d" i) (Printf.sprintf "env_%d" i))
   in
   let arg_copies =
     List.init n_args (fun i ->
