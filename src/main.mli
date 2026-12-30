@@ -35,7 +35,7 @@ val emit_functions :
   is_public_entry:(string -> bool) ->
   (string * string list) list * (string * int) list
 val globals_init_files :
-  (string * 'a * int list) list -> (string * string list) list
+  main:bool -> (string * 'a * int list) list -> (string * string list) list
 val apply_dispatch_files :
   ?live:(string -> bool) -> Closure_layout.t -> (string * string list) list
 val split_and_guard :

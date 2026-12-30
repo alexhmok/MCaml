@@ -9,7 +9,7 @@ lookups.
 Q16.16 encoding: x_real * 65536 = x_encoded (int32).
 
 Phase Math v1 covers:
-  - exp_fixed via int_exp_lut[n] * frac_exp_lut[k]
+  - exp_fixed via int_exp_lut.(n) * frac_exp_lut.(k)
       where x_encoded = n*65536 + f, k = f/256
   - log_fixed (Math1 half-two — planned, not yet implemented)
   - sigmoid/tanh/gelu (Math2 — planned)
@@ -148,12 +148,12 @@ PREAMBLE = """(* lib/math.mcaml — Q16.16 transcendental library for MCaml.
    All functions operate on and return Q16.16 values (type float).
 
    LUTs:
-     int_exp_lut[n]  = exp(n)         for n in [0, 10]   (11 entries)
-     frac_exp_lut[k] = exp(k/256)     for k in [0, 255]  (256 entries)
-     log_frac_lut[k] = ln(1 + k/256)  for k in [0, 255]  (256 entries)
-     sigmoid_lut[k]  = sigmoid(k/32)  for k in [0, 255]  (256 entries, [0, 8))
-     tanh_lut[k]     = tanh(k/64)     for k in [0, 255]  (256 entries, [0, 4))
-     gelu_lut[k]     = gelu(-4+k/32)  for k in [0, 255]  (256 entries, [-4, 4))
+     int_exp_lut.(n)  = exp(n)         for n in [0, 10]   (11 entries)
+     frac_exp_lut.(k) = exp(k/256)     for k in [0, 255]  (256 entries)
+     log_frac_lut.(k) = ln(1 + k/256)  for k in [0, 255]  (256 entries)
+     sigmoid_lut.(k)  = sigmoid(k/32)  for k in [0, 255]  (256 entries, [0, 8))
+     tanh_lut.(k)     = tanh(k/64)     for k in [0, 255]  (256 entries, [0, 4))
+     gelu_lut.(k)     = gelu(-4+k/32)  for k in [0, 255]  (256 entries, [-4, 4))
 
    Functions:
      exp_fixed x     = exp(x) for x in [0, 10)
@@ -176,8 +176,8 @@ EXP_FIXED_BODY = """\
      - For non-negative x, decompose x_encoded = n*65536 + f with
        n = to_int(x) (integer part) and f = x mod 65536 (fractional
        raw). Then exp(x) = exp(n) * exp(f/65536), which we approximate
-       with int_exp_lut[n] * frac_exp_lut[f/256].
-     - n > 10 saturates to exp(10) * frac_exp_lut[255] (~22025.4 * ~2.71
+       with int_exp_lut.(n) * frac_exp_lut.(f/256).
+     - n > 10 saturates to exp(10) * frac_exp_lut.(255) (~22025.4 * ~2.71
        ~= 59800, just under Q16.16 overflow). Callers needing the full
        Q16.16 ceiling must clamp before calling.
 
@@ -188,7 +188,7 @@ EXP_FIXED_BODY = """\
 
    PRECONDITION: 0.0 <= x < 10.0. For x outside this range the result
    is nonsense (negative x would LUT-index with a negative int; x >= 10
-   would index past int_exp_lut[10]).
+   would index past int_exp_lut.(10)).
 
    Callers with negative arguments should compute it themselves:
      1.0 /. exp_fixed(~-. x)
@@ -205,8 +205,8 @@ let exp_fixed (x : float) : float =
   let x_raw = raw_of_float x in
   let n = x_raw / 65536 in
   let k = (x_raw % 65536) / 256 in
-  let ei = int_exp_lut[n] in
-  let ef = frac_exp_lut[k] in
+  let ei = int_exp_lut.(n) in
+  let ef = frac_exp_lut.(k) in
   ei *. ef
 """
 
@@ -221,7 +221,7 @@ LOG_FIXED_BODY = """\
    Algorithm: iterative range reduction via doubling/halving to
    normalize the raw int to [65536, 131072) (i.e., mantissa in
    [1, 2)), tracking the net power-of-two shift n. Final reassembly:
-       log(x) = n * ln(2) + log_frac_lut[(m_raw - 65536) / 256]
+       log(x) = n * ln(2) + log_frac_lut.((m_raw - 65536) / 256)
    where ln(2) encoded as Q16.16 is 45426.
 
    Two recursive helpers are used so each has a single self-tail-call
@@ -237,7 +237,7 @@ let rec log_reduce_up (x_raw : int) (n : int) : int =
     log_reduce_up (x_raw / 2) (n + 1)
   else
     let offset = (x_raw - 65536) / 256 in
-    let lv = raw_of_float log_frac_lut[offset] in
+    let lv = raw_of_float log_frac_lut.(offset) in
     n * 45426 + lv
 
 let rec log_reduce_down (x_raw : int) (n : int) : int =
@@ -245,7 +245,7 @@ let rec log_reduce_down (x_raw : int) (n : int) : int =
     log_reduce_down (x_raw * 2) (n - 1)
   else
     let offset = (x_raw - 65536) / 256 in
-    let lv = raw_of_float log_frac_lut[offset] in
+    let lv = raw_of_float log_frac_lut.(offset) in
     n * 45426 + lv
 
 let log_fixed (x : float) : float =
@@ -278,14 +278,14 @@ let sigmoid_fixed (x : float) : float =
   if x_raw >= 524288 then
     1.0                                  (* x >= 8, saturate to 1.0 *)
   else if x_raw >= 0 then
-    sigmoid_lut[x_raw / 2048]
+    sigmoid_lut.(x_raw / 2048)
   else
     let abs_raw = 0 - x_raw in
     if abs_raw >= 524288 then
       0.0                                (* x <= -8, saturate to 0.0 *)
     else
       (* sigmoid(-x) = 1 - sigmoid(x) *)
-      let s = sigmoid_lut[abs_raw / 2048] in
+      let s = sigmoid_lut.(abs_raw / 2048) in
       1.0 -. s
 
 let tanh_fixed (x : float) : float =
@@ -293,14 +293,14 @@ let tanh_fixed (x : float) : float =
   if x_raw >= 262144 then
     1.0                                  (* x >= 4, saturate *)
   else if x_raw >= 0 then
-    tanh_lut[x_raw / 1024]
+    tanh_lut.(x_raw / 1024)
   else
     let abs_raw = 0 - x_raw in
     if abs_raw >= 262144 then
       ~-. 1.0                            (* x <= -4, saturate *)
     else
       (* tanh(-x) = -tanh(x) *)
-      let t = tanh_lut[abs_raw / 1024] in
+      let t = tanh_lut.(abs_raw / 1024) in
       ~-. t
 
 let gelu_fixed (x : float) : float =
@@ -313,7 +313,7 @@ let gelu_fixed (x : float) : float =
     (* Shift into [0, 524288) then scale to [0, 255]:
        k = (x_raw + 262144) / 2048. *)
     let shifted = x_raw + 262144 in
-    gelu_lut[shifted / 2048]
+    gelu_lut.(shifted / 2048)
 """
 
 TENSOR_BODY = """\
@@ -336,14 +336,14 @@ let relu_f (x : float) : float =
 
 let vec_add4_f (a : arr[float, 4]) (b : arr[float, 4]) (out : arr[float, 4]) : int =
   for i = 0 to 4 do
-    out[i] := a[i] +. b[i]
+    out.(i) <- a.(i) +. b.(i)
   done;
   0
 
 let dot4_f (a : arr[float, 4]) (b : arr[float, 4]) : float =
   let acc = ref 0 in
   for i = 0 to 4 do
-    let prod = a[i] *. b[i] in
+    let prod = a.(i) *. b.(i) in
     acc := !acc + raw_of_float prod
   done;
   float_of_raw !acc

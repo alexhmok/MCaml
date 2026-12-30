@@ -81,15 +81,15 @@ tick behaviour, each rule tied to the test that pins it — are in
 [docs/SPEC.md](docs/SPEC.md).
 
 A program is a sequence of top-level declarations, read from stdin:
-`type` declarations and `let` definitions of functions and globals. Declarations
-must appear before use (source order matters for types and for
-polymorphic functions). Comments are OCaml-style `(* … *)`.
+`type` declarations and `let` definitions of functions and globals. Types
+must be declared before use; functions may come in any order. Comments are OCaml-style `(* … *)`.
 
 ### Functions, bindings, control flow
 
 ```ocaml
 let add (a : int) (b : int) : int = a + b     (* annotations optional — *)
 let id x = x                            (* full HM inference; id : 'a -> 'a *)
+let first (x : 'a) (y : 'b) : 'a = x    (* type variables work in annotations *)
 
 let demo (n : int) : int =
   let x = add n 1 in       (* let-in binding *)
@@ -116,6 +116,35 @@ Code in MCaml's older syntax
 `python3 tools/to_ocaml_syntax.py FILE...`, except for arrays: write
 `a.(i)` for `a[i]`, `a.(i) <- v` for `a[i] := v` and `m.(i).(j)` for
 `m[i, j]`.
+
+The rest of everyday OCaml works as you expect:
+
+```ocaml
+type point = { x : int; y : int }
+
+let shift { x; y } dx = { x = x + dx; y }    (* `y` is short for `y = y` *)
+let low p = let { y; _ } = p in y mod 16      (* any pattern in `let` *)
+let check (p : point) =
+  assert (p.y <> 0);                          (* stops the program if false *)
+  let a = low p and (b : int) = p.x in
+  if not (a < b) then show @@ shift p 1  (* `f @@ x` is `f x` *)
+
+let () = cmd! "say loaded"                    (* runs when the pack loads *)
+```
+
+```ocaml
+let rec size = function [] -> 0 | _ :: t -> 1 + size t
+let rec fold f acc = function [] -> acc | h :: t -> fold f (f acc h) t
+let total l = fold ( + ) 0 l                  (* operators are functions *)
+let ends l = match l with [a; b] -> a + b | _ -> 0       (* list patterns *)
+```
+
+- A failed `assert` shows `[MCaml] Assertion failed: file:line` in the
+  chat and stops the whole run, however deep it is; there are no other
+  exceptions. The next call starts clean.
+- `let () = …` at the top level runs at datapack load and at every
+  `/reload`, as the server (there is no `@s`).
+- `mod` is `%`: floor semantics, so `-7 mod 3` is 2 (OCaml says -1).
 
 Self-recursive **tail**
 calls are compiled to in-place loops (no stack frames), so
@@ -219,7 +248,8 @@ Type declarations can be parameterized: `type 'a box = Box of 'a`,
 `type ('a, 'b) either = Left of 'a | Right of 'b`. Application is
 postfix — `int box`, `int box box`, `(int * int) box` — with the
 parenthesized comma form for multi-argument types: `(int, bool) either`.
-Records cannot be parameterized yet. `type score = int` is an alias,
+Records take parameters too: `type ('a, 'b) pair = { fst : 'a; snd : 'b }`.
+`type score = int` is an alias,
 `type a = … and b = …` declares mutually recursive types, and
 `'a option` (`None | Some of 'a`) is predefined.
 
@@ -603,7 +633,7 @@ players (slots):
 
 | Slot | Role |
 | --- | --- |
-| `$ret` | Return value of the most recent call. Every function writes it on exit, so it is only valid until the next call, and only once `$busy` is not 1. For results that must last longer, use a `ref` and read its slot. |
+| `$ret` | Return value of the most recent call; unset if an `assert` failed. Every function writes it on exit, so it is only valid until the next call, and only once `$busy` is not 1. For results that must last longer, use a `ref` and read its slot. |
 | `param_0`, `param_1`, … | Call arguments; set these before `/function mcaml:<name>`. |
 | `$r0`, `$r1`, … | Register-allocated locals, per-function pool. |
 | `$ref_<name>_<N>` | User `ref` cells. Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
@@ -668,7 +698,7 @@ Module map (`src/`):
 
 | Area | Modules |
 | --- | --- |
-| Frontend | `lexer.mll`, `parser.mly` (menhir), `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
+| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
 | Middle end | `knormal` (A-normal form), `tco`, `cfg` / `cfg_build` (the CFG IR every later pass runs on) |
 | Whole-program | `inline`, `closure_spec` + `closure_layout`, `monomorphize` |
 | Loop analysis | `dominators`, `loop_detect`, `liveness` |

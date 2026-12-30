@@ -120,7 +120,7 @@ class Gen:
         ts += [("adt", n) for n, _ in self.p.adts]
         if self.p.use_opt:
             ts.append(("opt",))
-        ts += [("rec", n) for n, _ in self.p.recs]
+        ts += [("rec", n, fs[0][1]) for n, fs in self.p.recs]
         ts += [("tup", ("int", "int")), ("tup", ("int", "bool", "int"))]
         if self.chance(0.3):
             ts.append(("tup", (("fn", 1), "int")))

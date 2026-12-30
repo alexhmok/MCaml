@@ -4,7 +4,8 @@ val register_global_val : string -> Ast.typ -> unit
 val adt_decls : (string, string list * Ast.constructor list) Hashtbl.t
 val ctor_info : (string, string * Ast.typ list * int) Hashtbl.t
 val is_constructor : string -> bool
-val record_decls : (string, (string * Ast.typ) list) Hashtbl.t
+val record_decls :
+  (string, string list * (string * Ast.typ) list) Hashtbl.t
 val record_fields : (string, string * int * Ast.typ) Hashtbl.t
 exception Unify_fail of Ast.typ * Ast.typ
 val zonk_default : Ast.typ -> Ast.typ
@@ -16,7 +17,7 @@ type scheme =
 val register_type_decl :
   ?declared:bool -> string -> string list -> Ast.constructor list -> unit
 val register_record_decl :
-  ?declared:bool -> string -> (string * Ast.typ) list -> unit
+  ?declared:bool -> string -> string list -> (string * Ast.typ) list -> unit
 (* Every type declaration of a program, `type .. and ..` groups included. *)
 val register_types : Ast.program -> unit
 val build_sigs : Ast.program -> unit

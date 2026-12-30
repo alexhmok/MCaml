@@ -235,14 +235,15 @@ let rec seed_refs_expr (e : expr) : unit =
       List.iter (fun (_, body) -> seed_refs_expr body) arms
   | Record fields ->
       List.iter (fun (_, fe) -> seed_refs_expr fe) fields
-  | LetFun _ | Sugar _ | Apply _ -> ()   (* gone since for_lift / desugar *)
+  | LetFun _ | LetAnd _ | Annot _ | Sugar _ | Apply _ ->
+      ()   (* gone since erase / for_lift / desugar *)
 
 let seed_ref_env (program : Ast.program) : unit =
   List.iter (function
     | Ast.Fun (_, _, _, body) -> seed_refs_expr body
     | Ast.Val (_, e) -> seed_refs_expr e
-    | Ast.TypeDecl _ | Ast.RecordDecl _ | Ast.TypeAlias _ | Ast.TypeRec _ ->
-        ()) program
+    | Ast.TypeDecl _ | Ast.RecordDecl _ | Ast.TypeAlias _ | Ast.TypeRec _
+    | Ast.Do _ -> ()) program
 
 (* Is every element of this expression list a constant Int? *)
 let rec all_ints (es : expr list) : int list option =
@@ -347,7 +348,7 @@ let set_result (dest : string option) (assign : kexpr) : kexpr =
    own empty-fields failwith — the two error strings differ. *)
 let record_decl_of_field (f0 : string) =
   let (owner, _, _) = Hashtbl.find Typing.record_fields f0 in
-  Hashtbl.find Typing.record_decls owner
+  snd (Hashtbl.find Typing.record_decls owner)
 
 (* Normalize an expression, writing the result to 'dest' if provided *)
 (* Last source line a KMark was emitted for (MCAML_DEBUG_INFO only);
@@ -758,7 +759,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      defensive correctness; a loud failure here means for_lift missed
      a case, which is itself a bug worth surfacing loudly. *)
   | When _ -> failwith "internal error: `when` outside a match arm"
-  | LetFun _ | Sugar _ | Apply _ ->
+  | LetFun _ | LetAnd _ | Annot _ | Sugar _ | Apply _ ->
       failwith "internal error: local function or surface syntax reached knormal"
   | Lambda (_, _) ->
       failwith "internal error: raw Lambda reached knormal — for_lift \
@@ -1143,7 +1144,7 @@ and compile_match (dest : string option) (occs : string list)
        test. *)
     | Ast.PInt _ | Ast.PCtor _ | Ast.PNil | Ast.PCons _
     | Ast.PTuple _ | Ast.PRecord _ -> false
-    | Ast.POr _ | Ast.PAs _ -> assert false
+    | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false
   in
   (* `p as x` binds x to the column's occurrence and leaves p. *)
   let rows =
@@ -1467,7 +1468,7 @@ and compile_match (dest : string option) (occs : string list)
            KLet (t_c, KInt (-1),
              KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
                KIf (t_b, then_k, else_k)))
-       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ -> assert false)
+       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false)
 
 (* Shared tail of the three component-unfolding columns (PCtor fields,
    PTuple, PRecord — always-complete signatures whose components unfold

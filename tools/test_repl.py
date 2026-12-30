@@ -201,6 +201,32 @@ cmd! "schedule function mcaml:later 1t"; 7
 ]
 
 # On the real server only: what neither the sim nor FakeServer models.
+STOPPED = "error: an assertion failed; evaluation stopped"
+SESSIONS.append(
+    ("statements and assertions", [], """\
+let f x =
+  assert (x > 0);
+  x * 2
+
+let () = cmd! "say hi"
+let _ = f 3
+f 4
+1 + f 0
+let () = assert (1 = 2)
+let () = 5
+not (1 <> 2)
+""",
+     ["defined f",
+      "[say] hi",
+      (None, "(note: tellraw output goes to players only; ..."),
+      "- : int = 8",
+      ("[tellraw] [MCaml] Assertion failed: <input 1>:2", None),
+      STOPPED,
+      ("[tellraw] [MCaml] Assertion failed: <input 6>:1", None),
+      STOPPED,
+      "<input 7>:1:1: Type Error: this must be of type unit (got int, expected unit)",
+      "- : bool = false"]))
+
 SERVER_SESSIONS = [
     ("vanilla", [], """\
 cmd! "bogus command"; 3
@@ -285,6 +311,8 @@ class FakeServer:
             self.log(f"[Not Secure] [Rcon] {c[4:]}")
         elif c.startswith("scoreboard players reset *"):
             w.scores.clear()
+        elif c.startswith("scoreboard players set"):
+            w.scores[a[3]] = int(a[5])
         elif c.startswith("scoreboard players get"):
             v = w.scores.get(a[3])
             return "none is set" if v is None else f"{a[3]} has {v} [vars]"

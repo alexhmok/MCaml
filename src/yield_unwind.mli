@@ -9,3 +9,9 @@ val rewrite :
   public_targets:string list -> ?public_entries:string list ->
   (string * string list) list -> (string * string list) list
 val private_suffix : string -> (string * string) option
+
+(* The file a failed assertion ends in, and that file with the one that
+   cleans up on the next tick ([heap]: how to empty the heap). [rewrite]
+   makes every caller of [fail_file] stop too. *)
+val fail_file : string
+val abort_files : heap:string list -> (string * string list) list

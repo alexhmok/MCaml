@@ -6,7 +6,7 @@
    cell. Such stores are rejected, in the region's body and in every
    function it can reach.
 
-   A store is fine if the value is a plain int / float / bool, or if the ref
+   A store is fine if the value is a plain int / float / bool / unit, or if the ref
    or array is itself made inside (by `let x = ref ..` / `Array.make ..` in
    the body or in a reached function). A reached function may also have run
    before the region, so what it makes does not count once a closure
@@ -27,16 +27,24 @@ type scan = {
   mutable stores : (expr * typ option * Srcloc.t option) list;
 }
 
+(* [e] without locations and type annotations, which mean nothing here. *)
+let rec bare (e : expr) : expr =
+  match e with Loc (_, e) | Annot (e, _) -> bare e | e -> e
+
 let rec type_of (env : (string * typ) list) (e : expr) : typ option =
   let resolve = Option.map Typing_unify.resolve in
-  match strip_loc e with
+  match bare e with
   | Var x ->
       resolve (match List.assoc_opt x env with
         | Some t -> Some t
         | None -> Hashtbl.find_opt Typing_core.bind_types x)
-  | Field (_, f) ->
-      Option.map (fun (_, _, t) -> t)
-        (Hashtbl.find_opt Typing_core.record_fields f)
+  | Field (r, f) ->
+      (match type_of env r with
+       | Some (TAdt (n, args)) when Hashtbl.mem Typing_core.record_decls n ->
+           resolve (List.assoc_opt f (Typing_unify.record_fields_at n args))
+       | _ ->
+           Option.map (fun (_, _, t) -> t)
+             (Hashtbl.find_opt Typing_core.record_fields f))
   | Index1 (a, _) | Deref a ->
       (match type_of env a with
        | Some (TArray t | TArrStatic (t, _) | TRef t | TMat (t, _, _)) ->
@@ -56,11 +64,11 @@ let scan env (e : expr) : scan =
          then s.applies <- true
      | Closure (f, caps) ->
          s.calls <- S.add f s.calls;
-         List.iter (fun c -> match strip_loc c with
+         List.iter (fun c -> match bare c with
            | Var x -> s.captured <- S.add x s.captured
            | _ -> ()) caps
      | Let (x, e1, _) ->
-         (match strip_loc e1 with
+         (match bare e1 with
           | Ref _ | Array _ | App ("Array.make", _) -> s.fresh <- S.add x s.fresh
           | _ -> ())
      | RefSet (t, _) | IndexSet1 (t, _, _) ->
@@ -76,7 +84,7 @@ let plain (t : typ option) : bool =
   match t with
   | Some (TRef t | TArray t | TArrStatic (t, _) | TMat (t, _, _)) ->
       (match Typing_unify.resolve t with
-       | TInt | TFloat | TBool -> true
+       | TInt | TFloat | TBool | TUnit -> true
        | _ -> false)
   | _ -> false
 
@@ -119,7 +127,7 @@ let check (program : program) : unit =
     let bad s =
       List.find_opt (fun (t, ty, _) ->
         not (plain ty)
-        && (match strip_loc t with Var x -> not (S.mem x fresh) | _ -> true))
+        && (match bare t with Var x -> not (S.mem x fresh) | _ -> true))
         (List.rev s.stores) in
     let fail loc what =
       let raise_it () = failwith (Printf.sprintf

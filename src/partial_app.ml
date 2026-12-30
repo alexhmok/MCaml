@@ -70,6 +70,7 @@ let groups : (string, int list) Hashtbl.t = Hashtbl.create 16
 let rec value_groups (e : expr) : int list =
   match e with
   | Lambda (ps, b) -> List.length ps :: value_groups b
+  | Annot (e, t) -> (match typ_groups t with [] -> value_groups e | g -> g)
   | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) -> value_groups e
   | Var x -> Option.value (Hashtbl.find_opt groups x) ~default:[]
   | App (f, args) ->
@@ -127,9 +128,10 @@ and call_rest call gs rest =
 (* Arguments are evaluated before the first call of a chain, so each one
    that could do something is bound first. *)
 let with_args args k =
-  let atom e =
+  let rec atom e =
     match strip_loc e with
     | Int _ | Float _ | Bool _ | Var _ | Unit | Nil | Lambda _ -> true
+    | Annot (e, _) -> atom e
     | _ -> false in
   let binds, args =
     List.fold_right (fun a (bs, args) ->
@@ -147,8 +149,15 @@ let here : Srcloc.t option ref = ref None
 
 let located e = match !here with Some l -> Loc (l, e) | None -> e
 
+(* `not` is an ordinary name, as in OCaml: unless the program defines it,
+   a call is the builtin `__not`, and the name alone a function. *)
+let is_not f = f = "not" && not (Hashtbl.mem toplevel f)
+
 let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   match e with
+  | App (f, [ a ]) when is_not f -> App (Srcloc.rename_use ~src:f "__not", [ rw m a ])
+  | Var f when is_not f ->
+      Lambda ([ ("__b", TBool) ], App (Srcloc.rename_use ~src:f "__not", [ Var "__b" ]))
   | Apply (h, args) ->
       (match strip_loc h, args with
        | Var f, [ a ] ->
@@ -254,6 +263,8 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   | Lambda (params, body) -> note_params params; Lambda (params, rw m body)
   | Closure (f, caps) -> Closure (f, List.map (rw m) caps)
   | When (g, b) -> When (rw m g, rw m b)
+  | Annot (a, t) -> Annot (rw m a, t)
+  | LetAnd _ -> failwith "internal error: `let .. and ..` after alpha"
   | LetFun (rc, fs, b) ->
       (* Alpha made the names unique, so one table does for all scopes. *)
       List.iter (fun (n, ps, t, b) ->
