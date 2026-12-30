@@ -16,9 +16,8 @@
    A call with all its arguments is left alone, so it costs nothing extra.
 
    Deliberately NOT desugared (the ordinary arity error stays):
-   - targets with an array/matrix/ref parameter — those params are not
-     first-class values (arrays are compile-time storage ids, refs are
-     reserved slots), so a temp cannot hold one;
+   - targets with an `arr[..]` / `mat[..]` parameter, which asks for a copy
+     of the function specialized to the array of each call;
    - constructors, builtins, and locals whose number of parameters
      neither a definition nor an annotation gives.
 
@@ -42,7 +41,7 @@ let counter = ref 0
 
 let first_class_param (t : typ) : bool =
   match t with
-  | TArrStatic _ | TMat _ | TRef _ -> false
+  | TArrStatic _ | TMat _ -> false
   | _ -> true
 
 (* arity map: top-level fun name -> declared param types *)
@@ -70,6 +69,7 @@ let groups : (string, int list) Hashtbl.t = Hashtbl.create 16
 let rec value_groups (e : expr) : int list =
   match e with
   | Lambda (ps, b) -> List.length ps :: value_groups b
+  | Annot (e, t) -> (match typ_groups t with [] -> value_groups e | g -> g)
   | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) -> value_groups e
   | Var x -> Option.value (Hashtbl.find_opt groups x) ~default:[]
   | App (f, args) ->
@@ -127,9 +127,10 @@ and call_rest call gs rest =
 (* Arguments are evaluated before the first call of a chain, so each one
    that could do something is bound first. *)
 let with_args args k =
-  let atom e =
+  let rec atom e =
     match strip_loc e with
     | Int _ | Float _ | Bool _ | Var _ | Unit | Nil | Lambda _ -> true
+    | Annot (e, _) -> atom e
     | _ -> false in
   let binds, args =
     List.fold_right (fun a (bs, args) ->
@@ -147,8 +148,31 @@ let here : Srcloc.t option ref = ref None
 
 let located e = match !here with Some l -> Loc (l, e) | None -> e
 
+(* `not` is an ordinary name, as in OCaml: unless the program defines it,
+   a call is the builtin `__not`, and the name alone a function. *)
+let is_not f = f = "not" && not (Hashtbl.mem toplevel f)
+
+(* So are `incr` and `decr`. Written out, so that `incr r` changes a ref
+   in place. *)
+let is_step f = (f = "incr" || f = "decr") && not (Hashtbl.mem toplevel f)
+
+let step f r =
+  RefSet (Var r, BinOp ((if f = "incr" then Add else Sub), Deref (Var r), Int 1))
+
 let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   match e with
+  | App (f, [ a ]) when is_not f -> App (Srcloc.rename_use ~src:f "__not", [ rw m a ])
+  | Var f when is_not f ->
+      Lambda ([ ("__b", TBool) ], App (Srcloc.rename_use ~src:f "__not", [ Var "__b" ]))
+  | App (f, [ a ]) when is_step f ->
+      let a = rw m a in
+      (match strip_loc a with
+       | Var r -> step f r
+       | _ ->
+           incr counter;
+           let r = Printf.sprintf "__arg%d" !counter in
+           Let (r, a, step f r))
+  | Var f when is_step f -> Lambda ([ ("__r", TRef TInt) ], step f "__r")
   | Apply (h, args) ->
       (match strip_loc h, args with
        | Var f, [ a ] ->
@@ -240,6 +264,7 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   | Array es -> Array (List.map (rw m) es)
   | Index1 (a, i) -> Index1 (rw m a, rw m i)
   | IndexSet1 (a, i, v) -> IndexSet1 (rw m a, rw m i, rw m v)
+  | FieldSet (a, f, v) -> FieldSet (rw m a, f, rw m v)
   | Ref a -> Ref (rw m a)
   | Deref a -> Deref (rw m a)
   | RefSet (r, v) -> RefSet (rw m r, rw m v)
@@ -254,6 +279,8 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   | Lambda (params, body) -> note_params params; Lambda (params, rw m body)
   | Closure (f, caps) -> Closure (f, List.map (rw m) caps)
   | When (g, b) -> When (rw m g, rw m b)
+  | Annot (a, t) -> Annot (rw m a, t)
+  | LetAnd _ -> failwith "internal error: `let .. and ..` after alpha"
   | LetFun (rc, fs, b) ->
       (* Alpha made the names unique, so one table does for all scopes. *)
       List.iter (fun (n, ps, t, b) ->

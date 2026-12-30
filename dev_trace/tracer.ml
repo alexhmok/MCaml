@@ -8,7 +8,7 @@
    partial_app + include splicing landed in main.ml without a tracer
    update).
 
-   SCOPE: traces through Tick_guard.run. main.ml's driver-level file
+   SCOPE: traces through Yield_unwind.checkpoints. main.ml's driver-level file
    post-processing (globals-init/apply-dispatch synthesis, deadval
    filtering, tick-budget exit resets) is deliberately NOT mirrored —
    use ./mcaml's actual output for the final file set.
@@ -83,6 +83,8 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Index1 (a, i) -> Printf.sprintf "Index1(\n%s)" (children [a; i])
   | IndexSet1 (a, i, v) ->
       Printf.sprintf "IndexSet1(\n%s)" (children [a; i; v])
+  | FieldSet (r, f, v) ->
+      Printf.sprintf "FieldSet(%S,\n%s)" f (children [r; v])
   | Ref e -> Printf.sprintf "Ref(\n%s)" (children [e])
   | Deref e -> Printf.sprintf "Deref(\n%s)" (children [e])
   | RefSet (r, v) -> Printf.sprintf "RefSet(\n%s)" (children [r; v])
@@ -107,6 +109,8 @@ let rec s_expr (ind : int) (e : expr) : string =
       Printf.sprintf "LetFun(%s[%s],\n%s)" (if recursive then "rec " else "")
         (String.concat "; " (List.map (fun (n, _, _, _) -> n) fs))
         (children (List.map (fun (_, _, _, b) -> b) fs @ [b]))
+  | LetAnd (_, b) -> Printf.sprintf "LetAnd(<bindings>,\n%s)" (children [b])
+  | Annot (e, t) -> Printf.sprintf "Annot(%s,\n%s)" (s_typ t) (children [e])
   | Apply _ -> "Apply(...)"
   | Sugar _ -> "Sugar(...)"   (* gone after stage 1b *)
   | Loc (_, e) -> s_expr ind e   (* locations are diagnostics-only; print through *)
@@ -121,8 +125,9 @@ let rec s_def (d : def) : string =
       Printf.sprintf "Fun(%S,\n  params = [%s],\n  ret = %s,\n  body =\n    %s\n)"
         name (s_params params) (s_typ ret) (s_expr 4 body)
   | Val (n, e) -> Printf.sprintf "Val(%S,\n  %s)" n (s_expr 2 e)
+  | Do (_, e) -> Printf.sprintf "Do(\n  %s)" (s_expr 2 e)
   | TypeDecl (n, _, _) -> Printf.sprintf "TypeDecl(%S, ...)" n
-  | RecordDecl (n, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
+  | RecordDecl (n, _, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
   | TypeAlias (n, _, t) -> Printf.sprintf "TypeAlias(%S, %s)" n (s_typ t)
   | TypeRec ds -> String.concat "\n" ("TypeRec" :: List.map s_def ds)
 
@@ -300,7 +305,7 @@ let () =
      emission): top-level `val`s must be in Typing.global_vals and
      Knormal's global-array table before typing/knormal run. *)
   List.iter (fun d ->
-    match (match d with Val (n, e) -> Val (n, Ast.strip_loc e) | d -> d) with
+    match (match d with Val (n, e) -> Val (n, Ast.strip_loc (Erase.expr e)) | d -> d) with
     | Val (name, Array elems) ->
         let has_float =
           List.exists (fun e -> match e with Float _ -> true | _ -> false)
@@ -314,22 +319,19 @@ let () =
     | _ -> ()
   ) program;
 
-  List.iter (function
-    | Fun (name, params, ret, body)
-      when not (For_lift.is_synthetic_name name) ->
-        Typing.type_fun_def ~extra_env:(For_lift.ref_captures_of name)
-          name params ret body
-    | _ -> ()
-  ) program;
+  Typing_program.run ~each:List.iter
+    ~is_loop:For_lift.is_synthetic_name program;
   Region_check.check program;
   let program =
     List.map (function
       | Fun (name, params, ret, body) ->
           Fun (name,
                List.map (fun (n, t) -> (n, Typing.zonk_default t)) params,
-               Typing.zonk_default ret, body)
+               Typing.zonk_default ret, Erase.expr body)
       | d -> d) program
   in
+  let program = Storage.run program in
+  dump_program "STAGE 4b: after Storage.run (refs and arrays placed)" program;
   banner "STAGE 4: typing — global fun_sigs table (post-zonk)";
   List.iter (function
     | Fun (name, _, _, _) ->
@@ -345,7 +347,7 @@ let () =
   let fn_order : string list ref = ref [] in
   List.iter (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, params, _, body) ->
         banner (Printf.sprintf "STAGE 5 [%s]: knormal -> tco -> cfg_build"
                   name);
@@ -490,17 +492,17 @@ let () =
             0 cfg.Cfg.blocks
         in
         pf "[%s] has_self_tail=true, per-iteration body cost=%d \
-            -> tick_guard candidate\n" name body_cost;
+            -> checkpointed\n" name body_cost;
         guarded_funs := (name, body_cost) :: !guarded_funs
       end else
         pf "[%s] has_self_tail=false (reachable blocks only) \
-            -> no tick guard\n" name;
+            -> no loop checkpoint\n" name;
       all_files := !all_files @ files
     end
   ) fn_order;
   let guarded = List.rev !guarded_funs in
 
-  (* Phase 4: tick_split.  Phase 5: tick_guard. *)
+  (* Phase 4: tick_split.  Phase 5: the scheduler's checkpoints. *)
   Option.iter (( := ) Cost.chain_limit) (Cli.env_chain_limit ());
   let split = Tick_split.run !all_files in
   banner "PHASE 4: Tick_split.run";
@@ -509,12 +511,12 @@ let () =
   else
     print_files "PHASE 4 result" split;
 
-  let final = Tick_guard.run ~guarded split in
+  let final = Yield_unwind.checkpoints ~guarded split in
   (* NOT the final emitted set: main.ml additionally synthesizes
      __globals_init / apply / apply_dispatch_* files, filters dead
-     global _get files (deadval), and appends the $tick_iters
-     natural-exit reset + closure-cell resets to entry files. For the
+     global _get files (deadval), appends heap resets to entry files and
+     runs Yield_unwind.rewrite. For the
      true final files, compile with ./mcaml and read the output dir;
      this tool's job is the IR stages above. *)
-  print_files "PHASE 5: after Tick_guard.run (last stage traced here — \
+  print_files "PHASE 5: after Yield_unwind.checkpoints (last stage traced here — \
                see main.ml for driver-level post-processing)" final

@@ -414,11 +414,10 @@ and typ_atom_s (t : typ) : string =
   | TAdt (n, []) -> n
   | TAdt (n, [ t ]) -> typ_atom_s t ^ " " ^ n
   | TAdt (n, ts) -> "(" ^ String.concat ", " (List.map typ_s ts) ^ ") " ^ n
-  | TRef TInt -> "int ref"
-  | TRef TBool -> "bool ref"
+  | TRef t -> typ_atom_s t ^ " ref"
   | TParam v -> "'" ^ v
   | TFun _ | TTuple _ -> "(" ^ typ_s t ^ ")"
-  | TArrStatic _ | TMat _ | TRef _ ->
+  | TArrStatic _ | TMat _ ->
       raise (Format_error "type has no surface syntax")
 
 let param_s (x, t) =
@@ -441,6 +440,7 @@ and pat_cons_s (p : pattern) : string =
 (* Several fields only come from an AST that desugar.ml has rewritten. *)
 and pat_app_s (p : pattern) : string =
   match p with
+  | PCtor (n, _) when n = list_ctor -> pat_atom_s p
   | PCtor (n, [ PInt i ]) when i < 0 -> Printf.sprintf "%s (%d)" n i
   | PCtor (n, [ p ]) -> n ^ " " ^ pat_atom_s p
   | PCtor (n, (_ :: _ as ps)) -> n ^ " " ^ pat_atom_s (PTuple ps)
@@ -452,12 +452,41 @@ and pat_atom_s (p : pattern) : string =
   | PVar x -> x
   | PInt i -> string_of_int i
   | PCtor (n, []) -> n
+  | PCtor (n, ps) when n = list_ctor ->
+      "[" ^ String.concat "; " (List.map pat_s ps) ^ "]"
   | PCtor _ -> "(" ^ pat_s p ^ ")"
   | PNil -> "[]"
   | PCons _ | POr _ | PAs _ -> "(" ^ pat_s p ^ ")"
-  | PTuple ps -> "(" ^ String.concat ", " (List.map pat_s ps) ^ ")"
+  | PAnnot (PWild, TUnit) -> "()"
+  | PAnnot (p, t) -> "(" ^ pat_s p ^ " : " ^ typ_s t ^ ")"
+  | PTuple ps ->
+      (* `a, b as x` names the tuple, not b *)
+      let elem = function PAs _ as p -> pat_atom_s p | p -> pat_s p in
+      "(" ^ String.concat ", " (List.map elem ps) ^ ")"
   | PRecord fs ->
-      "{ " ^ String.concat "; " (List.map (fun (f, p) -> f ^ " = " ^ pat_s p) fs) ^ " }"
+      (* The parser gives both names of the short `{ x }` one string. *)
+      let field = function
+        | ("_", PWild) -> "_"
+        | (f, PVar x) when x == f -> f
+        | (f, p) -> f ^ " = " ^ pat_s p in
+      "{ " ^ String.concat "; " (List.map field fs) ^ " }"
+
+(* What stands between `let` and `=`: parser.mly's [let_binding]. *)
+let let_pat_s (p : pattern) : string =
+  match p with
+  | PCtor (n, _) when n = list_ctor -> pat_s p
+  | PCtor (_, [ PCtor (n, _) ]) when n = list_ctor -> "(" ^ pat_s p ^ ")"
+  | PCtor (_, [ (PInt _ | PNil) ]) | PAs ((PVar _ | PWild | PCtor (_, [])), _) ->
+      "(" ^ pat_s p ^ ")"
+  | PCtor _ -> pat_app_s p
+  | PAs (p, x) -> pat_atom_s p ^ " as " ^ x
+  | p -> pat_atom_s p
+
+(* `let x : t = e` holds its annotation without a location. *)
+let let_annot (e : expr) : string * expr =
+  match e with
+  | Annot (e, t) -> (" : " ^ typ_s t, e)
+  | e -> ("", e)
 
 (* ------------------------------------------------------------------ *)
 (* Expressions.                                                        *)
@@ -504,6 +533,13 @@ let bitop_info = function
   | Lsl -> (p_shift, true, "lsl") | Lsr -> (p_shift, true, "lsr")
   | Asr -> (p_shift, true, "asr")
 
+(* The spelling in the source, where an operator has two. *)
+let op_spelling op tok =
+  match op, tok with
+  | Neq, Some LTGT -> "<>"
+  | Mod, Some MOD -> "mod"
+  | _ -> snd (binop_info op)
+
 (* Peel locations; return the outermost anchor offset. *)
 let view cx (e : expr) : int option * expr =
   match e with
@@ -528,7 +564,7 @@ let unary_kind cx a e =
 
 let is_let_destructure cx a e =
   match e with
-  | Match (_, [ (PTuple _, _) ]) -> anchor_tok cx a = Some LET
+  | Match (_, [ (_, _) ]) -> anchor_tok cx a = Some LET
   | _ -> false
 
 (* An unwrapped Cons chain ending in Nil (a `[a; b]` literal's tail). *)
@@ -546,12 +582,12 @@ let prec cx (e : expr) : int =
   let a, e = view cx e in
   match e with
   | Seq _ -> p_seq
-  | Let _ | LetFun _ | If _ | Match _ | Lambda _
+  | Let _ | LetFun _ | LetAnd _ | If _ | Match _ | Lambda _
   | Sugar (IfThen _ | Function _) -> p_open
-  | Sugar (Append _) -> p_append
+  | Sugar (Append _ | AppRight _) -> p_append
   | Sugar (Bit (op, _, _)) -> let (p, _, _) = bitop_info op in p
-  | Sugar (Lnot _) | Ref _ -> p_app
-  | RefSet _ | IndexSet1 _ -> p_coleq
+  | Sugar (Lnot _ | Assert _) | Ref _ -> p_app
+  | RefSet _ | IndexSet1 _ | FieldSet _ -> p_coleq
   | BinOp (op, _, _) ->
       (match unary_kind cx a e with
        | UNeg -> p_prefix | UFNeg -> p_deref | UNone -> fst (binop_info op))
@@ -567,16 +603,18 @@ let prec cx (e : expr) : int =
   | Float f when Float.sign_bit f -> p_prefix
   | _ -> p_atom
 
-let bare_ok (e : expr) (f : follow) : bool =
+let bare_ok cx (e : expr) (f : follow) : bool =
   match strip_loc e with
-  | Let _ | LetFun _ -> (match f with FEnd | FBar | FElse -> true | _ -> false)
+  | Let _ | LetFun _ | LetAnd _ -> (match f with FEnd | FBar | FElse -> true | _ -> false)
   | If _ | Sugar (IfThen _) -> (match f with FEnd | FSemi | FBar -> true | _ -> false)
+  | Match _ when is_let_destructure cx (fst (view cx e)) (strip_loc e) ->
+      (match f with FEnd | FBar | FElse -> true | _ -> false)
   | Match _ | Sugar (Function _) -> f = FEnd
   | Lambda _ -> (match f with FEnd | FBar | FElse -> true | _ -> false)
   | _ -> true
 
 let needs_parens cx (c : ctx) (e : expr) : bool =
-  prec cx e < c.lvl || not (bare_ok e c.fol)
+  prec cx e < c.lvl || not (bare_ok cx e c.fol)
 
 let is_atom_simple e =
   match strip_loc e with
@@ -592,7 +630,8 @@ let rec start_of cx (e : expr) : int option =
   | BinOp (_, l, _) when unary_kind cx a ie = UNone -> left_start cx a l 1
   | Cons (l, _) when list_literal ie = None -> left_start cx a l 1
   | RefSet (l, _) | Index1 (l, _)
-  | Sugar (Append (l, _) | Bit (_, l, _)) -> left_start cx a l 1
+  | Sugar (Append (l, _) | AppRight (l, _) | Bit (_, l, _)) ->
+      left_start cx a l 1
   | Field (l, _) -> left_start cx a l 2
   | Sugar (Pipe (l, _)) -> left_start cx a l 2
   | _ -> a
@@ -661,6 +700,17 @@ let fun_header f ps ret =
   group (text f ^^ nest 4 (concat (List.map (fun s -> line ^^ text s) ps))
          ^^ text ret_s)
 
+(* What stands before the body of a definition, the body, and whether the
+   body is the `fun` of `let f = fun ..`. *)
+let fun_parts f ps ret body =
+  match ps with
+  | [ (p, _) ] when p = value_param ->
+      let t = match ret with
+        | TVar { contents = None } -> "" | t -> " : " ^ typ_s t in
+      (text (f ^ t ^ " ="), body, true)
+  | _ ->
+      let ps, body = split_params ps body in (fun_header f ps ret, body, false)
+
 let rec pp cx (c : ctx) (e : expr) : doc =
   if needs_parens cx c e then
     let inner = pp cx { lvl = p_seq; fol = FEnd; stmt = false; start = c.start } e in
@@ -681,6 +731,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | Var x -> text x
   | Selector s -> text s
   | Unit -> text "()"
+  | Sugar (Operator s) -> text ("( " ^ s ^ " )")
   | Nil -> text "[]"
   | Coord (x, y, z) ->
       let part = function
@@ -723,7 +774,8 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       | UNeg -> text "-" ^^ pp cx (sub p_prefix c.fol) r
       | UFNeg -> text "~-. " ^^ pp cx (sub p_deref FOp) r
       | UNone ->
-          let p, s = binop_info op in
+          let p, _ = binop_info op in
+          let s = op_spelling op (anchor_tok cx a) in
           let dl = pp cx (sub ?start:c.start p FOp) l in
           let dr = pp cx (sub (p + 1) c.fol) r in
           dl ^^ text (" " ^ s) ^^ group (nest 2 (line ^^ dr)))
@@ -737,26 +789,36 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let dl = pp cx (sub ?start:c.start (p_cons + 1) FOp) h in
           let dr = pp cx (sub p_cons c.fol) t in
           dl ^^ text " ::" ^^ group (nest 2 (line ^^ dr)))
-  | RefSet (_, r) | IndexSet1 (_, _, r) ->
+  | RefSet (_, r) | IndexSet1 (_, _, r) | FieldSet (_, _, r) ->
       let dl =
         match ie with
         | RefSet (l, _) -> pp cx (sub ?start:c.start (p_coleq + 1) FOp) l
         | IndexSet1 (x, i, _) -> pp cx (sub p_postfix FOp) (Index1 (x, i))
+        | FieldSet (x, f, _) -> pp cx (sub p_postfix FOp) (Field (x, f))
         | _ -> assert false
       in
       (* an open construct on the right of := reads naturally bare *)
       let rl = match strip_loc r with
-        | If _ | Let _ | LetFun _ | Match _ | Lambda _
+        | If _ | Let _ | LetFun _ | LetAnd _ | Match _ | Lambda _
         | Sugar (IfThen _ | Function _) -> p_open
         | _ -> p_coleq
       in
       let dr = pp cx (sub rl c.fol) r in
-      dl ^^ text (match ie with IndexSet1 _ -> " <-" | _ -> " :=")
+      dl ^^ text (match ie with RefSet _ -> " :=" | _ -> " <-")
       ^^ group (nest 2 (line ^^ dr))
   | Sugar (Append (l, r)) -> infix cx c p_append true "@" l r
+  | Sugar (AppRight (l, r)) ->
+      infix ~right_lvl:(last_arg_lvl r p_append) cx c p_append true "@@" l r
   | Sugar (Bit (op, l, r)) ->
       let (p, right, s) = bitop_info op in
       infix cx c p right s l r
+  | Sugar (Assert (_, x)) -> text "assert " ^^ pp cx (sub p_simple FOp) x
+  | Annot (x, t) ->
+      let st = match akx with Some k -> tok_start cx (k + 1) | None -> None in
+      let dx =
+        pp cx (sub ?start:(or_else st (start_of cx x)) p_seq FEnd) x in
+      group (text "(" ^^ nest 1 dx ^^ nest 2 (line ^^ text (": " ^ typ_s t))
+             ^^ text ")")
   | Sugar (Lnot x) -> text "lnot " ^^ pp cx (sub p_simple FOp) x
   | Sugar (IfThen _) -> pp_if cx c a ie
   | Sugar (Function arms) -> text "function" ^^ arms_doc cx c akx arms
@@ -774,12 +836,20 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       let w = match akx with
         | Some k -> scan cx (k + 1) (fun t -> t = WITH) | None -> None in
       group (text "{ " ^^ d ^^ text " with" ^^ fields_doc cx w fs)
-  | LetFun (recursive, fs, body) ->
+  | LetFun _ | LetAnd _ ->
+      let recursive, bs, body = match ie with
+        | LetFun (r, fs, body) -> (r, List.map (fun f -> BFun f) fs, body)
+        | LetAnd (bs, body) -> (false, bs, body)
+        | _ -> assert false in
       let first = match akx with
         | Some k -> Some (if recursive then k + 1 else k) | None -> None in
       let docs, _ =
-        List.fold_left (fun (docs, k) (f, ps, ret, b) ->
-          let ps, b = split_params ps b in
+        List.fold_left (fun (docs, k) b ->
+          let header, b, value = match b with
+            | BFun (f, ps, ret, b) -> fun_parts f ps ret b
+            | BPat (p, e) ->
+                let t, e = let_annot e in
+                (text (let_pat_s p ^ t ^ " ="), e, false) in
           (* k: the token before the function's name *)
           let st = match k with
             | Some k -> after cx (k + 1) (fun t -> t = EQUAL) | None -> None in
@@ -789,15 +859,14 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let lead =
             if docs <> [] then brk cx Hard (start_of_idx cx k) ^^ text "and "
             else text (if recursive then "let rec " else "let ") in
-          let head =
-            lead ^^ fun_header f ps ret in
           let sep = brk cx line bst in
           let db = pp cx (sub ~stmt:true ?start:bst p_seq FEnd) b in
-          let last = List.length docs = List.length fs - 1 in
+          let last = List.length docs = List.length bs - 1 in
           let d =
-            group (head ^^ nest 2 (sep ^^ db)
+            lead ^^
+            group (header ^^ fun_body value b sep db
                    ^^ if last then line ^^ text "in" else Empty) in
-          (d :: docs, next)) ([], first) fs in
+          (d :: docs, next)) ([], first) bs in
       let_rest cx c akx (concat (List.rev docs)) body
   | When _ -> raise (Format_error "`when` outside a match arm")
   | Ref x -> text "ref " ^^ pp cx (sub p_simple FOp) x
@@ -813,9 +882,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       juxtaposed cx c (Var f) (if args = [] then [ Unit ] else args)
   | Sugar (Pipe (l, r)) ->
       let dl = pp cx (sub ?start:c.start p_pipe FOp) l in
-      let lvl = match strip_loc r with
-        | Apply _ | App _ -> p_app | _ -> p_simple in
-      let dr = pp cx (sub lvl c.fol) r in
+      let dr = pp cx (sub (last_arg_lvl r (p_pipe + 1)) c.fol) r in
       dl ^^ group (nest 2 (line ^^ text "|> " ^^ dr))
   | Apply (f, args) -> juxtaposed cx c f args
   | Tuple es ->
@@ -853,16 +920,20 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         (text ("fun " ^ String.concat " " ps ^ " ->")
          ^^ nest 2 (sep ^^ db))
   | Let (x, rhs, body) ->
-      let rst = match akx with Some k -> tok_start cx (k + 3) | None -> None in
+      let t, rhs = let_annot rhs in
+      let rst = match akx with
+        | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
+        | None -> None in
       let rst = or_else rst (start_of cx rhs) in
-      let head = let_head cx ("let " ^ x ^ " =") rst rhs in
+      let head = let_head cx ("let " ^ x ^ t ^ " =") rst rhs in
       let_rest cx c akx head body
-  | Match (scrut, [ (PTuple ps, body) ]) when is_let_destructure cx a ie ->
+  | Match (scrut, [ (p, body) ]) when is_let_destructure cx a ie ->
+      let t, scrut = let_annot scrut in
       let rst = match akx with
         | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
         | None -> None in
       let rst = or_else rst (start_of cx scrut) in
-      let head = let_head cx ("let " ^ pat_s (PTuple ps) ^ " =") rst scrut in
+      let head = let_head cx ("let " ^ let_pat_s p ^ t ^ " =") rst scrut in
       let_rest cx c akx head body
   | Match (scrut, arms) ->
       let sst = match akx with Some k -> tok_start cx (k + 1) | None -> None in
@@ -873,15 +944,32 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | If _ -> pp_if cx c a ie
   | Closure _ -> raise (Format_error "closure node has no surface syntax")
 
+(* The body [db] of a function after its header. A `fun` or `function`
+   that is the whole value starts on the header's line. *)
+and fun_body value b sep db =
+  if value && not (hard_of sep) then
+    match strip_loc b with
+    | Sugar _ -> nest 2 (text " " ^^ db)
+    | _ -> text " " ^^ db
+  else nest 2 (sep ^^ db)
+
 and juxtaposed cx c f args =
   let head = pp cx (sub ?start:c.start p_simple FOp) f in
   let arg e = line ^^ pp cx (sub p_simple FOp) e in
   group (head ^^ nest 2 (concat (List.map arg args)))
 
+(* The level to print the right operand of `@@` or `|>` at: a function
+   there needs no parentheses. *)
+and last_arg_lvl r lvl =
+  match strip_loc r with
+  | Lambda _ | Sugar (Function _) -> p_open
+  | _ -> lvl
+
 (* [l s r] at level [p]. *)
-and infix cx c p right s l r =
+and infix ?right_lvl cx c p right s l r =
   let dl = pp cx (sub ?start:c.start (if right then p + 1 else p) FOp) l in
-  let dr = pp cx (sub (if right then p else p + 1) c.fol) r in
+  let lvl = Option.value right_lvl ~default:(if right then p else p + 1) in
+  let dr = pp cx (sub lvl c.fol) r in
   dl ^^ text (" " ^ s) ^^ group (nest 2 (line ^^ dr))
 
 (* `do body done` of the loop whose keyword is token [akx]. *)
@@ -902,8 +990,12 @@ and fields_doc cx open_k fs =
       (fun k ((f, v), st) ->
         let last = k = List.length fs - 1 in
         let b = brk cx line st in
+        let semi = if last then Empty else text ";" in
+        match v with
+        | Var x when x == f -> b ^^ text f ^^ semi
+        | _ ->
         let dv = pp cx (sub p_open (if last then FEnd else FSemi)) v in
-        b ^^ text (f ^ " = ") ^^ dv ^^ (if last then Empty else text ";"))
+        b ^^ text (f ^ " = ") ^^ dv ^^ semi)
       (List.combine fs starts)
   in
   nest 2 (concat ds) ^^ line ^^ text "}"
@@ -1091,8 +1183,17 @@ let tyvars_s = function
 (* [kw]: `type`, or `and` inside a group. *)
 let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : doc =
   match d with
-  | Val (x, e) ->
-      let st = match k with Some k -> tok_start cx (k + 3) | None -> None in
+  | Val _ | Do _ ->
+      let x, e = match d with
+        | Val (x, e) -> (x, e)
+        | Do (p, e) -> (let_pat_s p, e)
+        | _ -> assert false in
+      let t, e = let_annot e in
+      let x = x ^ t in
+      let kw = if Option.bind k (tok cx) = Some ANDKW then "and " else "let " in
+      let st = match k with
+        | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
+        | None -> None in
       let st = or_else st (start_of cx e) in
       let hug = match strip_loc e with
         | Array _ | Record _ -> true
@@ -1101,8 +1202,8 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
       in
       let sep = brk cx line st in
       let de = pp cx (sub ~stmt:true ?start:st p_seq FEnd) e in
-      if hug && not (hard_of sep) then text ("let " ^ x ^ " = ") ^^ de
-      else group (text ("let " ^ x ^ " =") ^^ nest 2 (sep ^^ de))
+      if hug && not (hard_of sep) then text (kw ^ x ^ " = ") ^^ de
+      else group (text (kw ^ x ^ " =") ^^ nest 2 (sep ^^ de))
   | Fun (f, ps, ret, body) ->
       let st = match k with
         | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
@@ -1116,12 +1217,11 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
             let rec mentions e =
               e = Var f || List.exists mentions (sub_exprs e) in
             if mentions body then "let rec " else "let " in
-      let ps, body = split_params ps body in
-      let header =
-        text ((if pub then "pub " else "") ^ kw) ^^ fun_header f ps ret in
+      let header, body, value = fun_parts f ps ret body in
+      let header = text ((if pub then "pub " else "") ^ kw) ^^ header in
       let sep = brk cx line st in
       let db = pp cx (sub ~stmt:true ?start:st p_seq FEnd) body in
-      group (header ^^ nest 2 (sep ^^ db))
+      group (header ^^ fun_body value body sep db)
   | TypeAlias (n, params, t) ->
       let st = match k with
         | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
@@ -1169,7 +1269,7 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
           ctors
       in
       group (text (kw ^ " " ^ ps ^ n ^ " =") ^^ nest 2 (concat ds))
-  | RecordDecl (n, fs) ->
+  | RecordDecl (n, params, fs) ->
       let starts =
         match k with
         | Some k -> (
@@ -1183,10 +1283,12 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
         List.mapi
           (fun i ((f, t), st) ->
             let sep = brk cx line st in
-            sep ^^ text (f ^ " : " ^ typ_s t ^ if i < nf - 1 then ";" else ""))
+            let m =
+              if List.mem (n, f) !mutable_fields then "mutable " else "" in
+            sep ^^ text (m ^ f ^ " : " ^ typ_s t ^ if i < nf - 1 then ";" else ""))
           (List.combine fs starts)
       in
-      group (text (kw ^ " " ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")
+      group (text (kw ^ " " ^ tyvars_s params ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")
 
 (* ------------------------------------------------------------------ *)
 (* Driver.                                                             *)
@@ -1385,7 +1487,7 @@ let verify ?width (text : string) : string list =
      let orig = parse_source text in
      let out = format_string ?width text in
      let again = parse_source out in
-     let strip p = List.map strip_locs_def p in
+     let strip p = List.map strip_positions_def p in
      if strip orig.program <> strip again.program then
        err "formatted program parses to a different AST";
      if orig.pubs <> again.pubs then err "`pub` markers changed";

@@ -149,7 +149,6 @@ let resolve_lo_hi
 let is_reserved (v : vreg) : bool =
   v = "$ret"
   || v = "$arr_result"
-  || v = "$tick_iters"
   || String.starts_with ~prefix:"param_" v
   || String.starts_with ~prefix:"$ref_" v
 

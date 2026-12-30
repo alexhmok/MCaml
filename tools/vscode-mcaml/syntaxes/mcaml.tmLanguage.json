@@ -25,7 +25,11 @@
       "name": "comment.block.mcaml",
       "begin": "\\(\\*",
       "end": "\\*\\)",
-      "patterns": [{ "include": "#comment" }]
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "match": "'([^\\\\'\\n]|\\\\.)'" }
+      ]
     },
     "string": {
       "name": "string.quoted.double.mcaml",
@@ -53,11 +57,11 @@
       "patterns": [
         {
           "name": "keyword.control.mcaml",
-          "match": "\\b(if|then|else|match|with|when|function|for|while|to|downto|do|done|begin|end)\\b"
+          "match": "\\b(if|then|else|match|with|when|function|for|while|to|downto|do|done|begin|end|assert)\\b"
         },
         {
           "name": "keyword.other.mcaml",
-          "match": "\\b(let|rec|and|in|as|fun|pub|val|ref|type|of|region|land|lor|lxor|lsl|lsr|asr|lnot)\\b"
+          "match": "\\b(let|rec|and|in|as|fun|pub|val|ref|type|of|region|land|lor|lxor|lsl|lsr|asr|lnot|mod|not)\\b"
         },
         {
           "name": "keyword.other.command.mcaml",
@@ -96,9 +100,9 @@
         { "name": "keyword.operator.arrow.mcaml", "match": "->" },
         { "name": "keyword.operator.assignment.mcaml", "match": ":=" },
         { "name": "keyword.operator.cons.mcaml", "match": "::" },
-        { "name": "keyword.operator.comparison.mcaml", "match": "<=|>=|!=|<|>" },
+        { "name": "keyword.operator.comparison.mcaml", "match": "<=|>=|!=|<>|<|>" },
         { "name": "keyword.operator.logical.mcaml", "match": "&&|\\|\\||!" },
-        { "name": "keyword.operator.pipe.mcaml", "match": "\\|>" },
+        { "name": "keyword.operator.pipe.mcaml", "match": "\\|>|@@" },
         { "name": "keyword.operator.arithmetic.float.mcaml", "match": "\\+\\.|-\\.|\\*\\.|/\\." },
         { "name": "keyword.operator.arithmetic.mcaml", "match": "\\+|-|\\*|/|%" },
         { "name": "keyword.operator.assignment.mcaml", "match": "=" },

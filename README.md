@@ -25,7 +25,7 @@ tick and one that freezes the server.
   cons lists, `option`, type aliases
 - First-class functions: lambdas, local `let rec`, closures, and
   function-typed parameters (with partial application)
-- Arrays (`arr`), matrices (`mat`), OCaml-style arrays (`int array`), and `ref`
+- OCaml arrays and matrices, records with `mutable` fields, and `ref`
   cells
 - `for` and `while` loops, `if/else`, sequencing, bitwise operators, tail-call optimization
   (self-recursive tail calls become in-place loops)
@@ -46,8 +46,8 @@ Every pass has an environment-variable kill switch for A/B measurement
 
 Two correctness mechanisms protect the server regardless of
 optimization level: **tick_split** fans oversized files into
-`schedule`-chained continuations, and **tick_guard** gives every
-compiled loop a per-tick iteration budget so long-running work spreads
+continuations, and the **scheduler** gives every run a per-tick command
+budget, pausing it at any call depth so long-running work spreads
 across ticks instead of stalling one.
 
 ### Example
@@ -81,15 +81,15 @@ tick behaviour, each rule tied to the test that pins it — are in
 [docs/SPEC.md](docs/SPEC.md).
 
 A program is a sequence of top-level declarations, read from stdin:
-`type` declarations and `let` definitions of functions and globals. Declarations
-must appear before use (source order matters for types and for
-polymorphic functions). Comments are OCaml-style `(* … *)`.
+`type` declarations and `let` definitions of functions and globals. Types
+must be declared before use; functions may come in any order. Comments are OCaml-style `(* … *)`.
 
 ### Functions, bindings, control flow
 
 ```ocaml
 let add (a : int) (b : int) : int = a + b     (* annotations optional — *)
 let id x = x                            (* full HM inference; id : 'a -> 'a *)
+let first (x : 'a) (y : 'b) : 'a = x    (* type variables work in annotations *)
 
 let demo (n : int) : int =
   let x = add n 1 in       (* let-in binding *)
@@ -116,6 +116,35 @@ Code in MCaml's older syntax
 `python3 tools/to_ocaml_syntax.py FILE...`, except for arrays: write
 `a.(i)` for `a[i]`, `a.(i) <- v` for `a[i] := v` and `m.(i).(j)` for
 `m[i, j]`.
+
+The rest of everyday OCaml works as you expect:
+
+```ocaml
+type point = { x : int; y : int }
+
+let shift { x; y } dx = { x = x + dx; y }    (* `y` is short for `y = y` *)
+let low p = let { y; _ } = p in y mod 16      (* any pattern in `let` *)
+let check (p : point) =
+  assert (p.y <> 0);                          (* stops the program if false *)
+  let a = low p and (b : int) = p.x in
+  if not (a < b) then show @@ shift p 1  (* `f @@ x` is `f x` *)
+
+let () = cmd! "say loaded"                    (* runs when the pack loads *)
+```
+
+```ocaml
+let rec size = function [] -> 0 | _ :: t -> 1 + size t
+let rec fold f acc = function [] -> acc | h :: t -> fold f (f acc h) t
+let total l = fold ( + ) 0 l                  (* operators are functions *)
+let ends l = match l with [a; b] -> a + b | _ -> 0       (* list patterns *)
+```
+
+- A failed `assert` shows `[MCaml] Assertion failed: file:line` in the
+  chat and stops the whole run, however deep it is; there are no other
+  exceptions. The next call starts clean.
+- `let () = …` at the top level runs at datapack load and at every
+  `/reload`, as the server (there is no `@s`).
+- `mod` is `%`: floor semantics, so `-7 mod 3` is 2 (OCaml says -1).
 
 Self-recursive **tail**
 calls are compiled to in-place loops (no stack frames), so
@@ -146,12 +175,12 @@ top-level ones when called directly.
 | --- | --- |
 | `int`, `bool`, `unit` | Booleans are scoreboard ints 0/1. |
 | `float` | Q16.16 fixed-point (see below). |
-| `arr[int, N]` / `arr[float, N]` | Fixed-length static array. |
-| `mat[int, M, N]` / `mat[float, M, N]` | Static matrix; a nested array literal with uniform inner lengths promotes to `mat`. |
-| `int array`, `'a array` | OCaml-style mutable array of any element type; an ordinary value (`Array.make`, `Array.length`, `a.(i)`, `a.(i) <- v`). |
+| `int array`, `'a array` | Mutable array of any element type (`[| 1; 2 |]`, `Array.make`, `Array.length`, `a.(i)`, `a.(i) <- v`). |
+| `int ref`, `'a ref` | Mutable cell (`ref e`, `!r`, `r := v`, `incr`, `decr`). |
+| `arr[int, N]`, `mat[int, M, N]` (or `float`) | For a parameter: an array of exactly this size, with a copy of the function made for each array it is given. |
 | `list` | Cons list of ints. |
 | `t1 * t2 * …` | Tuple. |
-| `{ f1 : t; … }` | Record (declared via `type`). |
+| `{ f1 : t; … }` | Record (declared via `type`); a field may be `mutable`. |
 | `t -> t`, `(t1, t2) -> t` | Function value. N-ary annotations use the parenthesized comma form; `t1 * t2 -> t` is a one-argument function taking a tuple. |
 | `sel`, `pos` | Minecraft entity selector / position (see interop). |
 
@@ -175,21 +204,52 @@ encoded int (e.g. `3.0` reads as `196608`). `lib/math.mcaml` provides
 let lut = [| 10; 20; 30; 40; 50 |]      (* top-level global (load-time init) *)
 
 let demo () : int =
-  let a = [| 1; 2; 3; 4 |] in            (* static array literal *)
+  let a = [| 1; 2; 3; 4 |] in            (* array literal *)
   a.(0) <- a.(0) + lut.(2);              (* indexed read/write *)
-  let m = [| [| 1; 2 |]; [| 3; 4 |] |] in  (* promotes to mat[int, 2, 2] *)
+  let m = [| [| 1; 2 |]; [| 3; 4 |] |] in  (* an array of rows *)
   let r = Array.make a.(0) 7 in          (* an array of a.(0) sevens *)
   a.(0) + m.(1).(0) + Array.length r     (* matrix indexing: m.(i).(j) *)
 ```
 
-Static arrays live at fixed storage locations chosen at compile time.
-They can be passed to functions as typed parameters (the compiler
-specializes the callee per array — monomorphization) but are not
-first-class values. Arrays made with `Array.make n x` are: they can be
-returned, aliased and stored in data, `n` can be computed, and the
-elements can have any type, arrays included. They are heap values, freed
-with the rest of the heap when the entry point returns. Indexes are not
-checked: reading outside an array gives 0, writing there does nothing.
+Arrays are values as in OCaml: they can be returned, aliased, stored in
+data and have elements of any type, arrays included. `Array.make`,
+`init`, `copy`, `fill`, `iter`, `length`, `get` and `set` exist. Indexes
+are not checked: reading outside an array gives 0, writing there does
+nothing. A top-level array keeps its contents between runs.
+
+### Mutable data and what it costs
+
+```ocaml
+type counter = { mutable hits : int; name : int }
+
+let bump r = r := !r + 1                 (* a ref as an argument *)
+let make_counter () =
+  let n = ref 0 in fun () -> incr n; !n  (* each counter has its own ref *)
+
+let demo () =
+  let c = { hits = 0; name = 7 } in
+  c.hits <- c.hits + 1;
+  let r = ref 0 in bump r; c.hits + !r
+```
+
+A ref or array literal means what it does in OCaml. Where a program
+cannot tell the difference, the compiler keeps it in one fixed place
+(a score, or a storage path); otherwise it becomes a heap cell, freed when
+the entry point returns. `s := !s + i` costs about 6 commands for a ref in
+a fixed place and 25 for one on the heap, so in a hot loop it is worth
+looking at what the build reports:
+
+```
+[ref] r (demo.mcaml:9:11): on the heap: it is passed to 'bump'
+```
+
+A ref keeps its fixed place if it is only read and assigned by the
+function that binds it, its loops, its local functions, and lambdas it
+passes down (`iter (fun x -> s := !s + x) l`). Giving it another name,
+passing it, storing it or returning a closure over it puts it on the heap,
+and so does needing it after a recursive call. `[array]` notes say the
+same about array literals; giving one to an `arr[..]` parameter keeps it
+in place.
 
 ### Lists, tuples, records, ADTs, pattern matching
 
@@ -219,7 +279,8 @@ Type declarations can be parameterized: `type 'a box = Box of 'a`,
 `type ('a, 'b) either = Left of 'a | Right of 'b`. Application is
 postfix — `int box`, `int box box`, `(int * int) box` — with the
 parenthesized comma form for multi-argument types: `(int, bool) either`.
-Records cannot be parameterized yet. `type score = int` is an alias,
+Records take parameters too: `type ('a, 'b) pair = { fst : 'a; snd : 'b }`.
+`type score = int` is an alias,
 `type a = … and b = …` declares mutually recursive types, and
 `'a option` (`None | Some of 'a`) is predefined.
 
@@ -247,10 +308,8 @@ let demo () : int =
   apply_twice add_k 5                   (* HOF call *)
 ```
 
-Lambdas capture by value — except `ref` cells, which are captured by
-reference (a ref is a stable scoreboard slot, so a lambda that mutates
-a captured ref is visible to the enclosing scope, same as a `for`
-body). When the compiler can resolve which lambda reaches a call site
+Lambdas capture the values of variables; a captured ref, array or record
+is the same one, so the enclosing scope sees a lambda's writes to it. When the compiler can resolve which lambda reaches a call site
 (the common case), the closure is specialized away entirely — no
 allocation, no dispatch. Unresolvable cases fall back to runtime
 dispatch; set `MCAML_STRICT_HOT=1` to turn dispatch inside a hot loop
@@ -288,9 +347,8 @@ Partial application works on every function whose parameters are known: an
 under-applied call evaluates the supplied arguments once and yields a
 closure over the rest — `let add5 = add 5 in add5 10`. A function's name
 is a value (`map add5 xs`), and `f 1 2` also works when `f 1` returns a
-function. Functions taking static array/matrix/`ref` parameters can't be
-partially applied or used as values (those arguments aren't first-class
-values).
+function. Functions with `arr[..]` or `mat[..]` parameters can't be
+partially applied or used as values.
 
 ### Regions
 
@@ -299,7 +357,7 @@ inside are freed when the region exits. A list returned from a region
 is deep-copied into the enclosing region first. Use this to keep
 long-running loops from growing the object pool without bound.
 Storing a list, array or other heap value from inside a region into a
-ref or array made outside it is a compile error, because the stored
+ref, array or mutable field made outside it is a compile error, because the stored
 value would be freed when the region ends.
 
 ```ocaml
@@ -449,10 +507,12 @@ Every top-level function is callable from chat:
 2. Run it: `/function mcaml:<name>`.
 3. Read the result: `/scoreboard players get $ret vars`.
 
-`$ret` is only guaranteed until the next function call. If a
-computation spreads across ticks (a long loop under tick_guard), store
-the final result in a `ref` inside the program and read its
-`$ref_result_<N>` slot instead — see `scripts/demos/demo_classifier.mcaml`
+`$ret` is only guaranteed until the next function call. A long
+computation spreads across ticks: `$busy` is 1 until it is done, and
+`$ret` is final after that. To keep a result for longer, store it in a
+`ref` inside the program and read its `$ref_result_<N>` slot (use the ref only
+with `!` and `:=` in that function, so that it has one) — see
+`scripts/demos/demo_classifier.mcaml`
 for the pattern.
 
 ### Example programs
@@ -486,7 +546,7 @@ once with `MCAML_O0`.
 
 | Variable | Disables |
 | --- | --- |
-| `MCAML_O0=1` | **All seven** pass flags below at once — the unoptimized baseline. Monomorphization, tick_split, and tick_guard still run: they are correctness mechanisms, not optimizations. |
+| `MCAML_O0=1` | **All seven** pass flags below at once — the unoptimized baseline. Monomorphization, tick_split, and the scheduler still run: they are correctness mechanisms, not optimizations. |
 | `MCAML_NO_INLINE=1` | Leaf-call inliner (whole-program Phase 2). |
 | `MCAML_NO_CLOSURE_SPEC=1` | Closure specialization (rewriting closure dispatch to direct calls). |
 | `MCAML_NO_M3A=1` | The scalar fixed point: constant folding, copy propagation, local CSE, DCE (both sweeps). |
@@ -512,10 +572,9 @@ once with `MCAML_O0`.
 | `MCAML_NO_TICK_GUARD=1` | off | Skip per-tick budgets entirely: no run ever pauses. |
 | `--chain-limit N`, `MCAML_CHAIN_LIMIT=N` | 65536 | The target world's command-chain limit (`maxCommandChainLength` / `max_command_sequence_length`). The two budgets below scale with it. The flag wins over the variable. |
 | `MCAML_TICK_BUDGET=N` | 50000/65536 of the chain limit | Chain cost (called functions included) above which a function is split. |
-| `MCAML_YIELD_UNWIND=0` | on | Use the legacy per-loop guard instead of the scheduler. |
-| `MCAML_SPLIT_BY_LINES=1` | off | Split by line count, as before the scheduler (A/B only). |
-| `MCAML_TICK_COMMANDS=N` | 60000/65536 of the chain limit | Per-tick command budget of the scheduler (and of the legacy guard). |
-| `MCAML_LOOP_ITER_LIMIT=N` | — | Legacy override: a uniform per-tick iteration limit for every guarded loop, ignoring per-iteration cost. |
+| `MCAML_SPLIT_BY_LINES=1` | off | Split by line count instead of chain cost (A/B only). |
+| `MCAML_TICK_COMMANDS=N` | 60000/65536 of the chain limit | Per-tick command budget of the scheduler. |
+| `MCAML_LOOP_ITER_LIMIT=N` | — | Testing: price every checkpoint at budget / N, so about N loop iterations run per tick whatever they cost. |
 
 The compiler keeps each tick's chain under the limit you give it: work
 is priced at vanilla's own rates, and a run that needs more pauses and
@@ -604,17 +663,18 @@ players (slots):
 
 | Slot | Role |
 | --- | --- |
-| `$ret` | Return value of the most recent call. Every function writes it on exit, so it is only valid until the next call — and **not across tick boundaries**. For results that must survive ticks, use a `ref` and read its slot. |
+| `$ret` | Return value of the most recent call; unset if an `assert` failed. Every function writes it on exit, so it is only valid until the next call, and only once `$busy` is not 1. For results that must last longer, use a `ref` and read its slot. |
 | `param_0`, `param_1`, … | Call arguments; set these before `/function mcaml:<name>`. |
 | `$r0`, `$r1`, … | Register-allocated locals, per-function pool. |
-| `$ref_<name>_<N>` | User `ref` cells. Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
-| `$tick_iters_<fname>` | Per-loop iteration counter used by tick_guard (one per guarded loop, so nested loops don't share a budget). |
+| `$ref_<name>_<N>` | A `ref` in a fixed place (not one the build reports as on the heap). Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
+| `$busy` | 1 while a run is paused; once it is not 1, `$ret` is final. |
+| `$budget`, `$budget_…` | The scheduler's per-tick command budget. Reserved. |
 | `$arr_result`, `$arr_set_val` | Scratch slots for dynamic array indexing helpers. Reserved. |
 | `$objpool_next` | Bump pointer for heap-cell allocation. |
 
 **Storage.** Structured data lives in command storage:
 
-- `mcaml:heap <aid>` — static arrays and matrices, one compile-time id
+- `mcaml:heap <aid>` — arrays and matrices in a fixed place, one compile-time id
   (`arr3`, …) per source array.
 - `mcaml:objpool cells` — the heap: an NBT list of tagged cells backing
   lists, tuples, records, ADTs, arrays, and closures. A runtime "value" of any
@@ -636,30 +696,7 @@ and modulo are floor-semantics, exactly matching scoreboard `/=` and
 `%=` (verified in-game). `sim/sim.py` and the constant folder implement
 the same rules, so folded and runtime results always agree.
 
-**Legacy hazard (`MCAML_YIELD_UNWIND=0` only): calling a long-running
-loop from a wrapper.** When a tick_guard-instrumented loop yields mid-run (`return run function <f>__yield`,
-which schedules the loop for the next tick),
-Minecraft returns control to the *immediate caller* — one level, not
-the whole chain. A wrapper entry point that plain-calls such a loop
-therefore resumes right away: it reads a partial `$ret`, and — worse —
-its own end-of-invocation heap reset then wipes
-`mcaml:objpool` while the loop's scheduled continuation still depends
-on that state next tick (confirmed by direct repro; the full
-adjudication lives in a comment block in `src/main.ml`). There is
-deliberately no compiler check for this: every self-recursive loop
-gets the yield machinery whether or not it will ever exceed its budget
-for real inputs, so a static rejection cannot tell "structurally has a
-loop" from "will actually span ticks" and broke working programs when
-it was tried. The safe pattern (`stress_test.mcaml`'s S8): make the
-self-tail loop itself the sole public entry — fold one-time setup into
-a first-iteration guard inside it — and store results that must
-survive ticks in a `ref`, reading its `$ref_result_<N>` slot from
-chat. Loops that stay comfortably under the per-tick budget
-(`MCAML_TICK_COMMANDS / body cost` iterations) never yield and are
-safe to call from wrappers.
-
-The default scheduler (`MCAML_YIELD_UNWIND`, on unless set to `0`)
-removes this hazard: any loop, recursion or tick_split chunk that runs
+**Pausing.** Any loop, recursion or tick_split chunk that runs
 out of the tick's budget pauses the whole call chain, and the scheduler
 resumes every caller after the call it was in on a later tick, so a
 wrapper's code after the loop runs with the loop's real result. One
@@ -679,7 +716,7 @@ source
   Phase 2  (whole program)  inline → closure specialization → monomorphize
   Phase 3  (per function)   optimize → register allocation → command emission
   Phase 4  tick_split   (fan oversized files into scheduled continuation chains)
-  Phase 5  tick_guard   (per-tick iteration budgets at every self-loop entry)
+  Phase 5  yield_unwind (per-tick command budget; pause and resume at any call depth)
 ```
 
 Phase 3's `optimize` is itself two fixed-point sweeps of the scalar
@@ -691,13 +728,13 @@ Module map (`src/`):
 
 | Area | Modules |
 | --- | --- |
-| Frontend | `lexer.mll`, `parser.mly` (menhir), `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
+| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
 | Middle end | `knormal` (A-normal form), `tco`, `cfg` / `cfg_build` (the CFG IR every later pass runs on) |
 | Whole-program | `inline`, `closure_spec` + `closure_layout`, `monomorphize` |
 | Loop analysis | `dominators`, `loop_detect`, `liveness` |
 | Optimizations | `optimize` (driver), `const_fold`, `copy_prop`, `local_cse`, `dce`, `licm`, `unroll`, `sroa`, `strength_reduce` |
 | Backend | `regalloc_cfg` (linear scan), `codegen_cfg`, `codegen_helpers`, `codegen` |
-| Tick safety | `cost` (per-command cost model), `tick_split`, `tick_guard` |
+| Tick safety | `cost` (per-command cost model), `tick_split`, `yield_unwind` (the scheduler), `tick_budget` |
 | Driver | `main` |
 
 A distinctive IR detail: CFG blocks carry a **guard chain** — the stack

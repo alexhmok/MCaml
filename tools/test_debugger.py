@@ -179,24 +179,18 @@ def main() -> int:
             "#1  driver at test_all.mcaml:47",
             "No debuginfo.json", "$r0 = 5"])
 
-        # tick_guard yields are resumed as scheduled ticks.
+        # Pauses are resumed as scheduled ticks.
         tk = os.path.join(work, "tk")
         compile_(TEST_ALL, tk, MCAML_LOOP_ITER_LIMIT="2")
         out = drive(tk, ["sum_to", "4", "0"], [
             "break 42", "run", "c", "print n", "delete", "c"])
-        if os.environ.get("MCAML_YIELD_UNWIND") != "0":
-            # Resumes go through the dispatcher, and the global budget
-            # decides which iteration pauses (the first chain refills
-            # once), so only pin the stops, a resume and the result.
-            ok &= expect_in_order("ticks", out, [
-                "Breakpoint 1, sum_to", "Breakpoint 1, sum_to", "n = 3",
-                "scheduled mcaml:", "__resume",   # rt/__resume when nested
-                "[program exited] sum_to returned $ret = 10"])
-        else:
-            ok &= expect_in_order("ticks", out, [
-                "Breakpoint 1, sum_to", "[tick 1] scheduled mcaml:sum_to",
-                "Breakpoint 1, sum_to", "n = 3",
-                "[program exited] sum_to returned $ret = 10"])
+        # Resumes go through the dispatcher, and the global budget
+        # decides which iteration pauses (the first chain refills
+        # once), so only pin the stops, a resume and the result.
+        ok &= expect_in_order("ticks", out, [
+            "Breakpoint 1, sum_to", "Breakpoint 1, sum_to", "n = 3",
+            "scheduled mcaml:", "__resume",   # rt/__resume when nested
+            "[program exited] sum_to returned $ret = 10"])
 
         # Reverse execution (deterministic replay). From line 47, rsi
         # lands on line 46's last command (driver's copy of sum_to's
@@ -221,9 +215,8 @@ def main() -> int:
         # lines after driver's call to a loop live in its segment
         # (driver__s0, or driver/s0 when nested): same frame, other file.
         rsi_line = "driver: " + ret_copy
-        if os.environ.get("MCAML_YIELD_UNWIND") != "0":
-            m = re.search(r"\(mdb\) rsi\n(driver(?:__s|/s)\d+): ", out)
-            rsi_line = rsi_line.replace("driver", m.group(1) if m else "driver__s?", 1)
+        m = re.search(r"\(mdb\) rsi\n(driver(?:__s|/s)\d+): ", out)
+        rsi_line = rsi_line.replace("driver", m.group(1) if m else "driver__s?", 1)
         ok &= expect_in_order("reverse step/next/continue/stepi", out, [
             "(mdb) print n", "n = 4",
             "(mdb) rc", "Breakpoint 1, fib at test_all.mcaml:35",
@@ -271,6 +264,21 @@ def main() -> int:
         ok &= expect_in_order("refs", out, [
             "!r = 0", "!r = 3", "!s = 3", "!r = 6",
             "[program exited] nested_sum returned $ret = 9"])
+
+        # A ref on the heap prints from its cell.
+        hr = os.path.join(work, "heap_ref.mcaml")
+        with open(hr, "w") as f:
+            f.write("let rec bump r n =\n  if n = 0 then 0\n"
+                    "  else (r := !r + n;\n    bump r (n - 1))\n"
+                    "let main (n : int) =\n  let count = ref 5 in\n"
+                    "  let k = bump count n in\n  !count + k\n")
+        compile_(hr, os.path.join(work, "hr"))
+        out = drive(os.path.join(work, "hr"), ["main", "3"], [
+            "break heap_ref.mcaml:4", "run", "print !r", "c", "print !r",
+            "delete", "c"])
+        ok &= expect_in_order("heap refs", out, [
+            "!r = 8  (heap cell 0)", "!r = 10  (heap cell 0)",
+            "[program exited] main returned $ret = 11"])
 
         # 3b slot windows: a guarded non-recursive call goes through a
         # frameless _callN helper (no mcaml:stk frame). The caller's

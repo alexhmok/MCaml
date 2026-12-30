@@ -260,16 +260,16 @@ def check_7e(c, tmp):
     check(len(d) == 1 and "Q16.16" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 0, "character": 4},
           f"Q16.16 range error at the val name (got {d})")
-    text = "let main () : int =\n  let r = ref 1 in\n  let s = r in\n  !s\n"
+    text = "let main () : int =\n  let r = ref 1 in\n  let s = r in\n  s := to_int 50000.0;\n  !s\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kref.mcaml"), text)
-    check(len(d) == 1 and "is not bound by `let s = ref" in d[0]["message"]
-          and d[0]["range"]["start"] == {"line": 3, "character": 3},
-          f"knormal deref error located (got {d})")
-    text = "let main () : int =\n  [| 1; 2 |].(0)\n"
+    check(len(d) == 1 and "is out of range" in d[0]["message"]
+          and d[0]["range"]["start"] == {"line": 3, "character": 7},
+          f"error inside an assignment located (got {d})")
+    text = "type t = { a : int }\nlet f (r : t) =\n  r.a <- 1\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kidx.mcaml"), text)
-    check(len(d) == 1 and "an array literal must be bound with let" in d[0]["message"]
-          and d[0]["range"]["start"] == {"line": 1, "character": 2},
-          f"knormal index error located (got {d})")
+    check(len(d) == 1 and "cannot be changed" in d[0]["message"]
+          and d[0]["range"]["start"] == {"line": 2, "character": 6},
+          f"assignment to an immutable field located (got {d})")
     text = "let main () : int =\n  let unused = 1 in\n  2\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "warn.mcaml"), text)
     check(len(d) == 1 and "is never used" in d[0]["message"]
@@ -318,6 +318,42 @@ def check_7g(c, tmp):
           f"included-file URI is percent-encoded {want} (got {res})")
 
 
+def check_7h(c, tmp):
+    # 7h. Names bound by `let .. and ..`, short record fields and
+    # patterns with a type; a top-level statement.
+    uri = "file://" + os.path.join(tmp, "everyday.mcaml")
+    text = ("type p = { wide : int; tall : int }\n"
+            "let area { wide; tall } = wide * tall\n"
+            "let go () : int =\n"
+            "  let wide = 1 and tall = 2 in\n"
+            "  let ((first : int), _) = (wide, 3) in\n"
+            "  area { wide; tall } + first\n"
+            "let () = assert (go () = 3)\n"
+            "let rec size = function [first; _] -> first | l -> size l\n")
+    d = open_doc(c, uri, text)
+    check(d == [], f"everyday forms: no diagnostics (got {d})")
+    lines = text.split("\n")
+
+    def target(line, word):
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": lines[line].index(word)}})
+        s = ((r.get("result") or {}).get("range") or {}).get("start") or {}
+        return s.get("line"), s.get("character")
+    check(target(5, "tall") == (3, lines[3].index("tall")),
+          f"a short field leads to its variable (got {target(5, 'tall')})")
+    check(target(5, "first") == (4, lines[4].index("first")),
+          f"a name in an annotated pattern (got {target(5, 'first')})")
+    check(target(6, "go") == (2, lines[2].index("go")),
+          f"a call in a top-level statement (got {target(6, 'go')})")
+    at = lines[7].rindex("first")
+    r = c.request("textDocument/definition", {
+        "textDocument": {"uri": uri}, "position": {"line": 7, "character": at}})
+    s = (r.get("result") or {}).get("range", {}).get("start")
+    check(s == {"line": 7, "character": lines[7].index("first")},
+          f"a name in a list pattern of `let f = function` (got {s})")
+
+
 def new_client():
     c = Client()
     c.request("initialize", {"processId": None, "rootUri": None,
@@ -330,7 +366,8 @@ def more_checks(tmp):
     """Each section on a fresh server, so one failure cannot mask the
     next (an invalid-UTF-8 reply, say, aborts its own section only)."""
     for name, fn in [("7a", check_7a), ("7b", check_7b), ("7c", check_7c),
-                     ("7d", check_7d), ("7e", check_7e), ("7f", check_7f), ("7g", check_7g)]:
+                     ("7d", check_7d), ("7e", check_7e), ("7f", check_7f), ("7g", check_7g),
+                     ("7h", check_7h)]:
         c = new_client()
         try:
             fn(c, tmp)

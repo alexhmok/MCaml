@@ -28,6 +28,8 @@ let rec string_of_pattern (p : pattern) : string =
       ^ "}"
   | POr ps -> "(" ^ String.concat " | " (List.map string_of_pattern ps) ^ ")"
   | PAs (p, x) -> "(" ^ string_of_pattern p ^ " as " ^ x ^ ")"
+  | PAnnot (PWild, TUnit) -> "()"
+  | PAnnot (p, t) -> "(" ^ string_of_pattern p ^ " : " ^ string_of_typ t ^ ")"
 
 (* The rows [p] adds to a usefulness matrix: one per alternative, names
    erased (they never affect what matches). *)
@@ -40,7 +42,7 @@ let matrix_rows (p : pattern) : pattern list list =
     | PRecord fs -> PRecord (List.map (fun (f, p) -> (f, plain p)) fs)
     | PCons (a, b) -> PCons (plain a, plain b)
     | POr ps -> POr (List.map plain ps)
-    | PAs (p, _) -> plain p
+    | PAs (p, _) | PAnnot (p, _) -> plain p
   in
   List.map (fun p -> [p]) (expand_or (plain p))
 
@@ -53,6 +55,10 @@ let rec check_pattern (t : typ) (p : pattern) : (string * typ) list =
   | PWild -> []
   | PVar x -> [(x, t)]
   | PAs (p, x) -> check_pattern t p @ [(x, t)]
+  | PAnnot (p, t') ->
+      unify_annot t t'
+        "the value does not have the type its pattern is given";
+      check_pattern t p
   | POr [] -> []
   | POr (p :: ps) ->
       let binds = check_pattern t p in
@@ -95,14 +101,15 @@ let rec check_pattern (t : typ) (p : pattern) : (string * typ) list =
             | (f0, _) :: _ ->
                 (match Hashtbl.find_opt record_fields f0 with
                  | Some (owner, _, _) ->
-                     unify_msg t (TAdt (owner, []))
+                     let r = fresh_instance owner in
+                     unify_msg t r
                        "record pattern requires a record scrutinee";
-                     check_pattern (TAdt (owner, [])) p
+                     check_pattern r p
                  | None ->
                      raise (Error (Printf.sprintf
                        "unknown record field %s" f0))))
-       | TAdt (name, _) when Hashtbl.mem record_decls name ->
-           let decl = Hashtbl.find record_decls name in
+       | TAdt (name, args) when Hashtbl.mem record_decls name ->
+           let decl = record_fields_at name args in
            (* dup fields within the pattern *)
            let rec dup = function
              | (a, _) :: rest ->
@@ -191,7 +198,7 @@ let rec check_tuple_elem (ty : typ) : unit =
          cell field. This is what keeps a tuple-polymorphic swap
          (E8) typeable without a representability hole. *)
   | TInt | TFloat | TBool -> ()
-  | TList _ | TArray _ -> ()
+  | TList _ | TArray _ | TRef _ -> ()
   | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter check_tuple_elem ts
   | TAdt (n, args) ->
@@ -200,17 +207,12 @@ let rec check_tuple_elem (ty : typ) : unit =
         raise (Error (Printf.sprintf
           "tuple element of unknown type '%s'" n))
       else List.iter check_tuple_elem args
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TArrStatic _ | TMat _ -> ()   (* only parameters have such a type *)
+  | TSelector | TPos ->
       raise (Error
         "tuple element type is not representable as an objpool cell \
          field")
-  | TArrStatic _ | TMat _ ->
-      raise (Error
-        "tuple element: static arrays/matrices are compile-time \
-         storage, not first-class values")
-  | TRef _ ->
-      raise (Error "tuple element: ref fields would break purity — \
-                    rejected")
   | TFun _ -> ()
 
 let wilds n = List.init n (fun _ -> PWild)
@@ -230,7 +232,7 @@ let specialize_ctor (c : string) (ar : int) (matrix : pattern list list) =
     match row with
     | PCtor (c', ps) :: rest -> if c' = c then Some (ps @ rest) else None
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
+    | (PInt _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 let specialize_int (i : int) (matrix : pattern list list) =
@@ -238,7 +240,7 @@ let specialize_int (i : int) (matrix : pattern list list) =
     match row with
     | PInt j :: rest -> if i = j then Some rest else None
     | (PWild | PVar _) :: rest -> Some rest
-    | (PCtor _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
+    | (PCtor _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 (* D7: tuple column. Tuples are a single always-present "ctor" of
@@ -248,7 +250,7 @@ let specialize_tuple (ar : int) (matrix : pattern list list) =
     match row with
     | PTuple ps :: rest -> Some (ps @ rest)
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PCtor _ | PNil | PCons _ | PRecord _ | POr _ | PAs _) :: _ -> None
+    | (PInt _ | PCtor _ | PNil | PCons _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 (* D8: expand a record pattern's field list to a full decl-order
@@ -268,7 +270,7 @@ let specialize_record (decl : (string * typ) list)
     match row with
     | PRecord fields :: rest -> Some (record_row decl fields @ rest)
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PCtor _ | PNil | PCons _ | PTuple _ | POr _ | PAs _) :: _ -> None
+    | (PInt _ | PCtor _ | PNil | PCons _ | PTuple _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 (* D6: TList column specializations. The list signature is the fixed
@@ -279,7 +281,7 @@ let specialize_nil (matrix : pattern list list) =
     match row with
     | PNil :: rest -> Some rest
     | (PWild | PVar _) :: rest -> Some rest
-    | (PInt _ | PCtor _ | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
+    | (PInt _ | PCtor _ | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 let specialize_cons (matrix : pattern list list) =
@@ -287,7 +289,7 @@ let specialize_cons (matrix : pattern list list) =
     match row with
     | PCons (ph, pt) :: rest -> Some (ph :: pt :: rest)
     | (PWild | PVar _) :: rest -> Some (PWild :: PWild :: rest)
-    | (PInt _ | PCtor _ | PNil | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
+    | (PInt _ | PCtor _ | PNil | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 let default_matrix (matrix : pattern list list) =
@@ -365,8 +367,8 @@ let rec useful (tys : typ list) (matrix : pattern list list)
        | PRecord qfields ->
            let decl =
              match resolve ty with
-             | TAdt (n, _) when Hashtbl.mem record_decls n ->
-                 Hashtbl.find record_decls n
+             | TAdt (n, args) when Hashtbl.mem record_decls n ->
+                 record_fields_at n args
              | _ ->
                  raise (Error
                    "internal error: record pattern on a non-record column in \
@@ -390,7 +392,7 @@ let rec useful (tys : typ list) (matrix : pattern list list)
            rebuild_cons
              (useful (elem :: TList elem :: trest)
                 (specialize_cons matrix) (ph :: pt :: qrest))
-       | POr _ | PAs _ ->
+       | POr _ | PAs _ | PAnnot _ ->
            raise (Error "internal error: or/as pattern in match analysis")
        | PWild | PVar _ ->
            let head_ctor_names =
@@ -405,10 +407,10 @@ let rec useful (tys : typ list) (matrix : pattern list list)
               so it falls to the final catch-all arm — witnesses never
               contain tvars. *)
            (match resolve ty with
-            | TAdt (name, _) when Hashtbl.mem record_decls name ->
+            | TAdt (name, args) when Hashtbl.mem record_decls name ->
                 (* D8: record column — a single always-present "ctor",
                    same shape as the TTuple arm below. *)
-                let decl = Hashtbl.find record_decls name in
+                let decl = record_fields_at name args in
                 let ar = List.length decl in
                 let has_rec =
                   List.exists (fun row ->

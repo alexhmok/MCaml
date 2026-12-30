@@ -129,7 +129,7 @@ let sp23_neg_int_pattern () : int =
   | -3 -> 2
   | _ -> 3                                    (* 2 *)
 
-(* SPEC §17: cmd! emits its string verbatim (after \" \\ escapes), and
+(* SPEC §17: cmd! emits its string verbatim (after its backslash escapes), and
    inside an if-arm it runs only when the arm is taken. *)
 let sp24_cmd_verbatim () : int =
   cmd! "say a\"b\\c";
@@ -145,14 +145,14 @@ let rec sp_ref_rec (n : int) : int =
   (if n > 0 then (let _ = sp_ref_rec (n - 1) in ()) else ());
   !r
 
-let sp25_ref_shared_by_recursion () : int = sp_ref_rec 3   (* 0, OCaml: 3 *)
+let sp25_ref_per_recursion_level () : int = sp_ref_rec 3   (* 3 *)
 
 let sp_mk_counter (k : int) : int -> int =
   let r = ref k in
   fun (x : int) -> (r := !r + x; !r)
 
-let sp26_ref_shared_by_factory () : int =
+let sp26_ref_per_factory_call () : int =
   let a = sp_mk_counter 10 in
   let b = sp_mk_counter 100 in
   let _ = a 1 in
-  b 1                                        (* 102, OCaml: 101 *)
+  b 1                                        (* 101 *)

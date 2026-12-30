@@ -172,7 +172,7 @@ let push_ret_copy (st : state) (prefix : (vreg * polarity) list) (d_opt : vreg o
    reserved slots: $ret carries the return value (and is overwritten by
    the call anyway), $arr_result is a transient scratch slot used by macro
    helpers, and param_N is set per-call so its old value is meaningless.
-   This is [Cfg.is_reserved] ($ret, $arr_result, $tick_iters, $ref_*,
+   This is [Cfg.is_reserved] ($ret, $arr_result, $ref_*,
    strict param_N) extended with codegen-only runtime slots. *)
 let is_reserved_slot (s : string) : bool =
   Cfg.is_reserved s ||
@@ -345,6 +345,7 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
   | IArrayMake (d, n, x) ->
       need_array st array_make_files;
       push_cmds st prefix (cmd_array_make d n x)
+  | IArrayLit (d, ks, vs) -> push_cmds st prefix (cmd_array_lit d ks vs)
   | IArrayGet (d, a, i) ->
       need_array st ["array_cell_get", [array_get_body]];
       push_cmds st prefix (cmd_array_get d a i)
@@ -405,6 +406,10 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       read_cell st prefix (b.label, i) d c (Printf.sprintf "f%d" k) (fun () ->
         st.obj_field_indices <- cons_uniq k st.obj_field_indices;
         push_cmds st prefix (cmd_obj_field_get d c k))
+  | IFieldSet (c, k, v) ->
+      need_array st
+        [Printf.sprintf "obj_set_f%d" k, [obj_field_set_body k]];
+      push_cmds st prefix (cmd_obj_field_set c k v)
   | IRegionEnter k ->
       push_cmds st prefix (cmd_region_enter k)
   | IRegionExit (k, ret, ret_typ) ->
@@ -472,10 +477,9 @@ let emit_term (st : state) (prefix : (vreg * polarity) list) (t : terminator) : 
          they write (observed: count_leaves_tco under MCAML_NO_M3A
          returned 2 instead of 5; optimized builds survived only because
          their exit arms happened to be idempotent under re-execution).
-         `return run` (MC 1.20.5+, same baseline as tick_guard's
-         `return 0`) makes the dispatch atomically terminate the caller
-         frame, which also stops mid-loop tick_guard yields from
-         replaying every ancestor's exit arm during unwind. *)
+         `return run` (MC 1.20.5+) makes the dispatch atomically
+         terminate the caller frame, which also passes a yield's return
+         value on (yield_unwind.ml). *)
       let cmds =
         let jump = match args with
           | cl :: args when f = apply_target -> cmd_apply cl args

@@ -145,17 +145,51 @@ let rec g env e =
           let (ps', benv) = rename_params inner ps in
           (n', ps', t, g benv b)) names fs in
       LetFun (recursive, fs, g env' e2)
+  | Annot (e, t) -> Annot (g env e, t)
+  (* Every right side is renamed in the outer scope; the new names are
+     distinct, so nesting the bindings then changes nothing. *)
+  | LetAnd (bs, body) ->
+      let names = List.concat_map (function
+        | BPat (p, _) -> check_dup_binders p; pattern_binders p
+        | BFun (n, _, _, _) -> [n]) bs in
+      let rec dup = function
+        | x :: rest ->
+            (match List.find_opt (( = ) x) rest with
+             | Some y ->
+                 Srcloc.at_name y (fun () ->
+                   failwith (Printf.sprintf
+                     "'%s' is bound twice in the same `let .. and ..`" y))
+             | None -> dup rest)
+        | [] -> () in
+      dup names;
+      let bs, env' =
+        List.fold_left (fun (bs, env') b ->
+          match b with
+          | BPat (p, e) ->
+              let e = g env e in
+              let p, env' = rename_pattern env' p in
+              (BPat (p, e) :: bs, env')
+          | BFun (n, ps, t, b) ->
+              let n' = new_name n in
+              let ps, benv = rename_params env ps in
+              (BFun (n', ps, t, g benv b) :: bs, M.add n n' env')) ([], env) bs in
+      List.fold_left (fun body b ->
+        match b with
+        | BPat (PVar x, e) -> Let (x, e, body)
+        | BPat (PWild, e) -> Let (new_name "_", e, body)
+        | BPat (PAnnot (PVar x, t), e) -> Let (x, Annot (e, t), body)
+        | BPat (PAnnot (PWild, TUnit), e) -> Seq (Annot (e, TUnit), body)
+        | BPat (p, e) -> Match (e, [ (p, body) ])
+        | BFun f -> LetFun (false, [ f ], body)) (g env' body) bs
   | Sugar _ -> failwith "internal error: surface syntax reached alpha"
   | Array elems -> Array (List.map (g env) elems)
   | Index1 (e, i) -> Index1 (g env e, g env i)
   | IndexSet1 (a, i, v) -> IndexSet1 (g env a, g env i, g env v)
+  | FieldSet (a, f, v) -> FieldSet (g env a, f, g env v)
   | Unit -> Unit
   | Ref e -> Ref (g env e)
   | Deref e -> Deref (g env e)
-  | RefSet (r, v) ->
-      (match Ast.strip_loc r with
-       | Index1 _ -> failwith "an array element is written with a.(i) <- v"
-       | _ -> RefSet (g env r, g env v))
+  | RefSet (r, v) -> RefSet (g env r, g env v)
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, g env e))
   | Nil -> Nil
   | Cons (h, t) -> Cons (g env h, g env t)
@@ -190,7 +224,7 @@ and check_dup_binders p =
     | PCtor (_, ps) | PTuple ps -> List.iter check_or ps
     | PRecord fields -> List.iter (fun (_, q) -> check_or q) fields
     | PCons (a, b) -> check_or a; check_or b
-    | PAs (q, _) -> check_or q
+    | PAs (q, _) | PAnnot (q, _) -> check_or q
     | POr ps ->
         List.iter check_dup_binders ps;
         let first = pattern_binders (List.hd ps) in
@@ -248,6 +282,7 @@ and rename_pattern env p =
       let (p', env') = rename_pattern env p in
       let x' = new_name x in
       (PAs (p', x'), M.add x x' env')
+  | PAnnot (p, t) -> let (p', env') = rename_pattern env p in (PAnnot (p', t), env')
   | POr [] -> (p, env)
   | POr (p :: ps) ->
       (* Later alternatives reuse the first one's new names. *)
@@ -263,6 +298,7 @@ and rename_pattern env p =
         | PCons (a, b) -> PCons (reuse a, reuse b)
         | POr ps -> POr (List.map reuse ps)
         | PAs (q, x) -> PAs (reuse q, use x)
+        | PAnnot (q, t) -> PAnnot (reuse q, t)
       in
       (POr (p' :: List.map reuse ps), env')
 
@@ -278,7 +314,7 @@ and rename_pattern_list env ps =
 (* Rename Definitions (Top Level) *)
 let h env d =
   match d with
-  | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> d
+  | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ | Do _ -> d
       (* Phase D: type declarations bind no runtime names; ctor-name
          validation (Capitalized, unique) happens at registration in
          typing.ml where the error messages have full context. *)
@@ -299,4 +335,5 @@ let h env d =
 let reset () =
   counter := 0;
   nonrec_funs := [];
+  mutable_fields := [];
   Hashtbl.reset source_names

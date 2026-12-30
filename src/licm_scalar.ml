@@ -20,7 +20,7 @@
    Why constants only: a carrier is a GLOBAL scoreboard slot. A constant
    carrier holds the same value no matter which invocation of the loop
    wrote it last, so re-entrancy (a call in the body that reaches this
-   function again), tick_guard yields and scheduled continuations are
+   function again), pauses and scheduled continuations are
    all harmless. A carrier holding a param-derived invariant would be
    clobbered by a re-entrant invocation's preheader.
 

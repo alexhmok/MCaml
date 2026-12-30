@@ -249,6 +249,8 @@ let rewrite_same_function (cfg : cfg_func) : unit =
       | IAdtAlloc (_, _, vs) as i ->
           List.iter (note_stored info cfg.fname) vs; i
       | ICons (_, h, _) as i -> note_stored info cfg.fname h; i
+      | (IFieldSet _ | IArrayLit _) as i ->
+          List.iter (note_stored info cfg.fname) (instr_uses i); i
       | other -> other
     ) b.instrs
   ) cfg.blocks
@@ -310,7 +312,7 @@ let only_directly_applied (callee : cfg_func) (idx : int) : string option =
              appearing in args (forwarded as a plain value) disqualifies. *)
           List.iter check_use args;
           ignore cl
-      | IAdtAlloc _ | ICons _ ->
+      | IAdtAlloc _ | ICons _ | IFieldSet _ | IArrayLit _ ->
           if !reason = None
              && List.exists (Hashtbl.mem aliases) (instr_uses i) then
             reason := Some "stored in a data structure"
@@ -668,7 +670,7 @@ let run (table : (string, cfg_func) Hashtbl.t) : unit =
    [Loop_detect], not two separate mechanisms: any block in the union
    of every [loop.body] is hot. No need to special-case
    [main.ml]'s own [has_self_tail] here (that check exists for a
-   different purpose — tick_guard's own per-iteration budget slot). *)
+   different purpose — the scheduler's checkpoints). *)
 let check_hot_loop (cfg : cfg_func) : unit =
   let has_any_apply =
     Array.exists (fun (b : block) ->

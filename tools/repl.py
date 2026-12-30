@@ -39,7 +39,7 @@ the session and LINE is relative to that input. Errors in included or
 The sim runs in a child process (a runaway non-tail recursion can't take
 the REPL down) with maxCommandChainLength enforced per top-level run
 (default: sim's, i.e. the packer's 10,000,000; MCAML_SIM_CHAIN_LIMIT or
---chain-limit override). A tick_guard-ed loop that yields with
+--chain-limit override). A loop that yields with
 `schedule … 1t` is resumed as later ticks, at most --max-ticks of them
 (default 100); `$ret` is then the last value written, see the `$ret`
 cross-tick caveat in CLAUDE.md.
@@ -81,6 +81,10 @@ _NAME = [
                 r"([A-Za-z_][A-Za-z0-9_']*)"), "type"),
     (re.compile(r"^include\s+\"([^\"]*)\""), "include"),
 ]
+# `let () = e` and `let _ = e` run at once, like an expression.
+_STATEMENT = re.compile(r"^let\s*(?:\(\s*\)|_(?![\w']))\s*[=:]")
+_ASSERTION = re.compile(r"(\[MCaml\] Assertion failed: )" + re.escape(SRC_NAME)
+                        + r":(\d+)$")
 _INCLUDE_LINE = re.compile(r'^(\s*include\s+")([^"]*)(".*)$')
 _UNIT_MISMATCH = re.compile(
     r"declared return type unit does not match body type (.+?)\s*$")
@@ -116,6 +120,14 @@ def is_definition(text: str) -> bool:
             if depth == 0 and m.group(1):
                 return False
     return True
+
+
+def as_expression(text: str) -> str:
+    """A top-level statement as the expression that runs it."""
+    if (_STATEMENT.match(strip_leading_comments(text)) and is_definition(text)
+            and len(split_definitions(text)) == 1):
+        return text + "\nin ()"
+    return text
 
 
 def split_definitions(text: str) -> list[str]:
@@ -160,8 +172,9 @@ class Definition:
 
 
 class CompileResult:
-    def __init__(self, ok: bool, outdir: str, message: str):
+    def __init__(self, ok: bool, outdir: str, message: str, segs: list):
         self.ok = ok
+        self.segs = segs        # where each part of the program came from
         self.outdir = outdir
         self.message = message
 
@@ -212,9 +225,19 @@ class Repl:
         r = subprocess.run([self.mcaml, SRC_NAME, "-o", "out"], cwd=work,
                            capture_output=True, text=True)
         if r.returncode == 0:
-            return CompileResult(True, outdir, "")
+            return CompileResult(True, outdir, "", segs)
         return CompileResult(False, outdir,
-                             self.relocate(r.stderr.strip(), segs))
+                             self.relocate(r.stderr.strip(), segs), segs)
+
+    @staticmethod
+    def relocate_assertion(text: str, segs) -> str:
+        m = _ASSERTION.match(text)
+        if m:
+            line = int(m.group(2))
+            for start, n, label, line0 in segs:
+                if start <= line < start + n:
+                    return f"{m.group(1)}{label}:{line - start + line0}"
+        return text
 
     @staticmethod
     def relocate(msg: str, segs) -> str:
@@ -333,7 +356,7 @@ class Repl:
         res = (self.server.run(build.outdir, ENTRY) if self.server
                else self.run(build.outdir))
         for kind, text in res.get("log", []):
-            self.say(f"[{kind}] {text}")
+            self.say(f"[{kind}] {self.relocate_assertion(text, build.segs)}")
         for note in res.get("notes", []):
             self.say(f"(note: {note})")
         if res.get("error"):
@@ -353,6 +376,9 @@ class Repl:
         if res.get("pending"):
             self.say(f"error: still running after {res['pending']}; "
                      "evaluation stopped")
+            return
+        if res.get("stopped"):
+            self.say("error: an assertion failed; evaluation stopped")
             return
         if res.get("ticks"):
             self.say(f"(note: yielded across {res['ticks']} tick(s); $ret is "
@@ -408,6 +434,7 @@ class Repl:
             return
         self.n_inputs += 1
         label = f"<input {self.n_inputs}>"
+        text = as_expression(text)
         if is_definition(text):
             self.define(absolutize_includes(text, os.getcwd()), label)
         else:
@@ -486,7 +513,8 @@ class Repl:
 HELP = """\
   <expr>            evaluate (multi-line: continues while incomplete;
                     a blank line or a trailing ;; submits)
-  fun/val/type ...  add (or replace) a top-level definition
+  let/type ...      add (or replace) a top-level definition
+  let () = EXPR     evaluate EXPR (in a :load-ed file: before each input)
   include "FILE"    add an include
   :load FILE        include FILE (paths relative to the cwd)
   :defs             list the session's definitions
@@ -556,6 +584,12 @@ def run_sim(outdir: str, entry: str, chain_limit: int | None,
 
     if os.path.exists(os.path.join(outdir, "__globals_init.mcfunction")):
         sim.run_function(w, "__globals_init")
+        # It pauses too if it is larger than a tick's budget.
+        while w.scores.get("$busy") == 1 and w.scheduled:
+            todo, w.scheduled = w.scheduled, []
+            for name in todo:
+                sim.run_function(w, name)
+    w.scores["$ret"] = 0        # a failed assertion unsets it
     w.say, w.viz = Say(), Viz()
     w.scheduled.clear()
     log.clear()
@@ -574,6 +608,8 @@ def run_sim(outdir: str, entry: str, chain_limit: int | None,
         res["abort"] = {"limit": a["limit"], "at": a["at"]}
     elif w.scheduled:
         res["pending"] = f"{max_ticks} ticks (--max-ticks)"
+    elif "$ret" not in w.scores:
+        res["stopped"] = True
     res.update(ret=w.scores.get("$ret", 0), log=log, ticks=ticks)
     return res
 

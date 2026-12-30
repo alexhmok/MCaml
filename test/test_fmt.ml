@@ -8,7 +8,7 @@
 open Ast
 
 let parse (src : string) : Ast.program =
-  List.map Ast.strip_locs_def (Parser.prog Lexer.read (Lexing.from_string src))
+  List.map Ast.strip_positions_def (Parser.prog Lexer.read (Lexing.from_string src))
 
 let fmt s = Mcfmt.format_string s
 
@@ -35,7 +35,7 @@ let gen_typ () =
          TFun ([ TInt; TBool ], TInt); TFun ([ TFun ([ TInt ], TInt) ], TInt);
          TTuple [ TInt; TBool ]; TAdt ("t", []); TAdt ("option", [ TInt ]);
          TAdt ("either", [ TInt; TBool ]); TList TInt; TList TFloat;
-         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TArray TInt;
+         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TRef (TList TInt); TArray TInt;
          TFun ([ TTuple [ TInt; TInt ] ], TInt) ]
 
 let gen_param () =
@@ -45,7 +45,12 @@ let gen_param () =
 let rec gen_pat d =
   if d = 0 then pick [ PWild; PVar "p"; PInt 3; PInt (-2); PCtor ("A", []); PNil ]
   else
-    match Random.State.int rnd 8 with
+    match Random.State.int rnd 12 with
+    | 11 -> PCtor (list_ctor, List.init (1 + Random.State.int rnd 3)
+                                (fun _ -> gen_pat (d - 1)))
+    | 8 -> PAnnot (gen_pat (d - 1), gen_typ ())
+    | 9 -> PAnnot (PWild, TUnit)
+    | 10 -> let f = "f" in PRecord [ (f, PVar f); ("_", PWild) ]
     | 0 -> PCtor ("B", [ gen_pat (d - 1) ])
     | 1 -> PCons (gen_pat (d - 1), gen_pat (d - 1))
     | 2 -> PTuple [ gen_pat (d - 1); gen_pat (d - 1) ]
@@ -70,7 +75,19 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 36 with
+    match Random.State.int rnd 48 with
+    | 44 | 45 -> Sugar (Operator (fst (pick Desugar.operators)))
+    | 46 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
+                            (fun _ -> gen_value g), g ())
+    | 36 -> Annot (g (), gen_typ ())
+    | 37 -> Sugar (AppRight (g (), g ()))
+    | 38 -> Sugar (Assert (Srcloc.none, g ()))
+    | 39 | 40 ->
+        LetAnd (List.init (2 + Random.State.int rnd 2) (fun _ ->
+          if chance 3 then BFun (gen_local g) else BPat (gen_pat 2, g ())), g ())
+    | 41 -> Let ("a", Annot (g (), gen_typ ()), g ())
+    | 42 -> let f = "f" in Record [ (f, Var f); ("g", g ()) ]
+    | 43 -> let f = "f" in Sugar (Update (g (), [ (f, Var f) ]))
     | 0 | 1 -> BinOp (pick binops, g (), g ())
     | 2 -> BinOp (Sub, Int 0, g ())
     | 3 -> Let (pick [ "a"; "b" ], g (), g ())
@@ -82,6 +99,7 @@ let rec gen d =
     | 8 -> Index1 (g (), g ())
     | 9 -> Index1 (Index1 (g (), g ()), g ())
     | 10 -> RefSet (g (), g ())
+    | 47 -> FieldSet (g (), "f", g ())
     | 11 -> Ref (g ())
     | 12 -> Deref (g ())
     | 13 -> For ("i", g (), g (), g ())
@@ -120,21 +138,45 @@ and gen_local g =
    List.init (Random.State.int rnd 3) (fun _ -> gen_param ()),
    (if chance 2 then TVar (ref None) else gen_typ ()), g ())
 
+(* `rec f = fun ..`, `let f : t = function ..` *)
+and gen_value g =
+  (pick [ "go"; "aux" ], [ (value_param, TUnit) ],
+   (if chance 2 then TVar (ref None) else gen_typ ()),
+   if chance 2 then
+     Lambda (List.init (1 + Random.State.int rnd 2) (fun _ -> gen_param ()), g ())
+   else Sugar (Function (List.init (1 + Random.State.int rnd 3)
+                           (fun _ -> gen_arm g))))
+
 let gen_type_def () =
   match Random.State.int rnd 3 with
   | 0 -> TypeAlias ("s", pick [ []; [ "a" ]; [ "a"; "b" ] ], gen_typ ())
   | 1 -> TypeDecl ("t", [ "a" ], [ ("A", []); ("B", [ TInt; TParam "a" ]) ])
-  | _ -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
+  | _ -> RecordDecl ("r", pick [ []; [ "a" ]; [ "a"; "b" ] ], [ ("f", TInt); ("g", TList TInt) ])
+
+(* What the parser makes of `let v = e`. *)
+let value e =
+  let rec is_fun = function
+    | Lambda _ | Sugar (Function _) -> true
+    | Annot (e, _) -> is_fun e
+    | _ -> false in
+  if not (is_fun e) then Val ("v", e)
+  else
+    let t, e = match e with
+      | Annot (e, t) -> (t, e) | e -> (TVar (ref None), e) in
+    Fun ("v", [ (value_param, TUnit) ], t, e)
 
 let gen_def () =
-  match Random.State.int rnd 8 with
+  match Random.State.int rnd 11 with
+  | 10 -> let (n, ps, t, b) = gen_value (fun () -> gen 3) in Fun (n, ps, t, b)
+  | 8 -> Do (pick [ PWild; PAnnot (PWild, TUnit); PAnnot (PWild, TInt) ], gen 4)
+  | 9 -> value (Annot (gen 3, gen_typ ()))
   | 6 -> gen_type_def ()
   | 7 -> TypeRec (List.init (2 + Random.State.int rnd 2) (fun _ -> gen_type_def ()))
-  | 0 -> Val ("v", gen 4)
+  | 0 -> value (gen 4)
   | 1 -> TypeDecl ("t", pick [ []; [ "a" ]; [ "a"; "b" ] ],
                    [ ("A", []); ("B", [ TInt; TTuple [ TInt; TBool ] ]);
                      ("C", [ TParam "a"; TFun ([ TInt ], TInt) ]) ])
-  | 2 -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
+  | 2 -> RecordDecl ("r", pick [ []; [ "a" ] ], [ ("f", TInt); ("g", TParam "a") ])
   | _ ->
       Fun ("main", List.init (Random.State.int rnd 3) (fun _ -> gen_param ()),
            (if chance 2 then TVar (ref None) else gen_typ ()), gen 5)
@@ -195,6 +237,25 @@ let traps () =
       ("loops", "let f r = while !r > 0; true do (* c *) r := !r - 1 done; for i = !r downto 0 do g i (* d *) done\n");
       ("type group", "type 'a t = A of 'a * u (* 1 *)\n\n(* 2 *)\nand u = { x : int; (* 3 *) y : t }\nand v = int * int -> bool\ntype w = v\n");
       ("field call", "let f b x = ((b.act 1 (* c *) x).next ()).(0) + (!b).act x(* d *) * -b.act ()\n");
+      ("let patterns", "let f p q = let a, (b : int), _ as c = p in let { x; y = (z, _); _ } = q in let () : unit = g () in let _ = 1 in let C (d, e) = q in let (D 3 | E) = q in let F = q in let h :: _ = p in let (i as j) = 1, 2 in a\n");
+      ("let and", "let f x = (* 1 *) let a = 1 (* 2 *) and b, c = x, 2 (* 3 *) and (* 4 *) g y : int = y + a and () = () (* 5 *) in (* 6 *) a + b; (let a = 1 and b = 2 in a); b\n");
+      ("annotations", "let f x = ((* 1 *) x + 1 (* 2 *) : int (* 3 *)) + (fun y -> y : int -> int) (2 : int); (x; y : bool); let z : int * int = (1, 2 : int * int) in let w = (z : int) in w\n");
+      ("@@ and |>", "let f g x = g @@ g 1 @@ x + 1; (g @@ x) @ y; (g @@ fun y -> y) + 1; g @@ (fun y -> y); 2; x |> g @@ 1 |> h; x |> (fun y -> y) |> function _ -> 1\n");
+      ("both spellings", "let f a b = a <> b (* 1 *) && a != b || a mod b * 3 % 2 = (a <> b) mod (a % b)\n");
+      ("not and assert", "let f a b = assert (not a && not (a <> b)); assert a; assert false; (assert (a) : unit); g (assert a) not\n");
+      ("puns", "let f { x; y = y; _ } r = { x; y = y } = { r with x; (* a *) z = z } && { x = x; } = { (g x) with x }\n");
+      ("trailing semicolons", "type t = { a : int; b : int; }\nlet f x = begin x; [1; 2; (* a *)]; [| 1; |]; (x; y;) (* b *); end\n");
+      ("tuples without parentheses", "let f a b = let c, d = b, a in let e = c, (* 1 *) d in match a, (* 2 *) b with | 0, _ -> 1 | c, d as e when c > d -> 2\nlet g x = x, 1\n");
+      ("top-level statements", "(* a *) let () = f () (* b *)\nlet _ = 1, 2\n(* c *)\nlet a = [| 1 |] (* d *) and b : arr[int, 1] = [| 2 |]\n\nand h x = (* e *) x\n");
+      ("open constructs after an operator", "let f x c l = 1 + match x with 0 -> 1 | _ -> 2\nlet g x c l = (x |> fun a -> a) + (1 + (match x with _ -> 2)) * 3; 1 :: if c then l else []\nlet h c = - if c then 1 else 2 + 3; c && not c || let d = c in d\n");
+      ("list patterns", "let f l = match l with [a; (* 1 *) 1 | 2; _ as b;] -> 0 | [[x]; []] | [(x, _)] | Some [x] -> 1 | (a :: b :: []) -> 2\nlet g p = let [a; b] = p in a\n");
+      ("mutable fields and refs", "type 'a t = { mutable a : 'a; b : int list ref; mutable c : 'a array ref }\nlet f r = r.a <- (r.b := [1]; 2); (r.c).a.(0) <- r.a; !(r.b); (!r).a <- 1; r.a.a <- (r.a <- 3)\n");
+      ("ref operators as functions", "let f r = ( ! ) r; ( := ) r 1; g (!) (:=)\n");
+      ("operators as functions", "let f a = ( + ) 1 2 + (mod) a 3 |> ( * ) 2; g (-) (<>) (!=) ( *. ) (~-.) (@) (lnot) (lsl) (&&); (( + )); ( - ) (- a) (-1)\n");
+      ("let f = fun", "let f = (* 1 *) fun x (* 2 *) -> x (* 3 *)\nlet rec g : int -> int = (* 4 *) function 0 -> 1 | (* 5 *) n -> (* 6 *) g n\nand h = function _ -> 1\npub let i = (fun x -> x : int -> int)\nlet j x = let rec k : int -> int = fun x -> k x and l = function 0 -> 1 in (* 7 *) k x\nlet m = function _ -> 1 and n = fun (a, b) () -> a\n");
+      ("nested comments", "(* a (* b *) \"*)\" '\"' c *) let f x = x (* (* *) *)\n");
+      ("array stores", "let f a b g = a.(0) <- (* 1 *) 1 + b.(g @@ 2).(3); (a.(0) <- 1) |> g; a.(1) <- 3 |> g; a.(2) <- g @@ if b then 1 else 2; if b then a.(0) <- 1; a.(1) <- (fun x -> x); a.(1) <- fun x -> x\n");
+      ("arrays with records and annotations", "let f u (a : 'a array) = u.x.a.(1) <- (u.x.a : int list array).(0 (* i *)); let { xs; _ } = { u with xs = a; } in (g xs).(1).y.(2) <- { u with xs }; - a.(0) + (!a).(1) + !a.(1)\n");
       ("empty things", "let f () = g [||] [] () (h ())\n") ]
 
 (* ---- layout and comments ------------------------------------------- *)
@@ -215,6 +276,25 @@ let layout () =
   check_fmt "blank lines kept, collapsed"
     "let a () = 1\n\n\n\nlet b () =\n  cmd! \"x\";\n\n\n  2\nlet c () = 3\n"
     "let a () = 1\n\nlet b () =\n  cmd! \"x\";\n\n  2\nlet c () = 3\n"
+
+let everyday () =
+  check_fmt "spellings and short forms kept"
+    "let f a b = a<>b && a != b && a mod b = a%b && not a\nlet g x y={x;y}\nlet h {x; _} = { x with y=y }\n"
+    "let f a b = a <> b && a != b && a mod b = a % b && not a\nlet g x y = { x; y }\nlet h { x; _ } = { x with y = y }\n";
+  check_fmt "let and"
+    "let f () = let a=1 and b : int=2 in let g x=x and () = h () in g a+b\nlet a = [|1|]\nand b = [|2|]\n"
+    "let f () =\n  let a = 1\n  and b : int = 2 in\n  let g x = x\n  and () = h () in\n  g a + b\nlet a = [| 1 |]\nand b = [| 2 |]\n";
+  check_fmt "a function after @@"
+    "let f g = g @@ fun x->x+1\nlet () = f  @@ 3\n"
+    "let f g = g @@ fun x -> x + 1\nlet () = f @@ 3\n"
+
+let values () =
+  check_fmt "let f = fun and function"
+    "let f=fun x->x\nlet rec size = function Leaf -> 0 | Node l->1+size l\nlet g l = let rec go : int -> int = function 0->1 | n->go n in go l\n"
+    "let f = fun x -> x\nlet rec size = function\n  | Leaf -> 0\n  | Node l -> 1 + size l\nlet g l =\n  let rec go : int -> int = function\n    | 0 -> 1\n    | n -> go n\n  in\n  go l\n";
+  check_fmt "list patterns and operators"
+    "let f l = match l with [ a;b ]->(+) a b | a::[]->(mod) a 2\n"
+    "let f l =\n  match l with\n  | [a; b] -> ( + ) a b\n  | a :: [] -> ( mod ) a 2\n"
 
 let comments () =
   check_fmt "comment placement"
@@ -255,6 +335,8 @@ let suite =
       Alcotest.test_case "random AST round trip" `Quick random_roundtrip;
       Alcotest.test_case "precedence traps" `Quick traps;
       Alcotest.test_case "layout" `Quick layout;
+      Alcotest.test_case "everyday forms" `Quick everyday;
+      Alcotest.test_case "functions as values" `Quick values;
       Alcotest.test_case "comments" `Quick comments;
       Alcotest.test_case "include directives" `Quick includes;
     ]) ]

@@ -8,15 +8,14 @@
        if i < hi_p then (body; <enclosing>__forN(i+1, hi_p, ...fvs))
        else ()
 
-   where fvs are the free variables of body excluding [i] (and excluding
-   refs — refs resolve to globally-stable scoreboard slot names so the
-   helper body references them by name without needing to pass them).
+   where fvs are the free variables of body excluding [i]. A capture
+   keeps its name in the helper; storage.ml takes away again the
+   parameters for refs that have a fixed slot.
 
    The helper's body is the original for body verbatim; since alpha already
    ran, all bindings are globally unique and no collisions arise. Helpers
    are appended to the program so they appear AFTER their caller in the
-   driver's iteration order (so knormal's persistent ref_env is populated
-   by the caller before the helper is processed). *)
+   driver's iteration order. *)
 
 open Ast
 
@@ -27,6 +26,7 @@ let counter = ref 0
 let fresh_name parent =
   incr counter;
   let n = Printf.sprintf "%s__for%d" parent !counter in
+  Hashtbl.replace Typing_core.lambda_parent n parent;
   Srcloc.register_derived ~derived:n ~from:parent Srcloc.Lifted;
   n
 
@@ -38,10 +38,8 @@ let fresh_hi_name () =
    contain the substring "__for" (unlike fresh_name) so
    [is_synthetic_name]'s substring check does not mistake it for a
    for-loop helper and skip its real typing — a lambda helper takes
-   every non-ref capture as an explicit leading param, so it needs and
-   gets ordinary top-level typing, unlike a for-helper. Ref-typed
-   captures are borrowed by name like a for-helper's (see
-   [ref_captures] below), which is why typing needs the side table. *)
+   every capture as an explicit leading param, so it needs and gets
+   ordinary top-level typing, unlike a for-helper. *)
 let fresh_lambda_name parent =
   incr counter;
   let n = Printf.sprintf "%s__lam%d" parent !counter in
@@ -49,32 +47,15 @@ let fresh_lambda_name parent =
   Srcloc.register_derived ~derived:n ~from:parent Srcloc.Lifted;
   n
 
-(* Ref-typed free variables captured by each __lam helper, keyed by
-   helper name. Refs are filtered out of a helper's params by
-   [capture_list] (they resolve to globally-stable scoreboard slot
-   names, referenced directly by name — the same mechanism for-helpers
-   use), but unlike a for-helper a lambda helper IS typed as an
-   ordinary top-level fun, so typing would report the borrowed name as
-   an undefined variable. main.ml threads this table into
-   [Typing.type_fun_def]'s [extra_env] so the borrowed refs type-check.
-   (Typing cannot read it directly: for_lift already depends on Typing
-   for the Let-threading oracle, so the dependency must point this
-   way.) *)
-let ref_captures : (string, (string * Ast.typ) list) Hashtbl.t =
-  Hashtbl.create 16
-
-(* The refs among [fvs], with the type [env] gives them. *)
-let ref_fvs (env : typ M.t) (fvs : S.t) : (string * typ) list =
-  S.elements fvs
-  |> List.filter_map (fun n ->
-       match M.find_opt n env with
-       | Some (TRef _ as t) -> Some (n, t)
-       | _ -> None)
-
-let ref_captures_of (name : string) : (string * Ast.typ) list =
-  match Hashtbl.find_opt ref_captures name with
-  | Some l -> l
-  | None -> []
+(* A type from the oracle may be a guess, so a helper is given a fresh
+   variable instead, which typing proper solves where the captured value
+   is known. Types a variable cannot stand for are kept. *)
+let unguessed (t : typ) : typ =
+  match Typing_unify.resolve t with
+  | TArrStatic (_, n) -> TArrStatic (TVar (ref None), n)
+  | TMat (_, m, n) -> TMat (TVar (ref None), m, n)
+  | t when Typing_unify.tvar_bindable t = None -> TVar (ref None)
+  | t -> t
 
 (* ---- local functions ----------------------------------------------------
 
@@ -91,6 +72,9 @@ type lifted = {
 }
 
 let lifted : (string, lifted) Hashtbl.t = Hashtbl.create 16
+
+(* Numbers each `let rec .. and ..`. *)
+let groups = ref 0
 
 (* Helpers that capture nothing: placed before the def they come from, so
    they are typed first and are as polymorphic as a top-level function. *)
@@ -135,6 +119,7 @@ let rec use_helpers (e : expr) : expr =
   | Closure (f, es) -> Closure (f, List.map r es)
   | Index1 (a, i) -> Index1 (r a, r i)
   | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
+  | FieldSet (a, f, v) -> FieldSet (r a, f, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> RefSet (r a, r b)
@@ -145,9 +130,10 @@ let rec use_helpers (e : expr) : expr =
   | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
   | Field (a, f) -> Field (r a, f)
   | Lambda (ps, b) -> Lambda (ps, r b)
+  | Annot (a, t) -> Annot (r a, t)
   | LetFun (rc, fs, b) ->
       LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, r b)) fs, r b)
-  | Sugar _ | Apply _ -> e
+  | Sugar _ | Apply _ | LetAnd _ -> e
 
 (* Until build_sigs runs, [fun_sigs] describes a helper to the typing
    oracle with stand-ins for whatever its annotations leave open (the
@@ -221,7 +207,8 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
         (S.union (free_vars bound i) (free_vars bound v))
   | Ref e -> free_vars bound e
   | Deref e -> free_vars bound e
-  | RefSet (r, v) -> S.union (free_vars bound r) (free_vars bound v)
+  | RefSet (r, v) | FieldSet (r, _, v) ->
+      S.union (free_vars bound r) (free_vars bound v)
   | For (i, lo, hi, body) ->
       S.union (free_vars bound lo)
         (S.union (free_vars bound hi)
@@ -253,7 +240,8 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
       List.fold_left (fun acc (_, ps, _, b) ->
         S.union acc (free_vars (S.union bound (S.of_list (List.map fst ps))) b))
         (free_vars bound b) fs
-  | Sugar _ | Apply _ -> S.empty
+  | Annot (e, _) -> free_vars bound e
+  | Sugar _ | Apply _ | LetAnd _ -> S.empty
   | Loc (_, e) -> free_vars bound e
   | Match (e, arms) ->
       List.fold_left (fun acc (p, body) ->
@@ -264,18 +252,14 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
 and pattern_vars (p : pattern) : S.t = S.of_list (pattern_binders p)
 
 (* Compute the capture list for a hoisted helper: the free vars that
-   are known in [env] (S.elements order — deterministic), minus
-   ref-typed ones. Refs lower to globally-stable scoreboard slot
-   names; the helper body references them directly by name and does
-   NOT need them as captures/params. Shared by the For and Lambda
-   hoists below. *)
+   are known in [env] (S.elements order — deterministic). Shared by the
+   For and Lambda hoists below. *)
 let capture_list (env : typ M.t) (fvs : S.t) : (string * typ) list =
   S.elements fvs
   |> List.filter_map (fun n ->
        match M.find_opt n env with
-       | Some t -> Some (n, t)
-       | None -> None)
-  |> List.filter (fun (_, t) -> match t with TRef _ -> false | _ -> true)
+       | None -> None
+       | Some t -> Some (n, unguessed t))
 
 (* [t], with a fresh variable for every one that stands for part of a
    local function's type: each use of the function may solve it
@@ -327,11 +311,11 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       let (hi', d2) = walk parent env hi in
       let body_env = M.add i TInt env in
       let (body', d3) = walk parent body_env body in
-      (* Free variables in body' (minus i). Only keep ones known in env;
-         ref-typed fvs are filtered (see [capture_list]). *)
+      (* Free variables in body' (minus i). Only keep ones known in env. *)
       let fvs = S.remove i (free_vars (S.singleton i) body') in
       let fv_list = capture_list env fvs in
       let synth = fresh_name parent in
+      Hashtbl.replace Typing_core.loop_bodies synth (i, body');
       let hi_p = fresh_hi_name () in
       let params =
         (i, TInt) :: (hi_p, TInt)
@@ -386,6 +370,8 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       walk1 parent env (fun e -> Deref e) e
   | RefSet (r, v) ->
       walk2 parent env (fun r v -> RefSet (r, v)) r v
+  | FieldSet (r, f, v) ->
+      walk2 parent env (fun r v -> FieldSet (r, f, v)) r v
   | Nil -> (Nil, [])
   | Cons (h, t) ->
       walk2 parent env (fun h t -> Cons (h, t)) h t
@@ -420,13 +406,6 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       let fvs = free_vars bound_names body' in
       let fv_list = capture_list env fvs in
       let synth = fresh_lambda_name parent in
-      (* Ref-typed fvs are not in [fv_list] (see [capture_list]); the
-         helper body references them by their globally-stable slot
-         names. Record them so typing can bind them. *)
-      let refs = ref_fvs env fvs in
-      if refs <> [] then Hashtbl.replace ref_captures synth refs;
-      if !stand_ins <> [] then
-        List.iter (fun (n, t) -> Hashtbl.add Typing_core.borrowed_refs n t) refs;
       let helper_params = fv_list @ params in
       let fv_args = List.map (fun (n, _) -> Var n) fv_list in
       (* E4-style optional return annotation: mint an unbound tvar so
@@ -441,10 +420,15 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
               with Typing.Error _ | Typing.Unify_fail _ -> false) in
         if unit_body then TUnit else TVar (ref None) in
       let helper = Fun (synth, helper_params, ret, body') in
+      Hashtbl.replace Typing_core.lambda_defs synth
+        { params = helper_params; n_caps = List.length fv_list; ret;
+          body = body'; group = 0 };
       (Closure (synth, fv_args), d_inner @ [helper])
   | When (g, b) -> walk2 parent env (fun g b -> When (g, b)) g b
   | LetFun (_, fs, e2) -> lift_local parent env fs e2
-  | Sugar _ | Apply _ -> failwith "internal error: surface syntax reached for_lift"
+  | Annot (a, t) -> walk1 parent env (fun a -> Annot (a, t)) a
+  | Sugar _ | Apply _ | LetAnd _ ->
+      failwith "internal error: surface syntax reached for_lift"
   (* Only ever produced by this walk itself (see above), never present
      in the input program — kept for match exhaustiveness / defensive
      correctness if a Closure ever arrives already-converted. *)
@@ -512,25 +496,24 @@ and lift_local parent env fs e2 =
       S.union acc
         (free_vars (S.of_list (names @ List.map fst ps)) b)) S.empty fs in
   let caps = capture_list env fvs in
-  let refs = ref_fvs env fvs in
-  List.iter (fun (n, t) -> Hashtbl.add Typing_core.borrowed_refs n t) refs;
+  incr groups;
+  let group = !groups in
   List.iter (fun (n, ps, ret, _) ->
     let helper = fresh_local_name parent (Srcloc.user_var n) in
     Hashtbl.replace Typing.fun_sigs helper
       (List.map (fun (_, t) -> stand_in t) (caps @ ps), stand_in ret);
     Hashtbl.replace lifted n { helper; arity = List.length ps; caps }) fs;
-  let closed = caps = [] && refs = [] && not is_value in
+  let closed = caps = [] && not is_value in
   let defs =
     List.concat_map (fun (n, ps, ret, body) ->
       let l = Hashtbl.find lifted n in
       let benv = List.fold_left (fun m (p, t) -> M.add p t m) env ps in
       let (body, inner) = walk l.helper benv (use_helpers body) in
       let params = caps @ ps in
-      if refs <> [] then Hashtbl.replace ref_captures l.helper refs;
       if not closed then begin
         Hashtbl.replace Typing_core.lambda_parent l.helper parent;
         Hashtbl.replace Typing_core.pending_local l.helper
-          (params, ret, body, refs)
+          { params; n_caps = List.length caps; ret; body; group }
       end;
       Fun (l.helper, params, ret, body) :: inner) fs in
   let (e2, d2) = walk parent env (use_helpers e2) in
@@ -569,7 +552,7 @@ let local_functions () =
 
 let lift_def (d : def) : def list =
   match d with
-  | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> [d]
+  | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ | Do _ -> [d]
   | Fun (name, params, ret, body) ->
       let env =
         List.fold_left (fun m (p, t) -> M.add p t m) M.empty params
@@ -585,7 +568,6 @@ let run (prog : program) : program =
 (* Restart helper numbering and forget captures (language server). *)
 let reset () =
   counter := 0;
-  Hashtbl.reset ref_captures;
   Hashtbl.reset lifted;
   before := [];
   stand_ins := []

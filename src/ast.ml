@@ -42,6 +42,7 @@ type pattern =
      (the parser flattens). Every alternative binds the same names. *)
   | POr of pattern list
   | PAs of pattern * string            (* p as x *)
+  | PAnnot of pattern * typ            (* (p : t); the pattern `()` is (_ : unit) *)
 type binop = Add | Sub | Mult | Div | Mod
            | FAdd | FSub | FMult | FDiv   (* Q16.16 fixed-point +. -. *. /. — surface syntax only, minted directly by the parser from the dotted operators; FAdd/FSub are scalar-identical to Add/Sub at every pass below knormal (see codegen_helpers.ml's op_str) *)
            | Eq | Neq | Lt | Leq | Gt | Geq | And | Or
@@ -69,6 +70,7 @@ type expr =
   | Array of expr list                     (* [| e1; e2; ...; eN |] — flat; nested becomes matrix in typing *)
   | Index1 of expr * expr                  (* a.(i); a matrix element is a.(i).(j) *)
   | IndexSet1 of expr * expr * expr        (* a.(i) <- v — unit-typed *)
+  | FieldSet of expr * string * expr         (* r.x <- v — unit-typed *)
   | Unit                                   (* unit literal () *)
   | Ref of expr                            (* ref e — allocate cell *)
   | Deref of expr                          (* !r — read cell *)
@@ -113,6 +115,12 @@ type expr =
      each into a top-level helper taking its captures as leading
      parameters, so a call is a direct call, not a closure call. *)
   | LetFun of bool * local_fun list * expr
+  (* `let a = e1 and b = e2 in e`: no right side sees the names bound here.
+     alpha.ml, which gives every binder its own name, nests them. *)
+  | LetAnd of let_binding list * expr
+  (* `(e : t)`; `let x : t = e in b` is Let (x, Annot (e, t), b) with no
+     Loc around the Annot. erase.ml removes it after typing. *)
+  | Annot of expr * typ
   (* Surface forms desugar.ml rewrites away before alpha; only the
      parser, the formatter and warn.ml ever see one. *)
   | Sugar of sugar
@@ -130,6 +138,10 @@ type expr =
 (* name, params, return type, body *)
 and local_fun = string * (string * typ) list * typ * expr
 
+and let_binding =
+  | BPat of pattern * expr
+  | BFun of local_fun
+
 and sugar =
   | IfThen of expr * expr                       (* if c then a *)
   | While of expr * expr                        (* while c do b done *)
@@ -140,13 +152,17 @@ and sugar =
   | Bit of bitop * expr * expr
   | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
+  | Operator of string                          (* ( + ), one of Desugar.operators *)
+  | AppRight of expr * expr                     (* f @@ x *)
+  | Assert of Srcloc.t * expr                   (* the position is part of the message, so it survives MCAML_NO_LOCS *)
 
 type def =
   | Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list (* Phase D: type t = A | B of int | ...; G4: param names in decl order, [] for non-parameterized decls (§13.11 decision 4) *)
-  | RecordDecl of string * (string * typ) list (* D8: type t = { x : int; ... } — fields in decl order; no ctor_info entry *)
+  | RecordDecl of string * string list * (string * typ) list (* D8: type t = { x : int; ... } — name, type parameters, fields in decl order; no ctor_info entry *)
   | TypeAlias of string * string list * typ  (* type t = int; expanded by desugar.ml *)
+  | Do of pattern * expr                     (* let () = e, let _ = e; desugar.ml gathers them into one function *)
   | TypeRec of def list                      (* type a = ... and b = ...: declarations that may mention each other *)
 
 type program = def list
@@ -161,9 +177,39 @@ let pub_funs : (string * Srcloc.t) list ref = ref []
    such a name in its own body. *)
 let nonrec_funs : string list ref = ref []
 
+(* (record type, field) for each field declared `mutable`. *)
+let mutable_fields : (string * string) list ref = ref []
+
+(* The parser's `let f = fun x -> ..` (or `function`): a [Fun] or local
+   function whose one parameter has this name, whose return type is the
+   type given to f, and whose body is the `fun`. desugar.ml takes the
+   parameters out of it. *)
+let value_param = "__value"
+
+(* The parser's `[p; q]` as a pattern: this constructor with the elements
+   as its arguments. desugar.ml makes it `p :: q :: []`. *)
+let list_ctor = "[]"
+
 (* Peel location wrappers off an expression (shallow: only the head). *)
 let rec strip_loc (e : expr) : expr =
   match e with Loc (_, e) -> strip_loc e | e -> e
+
+(* The rows of a matrix literal: an array of array literals of the same
+   length, at least one, whose elements are not array literals. Any other
+   array of arrays holds its rows as values. *)
+let matrix_rows (elems : expr list) : expr list list option =
+  let row e =
+    match strip_loc e with
+    | Array es
+      when es <> [] && not (List.exists (fun e -> match strip_loc e with
+             | Array _ -> true | _ -> false) es) -> Some es
+    | _ -> None in
+  match List.map row elems with
+  | Some r :: _ as rows
+    when List.for_all (function
+           | Some r' -> List.compare_lengths r r' = 0 | None -> false) rows ->
+      Some (List.filter_map Fun.id rows)
+  | _ -> None
 
 (* Run [f], attributing an error it raises to [e]'s own position: its
    [Loc], or the name itself for a variable. Other atoms have none, so
@@ -190,7 +236,7 @@ let sub_exprs (e : expr) : expr list =
   | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> []
   | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
-  | Let (_, a, b) -> [a; b]
+  | Let (_, a, b) | FieldSet (a, _, b) -> [a; b]
   | If (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) -> [a; b; c]
   | App (_, es) | Array es | Tuple es | Closure (_, es) -> es
@@ -201,14 +247,18 @@ let sub_exprs (e : expr) : expr list =
   | When (g, b) -> [g; b]
   | Apply (f, es) -> f :: es
   | LetFun (_, fs, b) -> List.map (fun (_, _, _, b) -> b) fs @ [b]
+  | LetAnd (bs, b) ->
+      List.map (function BPat (_, e) | BFun (_, _, _, e) -> e) bs @ [b]
+  | Annot (a, _) -> [a]
   | Sugar s ->
       (match s with
        | IfThen (a, b) | While (a, b) | Append (a, b) | Bit (_, a, b)
-       | Pipe (a, b) -> [a; b]
+       | Pipe (a, b) | AppRight (a, b) -> [a; b]
        | Downto (_, a, b, c) -> [a; b; c]
        | Update (a, fs) -> a :: List.map snd fs
        | Function arms -> List.map snd arms
-       | Lnot a -> [a])
+       | Lnot a | Assert (_, a) -> [a]
+       | Operator _ -> [])
 
 (* Every subexpression satisfying [p] with its location, preorder. *)
 let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
@@ -233,6 +283,7 @@ let rec pattern_binders (p : pattern) : string list =
   | POr (p :: _) -> pattern_binders p
   | POr [] -> []
   | PAs (p, x) -> pattern_binders p @ [x]
+  | PAnnot (p, _) -> pattern_binders p
 
 (* The or-free patterns [p] stands for, in matching order. *)
 let rec expand_or (p : pattern) : pattern list =
@@ -254,12 +305,13 @@ let rec expand_or (p : pattern) : pattern list =
         (expand_or a)
   | POr ps -> List.concat_map expand_or ps
   | PAs (p, x) -> List.map (fun p -> PAs (p, x)) (expand_or p)
+  | PAnnot (p, t) -> List.map (fun p -> PAnnot (p, t)) (expand_or p)
 
-(* Remove every location wrapper, recursively (tests compare AST shapes). *)
-let rec strip_locs (e : expr) : expr =
-  let r = strip_locs in
+(* [e] with [r] applied to its direct subexpressions and [pat] to its
+   patterns. *)
+let map_sub ?(pat = fun (p : pattern) -> p) (r : expr -> expr) (e : expr) : expr =
   match e with
-  | Loc (_, e) -> r e
+  | Loc (l, e) -> Loc (l, r e)
   | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
   | BinOp (op, a, b) -> BinOp (op, r a, r b)
@@ -270,13 +322,14 @@ let rec strip_locs (e : expr) : expr =
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> Index1 (r a, r i)
   | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
+  | FieldSet (a, f, v) -> FieldSet (r a, f, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> RefSet (r a, r b)
   | For (i, lo, hi, b) -> For (i, r lo, r hi, r b)
   | Cons (a, b) -> Cons (r a, r b)
   | Region (tr, a) -> Region (tr, r a)
-  | Match (s, arms) -> Match (r s, List.map (fun (p, b) -> (p, r b)) arms)
+  | Match (s, arms) -> Match (r s, List.map (fun (p, b) -> (pat p, r b)) arms)
   | Tuple es -> Tuple (List.map r es)
   | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
   | Field (a, f) -> Field (r a, f)
@@ -286,6 +339,11 @@ let rec strip_locs (e : expr) : expr =
   | Apply (f, es) -> Apply (r f, List.map r es)
   | LetFun (rc, fs, b) ->
       LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, r b)) fs, r b)
+  | LetAnd (bs, b) ->
+      LetAnd (List.map (function
+        | BPat (p, e) -> BPat (pat p, r e)
+        | BFun (n, ps, t, b) -> BFun (n, ps, t, r b)) bs, r b)
+  | Annot (a, t) -> Annot (r a, t)
   | Sugar s ->
       Sugar
         (match s with
@@ -296,11 +354,32 @@ let rec strip_locs (e : expr) : expr =
          | Bit (op, a, b) -> Bit (op, r a, r b)
          | Downto (i, a, b, c) -> Downto (i, r a, r b, r c)
          | Update (a, fs) -> Update (r a, List.map (fun (f, v) -> (f, r v)) fs)
-         | Function arms -> Function (List.map (fun (p, b) -> (p, r b)) arms)
-         | Lnot a -> Lnot (r a))
+         | Function arms -> Function (List.map (fun (p, b) -> (pat p, r b)) arms)
+         | Lnot a -> Lnot (r a)
+         | Operator _ -> s
+         | AppRight (a, b) -> AppRight (r a, r b)
+         | Assert (l, a) -> Assert (l, r a))
+
+(* Remove every location wrapper, recursively. *)
+let rec strip_locs (e : expr) : expr =
+  match e with
+  | Loc (_, e) -> strip_locs e
+  | e -> map_sub strip_locs e
 
 let strip_locs_def (d : def) : def =
   match d with
   | Val (n, e) -> Val (n, strip_locs e)
   | Fun (n, ps, t, b) -> Fun (n, ps, t, strip_locs b)
+  | Do (p, e) -> Do (p, strip_locs e)
   | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> d
+
+let strip_positions_def (d : def) : def =
+  let rec go e =
+    match e with
+    | Sugar (Assert (_, a)) -> Sugar (Assert (Srcloc.none, go a))
+    | e -> map_sub go e in
+  match strip_locs_def d with
+  | Val (n, e) -> Val (n, go e)
+  | Fun (n, ps, t, b) -> Fun (n, ps, t, go b)
+  | Do (p, e) -> Do (p, go e)
+  | d -> d

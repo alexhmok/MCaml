@@ -3,7 +3,7 @@
 
    Features exercised:
    - square       : leaf function            -> Phase 2a inliner splices it
-   - sum_squares  : tail recursion           -> tco.ml KLoop, Phase 5 tick_guard
+   - sum_squares  : tail recursion           -> tco.ml KLoop, Phase 5 checkpoints
    - dot          : array parameters         -> Phase 2b monomorphization template
    - demo         : array literals, for loop -> for_lift, LICM, unroll,
                     const_fold, SROA; non-tail calls -> save/restore frames

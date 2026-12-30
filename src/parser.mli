@@ -43,9 +43,12 @@ type token =
   | OR
   | OF
   | NEQ
+  | MUTABLE
+  | MOD
   | MINUSDOT
   | MINUS
   | MATCH
+  | LTGT
   | LT
   | LPAREN
   | LNOT
@@ -88,7 +91,9 @@ type token =
   | BEGIN
   | BAR
   | BANG
+  | ATAT
   | AT
+  | ASSERT
   | AS
   | ARROW
   | ANDKW

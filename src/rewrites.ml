@@ -128,12 +128,8 @@ let apply ~guarded rewrites (files : (string * string list) list) =
       if not (List.mem_assoc g files') then
         fail "'%s' calls '%s', which does not exist" name g) (targets lines))
     rewrites;
-  let stop = List.map (Tick_guard.entry_file_name files') guarded in
+  let stop = List.map (Tick_budget.entry_file_name files') guarded in
   let loops = unguarded_cycles ~stop ~changed:(List.map fst rewrites) files' in
-  (* tick_guard resets a loop's counter at the end of its file, which a loop
-     that leaves by `return run` never reaches. *)
-  if loops <> [] && not (Yield_unwind.enabled ()) then
-    fail "'%s' adds a loop, which needs the default scheduler" (List.hd loops);
   List.iter (check_params ~added:(List.map fst added) files') loops;
   (files', List.map (fun f -> (f, List.length (List.assoc f files'))) loops)
 

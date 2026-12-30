@@ -3,8 +3,9 @@ evaluator (oracle.py) and the shrinker (shrink.py).
 
 Types are plain values:
   'int' 'bool' 'float' 'unit' 'list'         (list = int list; float = Q16.16)
-  ('arr', n)   ('mat', r, c)                 (int elements)
-  ('ref', 'int'|'bool')
+  ('arr', n)   ('mat', r, c)                 (int elements; arr[..], mat[..])
+  ('array', n)                               (`int array` of length n)
+  ('ref', t)
   ('adt', name)                              (monomorphic, declared per program)
   ('opt',)                                   (`int op`, the polymorphic decl at int)
   ('rec', name)  ('tup', (t1, t2, ...))      (int/bool/fn components)
@@ -15,6 +16,7 @@ literals, patterns), children the sub-expressions. Kinds and layouts are
 listed in print_expr below.
 """
 import re
+import zlib
 
 
 class Node:
@@ -52,6 +54,7 @@ class Program:
     def __init__(self):
         self.adts = []      # (name, [(ctor, [field types])])
         self.recs = []      # (name, [(field, type)])
+        self.muts = set()   # names of the mutable fields
         self.use_opt = False
         self.globals = []   # (name, [ints])
         self.funcs = []     # [Func], definition order
@@ -61,6 +64,7 @@ class Program:
         p = Program()
         p.adts = [(n, [(c, list(ts)) for c, ts in cs]) for n, cs in self.adts]
         p.recs = [(n, list(fs)) for n, fs in self.recs]
+        p.muts = set(self.muts)
         p.use_opt = self.use_opt
         p.globals = [(n, list(v)) for n, v in self.globals]
         p.funcs = [f.copy() for f in self.funcs]
@@ -99,10 +103,14 @@ def type_str(t):
         return f"arr[int, {t[1]}]"
     if tag == "mat":
         return f"mat[int, {t[1]}, {t[2]}]"
+    if tag == "array":
+        return "int array"
     if tag == "ref":
-        return f"{t[1]} ref"
-    if tag in ("adt", "rec"):
+        return f"int list ref" if t[1] == "list" else f"{type_str(t[1])} ref"
+    if tag == "adt":
         return t[1]
+    if tag == "rec":   # name, type of the first field
+        return t[1] if t[2] == "int" else f"({type_str(t[2])}) {t[1]}"
     if tag == "opt":
         return "int op"
     if tag == "tup":
@@ -124,6 +132,9 @@ def adt_of(t):
 
 
 # --- printing --------------------------------------------------------------
+
+NEGATED = {"<": ">=", ">=": "<", ">": "<=", "<=": ">"}
+
 
 def lit(n):
     return f"({n})" if n < 0 else str(n)
@@ -148,8 +159,47 @@ def print_fields(xs, show):
     return "(" + ", ".join(show(x) for x in xs) + ")"
 
 
+def spelling(text, n):
+    """Which of [n] equivalent spellings to print: fixed by the text, so
+    a program always prints the same way. 0 is the plain one."""
+    return zlib.crc32(text.encode()) % n
+
+
 def print_call(f, xs):
-    return f + " " + (" ".join(as_arg(print_expr(x)) for x in xs) or "()")
+    args = [as_arg(print_expr(x)) for x in xs]
+    if args and spelling(f + "".join(args), 5) == 1:
+        return "(" + " ".join([f] + args[:-1]) + " @@ " + args[-1] + ")"
+    return f + " " + (" ".join(args) or "()")
+
+
+def print_bin(op, l, r):
+    alt = spelling(l + op + r, 4)
+    if op == "%" and alt % 2:
+        op = "mod"
+    elif op == "!=" and alt % 2:
+        op = "<>"
+    elif op in NEGATED and alt == 1:
+        return f"(not ({l} {NEGATED[op]} {r}))"
+    if spelling(r + op + l, 8) == 1:
+        return f"(( {op} ) {as_arg(l)} {as_arg(r)})"
+    return f"({l} {op} {r})"
+
+
+def print_let(x, e, body):
+    """`let x = e in body`, plain, with a type, or with `and`."""
+    rhs = print_expr(e)
+    alt = spelling(x + rhs, 4)
+    typ = ""
+    if e.t in ("int", "bool", "float"):
+        if alt == 1:
+            typ = f" : {e.t}"
+        elif alt == 2:
+            rhs = f"({rhs} : {e.t})"
+    if (alt == 3 and body.k == "let" and body.a[0] != x
+            and not re.search(rf"\b{x}\b", print_expr(body.c[0]))):
+        return (f"(let {x} = {rhs} and {body.a[0]} = {print_expr(body.c[0])}"
+                f" in {print_expr(body.c[1])})")
+    return f"(let {x}{typ} = {rhs} in {print_expr(body)})"
 
 
 def print_pat(p):
@@ -171,6 +221,11 @@ def print_pat(p):
     if tag == "nil":
         return "[]"
     if tag == "cons":
+        elems, rest = [p[1]], p[2]
+        while rest[0] == "cons":
+            elems, rest = elems + [rest[1]], rest[2]
+        if rest[0] == "nil":
+            return "[" + "; ".join(print_pat(x) for x in elems) + "]"
         return f"({print_pat(p[1])} :: {print_pat(p[2])})"
     if tag == "b":
         return "true" if p[1] else "false"
@@ -194,11 +249,11 @@ def print_expr(n):
     if k == "var":
         return a[0]
     if k == "bin":                       # a = (op,), c = [l, r]
-        return f"({P(c[0])} {a[0]} {P(c[1])})"
+        return print_bin(a[0], P(c[0]), P(c[1]))
     if k == "if":
         return f"(if {P(c[0])} then {P(c[1])} else {P(c[2])})"
     if k == "let":                       # a = (name,), c = [e1, e2]
-        return f"(let {a[0]} = {P(c[0])} in {P(c[1])})"
+        return print_let(a[0], c[0], c[1])
     if k == "letref":                    # a = (name,), c = [init, body]
         return f"(let {a[0]} = ref {as_arg(P(c[0]))} in {P(c[1])})"
     if k == "letarr":                    # a = (name,), c = elems + [body]
@@ -220,6 +275,16 @@ def print_expr(n):
         return print_call(a[0], c)
     if k == "deref":
         return f"(!{a[0]})"
+    if k == "newref":                    # c = [init]
+        return f"(ref {as_arg(P(c[0]))})"
+    if k == "arrlit":                    # c = elems
+        return "[| " + "; ".join(P(x) for x in c) + " |]"
+    if k == "mrow":                      # a = (matrix,), c = [idx]
+        return f"{a[0]}.({P(c[0])})"
+    if k == "mrset":                     # a = (matrix,), c = [idx, row]
+        return f"({a[0]}.({P(c[0])}) <- {P(c[1])})"
+    if k == "fset":                      # a = (var, field), c = [e]
+        return f"({a[0]}.{a[1]} <- {P(c[0])})"
     if k == "assign":                    # a = (refname,), c = [e]
         return f"({a[0]} := {P(c[0])})"
     if k == "letheap":                   # a = (name,), c = [length, init, body]
@@ -278,12 +343,27 @@ def print_program(p):
         out.append(f"type {name} = " + " | ".join(cs))
     if p.use_opt:
         out.append("type 'a op = No | So of 'a")
+    # A record whose first field is not an int has that type as a parameter.
     for name, fields in p.recs:
-        out.append(f"type {name} = {{ " +
-                   "; ".join(f"{f} : {type_str(t)}" for f, t in fields) + " }")
+        generic = fields[0][1] != "int"
+        ts = ["'a" if generic and i == 0 else type_str(t)
+              for i, (_, t) in enumerate(fields)]
+        out.append(f"type {chr(39) + 'a ' if generic else ''}{name} = {{ " +
+                   "; ".join(f"{'mutable ' if f in p.muts else ''}{f} : {t}"
+                             for (f, _), t in zip(fields, ts)) + " }")
     for name, vals in p.globals:
         out.append(f"let {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
     for f in p.funcs:
-        ps = " ".join(f"({n} : {type_str(t)})" for n, t in f.params) or "()"
-        out.append(f"let rec {f.name} {ps} : {type_str(f.ret)} =\n  {print_expr(f.body)}")
+        # Half the helpers leave their int parameters for inference to find.
+        open_int = f.kind != "entry" and int(re.sub(r"\D", "", f.name) or 0) % 2
+        ps = " ".join(f"({n} : {chr(39) + n if open_int and t == 'int' else type_str(t)})"
+                      for n, t in f.params) or "()"
+        body = print_expr(f.body)
+        if spelling(f.name + body, 4) == 1:
+            args = [f"({type_str(t)})" for _, t in f.params] or ["unit"]
+            typ = " -> ".join(args + [f"({type_str(f.ret)})"])
+            names = " ".join(n for n, _ in f.params) or "()"
+            out.append(f"let rec {f.name} : {typ} = fun {names} ->\n  {body}")
+        else:
+            out.append(f"let rec {f.name} {ps} : {type_str(f.ret)} =\n  {body}")
     return "\n".join(out) + "\n"

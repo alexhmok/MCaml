@@ -41,6 +41,8 @@ type kexpr =
   (* KArraySet(a, i, x) *)
   | KArraySet of string * string * string
   | KArrayLen of string * string
+  (* KArrayLit(d, ks, vs) — d := [| ks |], then element i := v for (i, v) in vs *)
+  | KArrayLit of string * int list * (int * string) list
   (* --- Phase B cons-list primitives --- *)
   (* KCons(d, h_vreg, t_vreg) — d := cons(h, t); objpool append. *)
   | KCons of string * string * string
@@ -75,6 +77,8 @@ type kexpr =
   (* KFieldGet(d, c, k) — d := objpool cells[c].f<k>, via the per-index
      obj_f<k> macro getter (3 cmds, hidden $arr_result write). *)
   | KFieldGet of string * string * int
+  (* KFieldSet(c, k, v) — field k of the cell c := v *)
+  | KFieldSet of string * int * string
   (* --- Phase F closure primitives (F2 completion) ---
      A closure value must lower uniformly at knormal time, before F3's
      whole-program escape analysis has run to decide Known vs Escaping
@@ -182,7 +186,8 @@ let register_global_array (name : string) (aid : string) (length : int) : unit =
   Hashtbl.replace global_arr_dims name (length, None)
 
 let reseed_globals () : unit =
-  Hashtbl.iter (fun n a -> Hashtbl.replace arr_env n a) global_arr_env;
+  Hashtbl.iter (fun n a ->
+    if not (Storage.on_heap n) then Hashtbl.replace arr_env n a) global_arr_env;
   Hashtbl.iter (fun n d -> Hashtbl.replace arr_dims n d) global_arr_dims
 
 (* Compile-time environment mapping user-level ref binder names to stable
@@ -205,7 +210,7 @@ let rec seed_refs_expr (e : expr) : unit =
   match e with
   | Let (x, Loc (_, (Ref _ as e1)), e2) -> seed_refs_expr (Let (x, e1, e2))
   | Loc (_, e) -> seed_refs_expr e
-  | Let (x, Ref e1, e2) ->
+  | Let (x, Ref e1, e2) when not (Storage.on_heap x) ->
       Hashtbl.replace ref_env x ("$ref_" ^ x);
       (* value_is_closure's env-lookup arms are empty at prepass time;
          the syntactic arms (Closure literal, TFun-returning call,
@@ -221,7 +226,7 @@ let rec seed_refs_expr (e : expr) : unit =
   | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> ()
   | BinOp (_, a, b) | Let (_, a, b) | Seq (a, b) | Cons (a, b)
-  | RefSet (a, b) | Index1 (a, b) | When (a, b) ->
+  | RefSet (a, b) | Index1 (a, b) | When (a, b) | FieldSet (a, _, b) ->
       seed_refs_expr a; seed_refs_expr b
   | If (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) ->
@@ -235,14 +240,15 @@ let rec seed_refs_expr (e : expr) : unit =
       List.iter (fun (_, body) -> seed_refs_expr body) arms
   | Record fields ->
       List.iter (fun (_, fe) -> seed_refs_expr fe) fields
-  | LetFun _ | Sugar _ | Apply _ -> ()   (* gone since for_lift / desugar *)
+  | LetFun _ | LetAnd _ | Annot _ | Sugar _ | Apply _ ->
+      ()   (* gone since erase / for_lift / desugar *)
 
 let seed_ref_env (program : Ast.program) : unit =
   List.iter (function
     | Ast.Fun (_, _, _, body) -> seed_refs_expr body
     | Ast.Val (_, e) -> seed_refs_expr e
-    | Ast.TypeDecl _ | Ast.RecordDecl _ | Ast.TypeAlias _ | Ast.TypeRec _ ->
-        ()) program
+    | Ast.TypeDecl _ | Ast.RecordDecl _ | Ast.TypeAlias _ | Ast.TypeRec _
+    | Ast.Do _ -> ()) program
 
 (* Is every element of this expression list a constant Int? *)
 let rec all_ints (es : expr list) : int list option =
@@ -347,41 +353,20 @@ let set_result (dest : string option) (assign : kexpr) : kexpr =
    own empty-fields failwith — the two error strings differ. *)
 let record_decl_of_field (f0 : string) =
   let (owner, _, _) = Hashtbl.find Typing.record_fields f0 in
-  Hashtbl.find Typing.record_decls owner
+  snd (Hashtbl.find Typing.record_decls owner)
 
 (* Normalize an expression, writing the result to 'dest' if provided *)
 (* Last source line a KMark was emitted for (MCAML_DEBUG_INFO only);
    reset per function. *)
 let last_mark : Srcloc.t option ref = ref None
 
-(* Shapes the let-rhs arms of [normalize_to] cannot lower. *)
-let check_let_rhs (x : string) (rhs : expr) : unit =
-  match rhs with
-  | Array elems ->
-      (* A matrix's rows must be literals: a named array used as an
-         element is compile-time storage, not a value that can be
-         copied into another literal. *)
-      List.iter (fun e -> match strip_loc e with
-        | Var n when Hashtbl.mem arr_env n ->
-            at_expr e (fun () -> failwith
-              (Printf.sprintf
-                 "array literal element '%s' is itself an array: write \
-                  every row of a matrix literal as an array literal \
-                  `[| ... |]` — a named array cannot be used as a row"
-                 (Srcloc.user_var n)))
-        | _ -> ()) elems
-  | _ -> ()
-
 let region_depth = ref 0
 
 let rec normalize_to (dest : string option) (e : expr) : kexpr =
   match e with
   (* The let-rhs shapes the arms below dispatch on must be seen through
-     their parser Loc wrapper. Errors about the rhs itself are raised
-     here, at its own position; the arms' other errors come from
-     subexpressions, which carry theirs. *)
-  | Let (x, Loc (l, (Ref _ | Array _ as e1)), e2) ->
-      Srcloc.with_loc l (fun () -> check_let_rhs x e1);
+     their parser Loc wrapper. *)
+  | Let (x, Loc (_, (Ref _ | Array _ as e1)), e2) ->
       normalize_to dest (Let (x, e1, e2))
   | Loc (l, e) ->
       Srcloc.with_loc l (fun () ->
@@ -434,13 +419,12 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
        | None -> KUnit)
 
   | Var x when Hashtbl.mem arr_env x ->
-      Srcloc.at_name x @@ fun () ->
       failwith (Printf.sprintf
-        "the array literal '%s' is compile-time storage, not a value: it \
-         can be indexed or passed to an `arr[...]` parameter, but not \
-         aliased, returned, stored or chosen by an `if`. Build the array \
-         with Array.make n x for that"
+        "internal error: the fixed array '%s' is used as a value"
         (Srcloc.user_var x))
+
+  | Var x when Storage.permanent x <> None ->
+      bind_or_unit dest (KInt (Option.get (Storage.permanent x)))
 
   | Var x ->
       bind_or_unit dest (KVar x)
@@ -472,7 +456,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Unit ->
       bind_or_unit dest (KInt 0)
 
-  | Let (x, Ref e1, e2) ->
+  | Let (x, Ref e1, e2) when not (Storage.on_heap x) ->
       (* Allocate a stable ref slot for x. The slot name uses the alpha-
          renamed binder so it is globally unique across the program. *)
       let slot = "$ref_" ^ x in
@@ -481,10 +465,10 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let k2 = normalize_to dest e2 in
       KSeq(k1, k2)
 
-  | Ref _ ->
-      failwith
-        "a ref cell must be bound to a name before it is used: write \
-         `let r = ref e in ...`"
+  (* A ref on the heap is a cell with one field. *)
+  | Ref e ->
+      let (temps, ks) = normalize_each [e] in
+      seq_alloc dest ks (fun d -> KAdtAlloc (d, 0, temps))
 
   (* Phase F (F2 completion), generalized by the §13.12 decision-8
      follow-up: let-binding anything knormal can prove closure-valued —
@@ -502,50 +486,22 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let k2 = normalize_to dest e2 in
       KSeq (k1, k2)
 
-  | Deref (Var r) ->
-      Srcloc.at_name r @@ fun () ->
-      let slot =
-        try Hashtbl.find ref_env r
-        with Not_found ->
-          failwith
-            (Printf.sprintf
-               "!%s: '%s' is not bound by `let %s = ref ... in`; `!` \
-                reads a ref cell through the name it was bound to"
-               (Srcloc.user_var r) (Srcloc.user_var r) (Srcloc.user_var r))
-      in
-      bind_or_unit dest (KVar slot)
+  | Deref (Var r) when Hashtbl.mem ref_env r ->
+      bind_or_unit dest (KVar (Hashtbl.find ref_env r))
 
   | Deref e ->
-      at_expr e @@ fun () ->
-      failwith
-        "`!` can only be applied to a name bound by `let r = ref ... in` \
-         — bind the ref cell first and write `!r`"
+      macro_read dest e (fun d t -> KFieldGet (d, t, 0))
 
-  | RefSet (Var r, v) ->
-      let slot =
-        try Hashtbl.find ref_env r
-        with Not_found ->
-          Srcloc.at_name r @@ fun () ->
-          failwith
-            (Printf.sprintf
-               "%s := ...: '%s' is not bound by `let %s = ref ... in`; \
-                `:=` writes a ref cell through the name it was bound to"
-               (Srcloc.user_var r) (Srcloc.user_var r) (Srcloc.user_var r))
-      in
-      (* Compute v into the slot. Ignore ambient dest — RefSet is unit. *)
-      normalize_to (Some slot) v
+  (* Compute v into the slot. The ambient dest is ignored: unit. *)
+  | RefSet (Var r, v) when Hashtbl.mem ref_env r ->
+      normalize_to (Some (Hashtbl.find ref_env r)) v
 
-  | RefSet (r, _) ->
-      at_expr r @@ fun () ->
-      failwith
-        "the left side of `:=` must be a name bound by `let r = ref ... \
-         in` (or an array element `a.(i)`) — bind the ref cell first and \
-         write `r := v`"
+  | RefSet (r, v) -> field_set r 0 v
 
   | For _ ->
       failwith "internal error: `for` loop survived for_lift"
 
-  | Let (x, Array elems, e2) ->
+  | Let (x, Array elems, e2) when not (Storage.on_heap x) ->
       (* Array-literal-bound-to-name: `let x = [| .. |] in e2`.
          x becomes a compile-time alias for a fresh storage id. No runtime
          scoreboard slot is allocated for x. *)
@@ -555,50 +511,16 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let peel_arr e =
         match Ast.strip_loc e with Array _ as a -> a | _ -> e in
       let elems = List.map peel_arr elems in
-      check_let_rhs x (Array elems);
-      (* Detect matrix literal shape: outer Array of inner Arrays.
-         Flatten row-major. 3D+ is unsupported. *)
-      let is_matrix =
-        match elems with
-        | Array _ :: _ -> true
-        | _ -> false
-      in
       let init_kexpr =
-        if is_matrix then begin
-          (* Matrix literal: each element of `elems` must itself be Array _. *)
-          let rows =
-            List.map
-              (fun row -> match row with
-                 | Array row_elems ->
-                     (* Reject 3D+: row elements must not themselves be Array. *)
-                     List.iter
-                       (fun el -> match Ast.strip_loc el with
-                          | Array _ ->
-                              failwith
-                                "internal error: 3D array literal \
-                                 survived typing"
-                          | _ -> ())
-                       row_elems;
-                     row_elems
-                 | _ ->
-                     (* Mixed matrix/array rows: fall back to treating as 1D
-                        by wrapping — but the plan says outer being Array of
-                        Arrays is the matrix signal. If a non-Array sneaks in,
-                        that's a type error upstream. *)
-                     failwith
-                       "internal error: matrix literal row is not an \
-                        array literal (should be a type error)")
-              elems
-          in
-          let n_rows = List.length rows in
-          let n_cols = match rows with [] -> 0 | r :: _ -> List.length r in
-          Hashtbl.replace arr_dims x (n_rows, Some n_cols);
+        match matrix_rows elems with
+        | Some rows ->
+          Hashtbl.replace arr_dims x
+            (List.length rows, Some (List.length (List.hd rows)));
           emit_arr_lit id (List.concat rows)
-        end else begin
+        | None ->
           let n = List.length elems in
           Hashtbl.replace arr_dims x (n, None);
           emit_arr_lit id elems
-        end
       in
       Hashtbl.replace arr_env x id;
       let k_body = normalize_to dest e2 in
@@ -623,14 +545,20 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Seq (e1, e2) ->
       KSeq(normalize_to None e1, normalize_to dest e2)
 
-  | Array _ ->
-      (* Bare array literal used as an expression (not `let x = [|..|]`).
-         Not supported in Milestone 1 — arrays aren't first-class. *)
-      failwith
-        "an array literal must be bound with let (`let a = [| ... |] \
-         in ...`): arrays are compile-time storage, not values, so they \
-         cannot be returned, passed inline or used inside an expression \
-         — bind it first and pass or index the name"
+  (* An array literal as a value. *)
+  | Array elems ->
+      let known = List.map constant elems in
+      let dyn =
+        List.concat (List.mapi (fun i (e, k) ->
+          if k = None then [ (i, e) ] else []) (List.combine elems known)) in
+      let (temps, ks) = normalize_each (List.map snd dyn) in
+      seq_alloc dest ks (fun d ->
+        KArrayLit (d, List.map (Option.value ~default:0) known,
+                   List.map2 (fun (i, _) t -> (i, t)) dyn temps))
+
+  | FieldSet (r, f, v) ->
+      let (_, k, _) = Hashtbl.find Typing.record_fields f in
+      field_set r k v
 
   | Index1 (row, j) when matrix_row row <> None ->
       let (base, i) = Option.get (matrix_row row) in
@@ -694,6 +622,11 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       let (n, _) = Hashtbl.find arr_dims (Option.get (static_array a)) in
       bind_or_unit dest (KInt n)
 
+  | App ("Array.length", [row]) when matrix_row row <> None ->
+      let (m, i) = Option.get (matrix_row row) in
+      let cols = matrix_cols "Array.length" (Option.get (static_array m)) in
+      KSeq (normalize_to None i, bind_or_unit dest (KInt cols))
+
   | App ("Array.length", [a]) ->
       let t = new_temp () in
       seq_alloc dest [normalize_to (Some t) a] (fun d -> KArrayLen (d, t))
@@ -701,11 +634,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | App ("Array.make", [n; v]) ->
       let constant =
         match strip_loc n, strip_loc v with
-        | Int n, ((Int _ | Bool _ | Float _ | Nil) as v)
+        | Int n, v
           when n >= 0 && n <= max_literal_array ->
-            (match normalize_to (Some "") v with
-             | KLet (_, KInt k, KUnit) -> Some (n, k)
-             | _ -> None)
+            Option.map (fun k -> (n, k)) (constant v)
         | _ -> None in
       (match constant with
        | Some (n, k) -> seq_alloc dest [] (fun d -> KArrayConst (d, n, k))
@@ -758,7 +689,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      defensive correctness; a loud failure here means for_lift missed
      a case, which is itself a bug worth surfacing loudly. *)
   | When _ -> failwith "internal error: `when` outside a match arm"
-  | LetFun _ | Sugar _ | Apply _ ->
+  | LetFun _ | LetAnd _ | Annot _ | Sugar _ | Apply _ ->
       failwith "internal error: local function or surface syntax reached knormal"
   | Lambda (_, _) ->
       failwith "internal error: raw Lambda reached knormal — for_lift \
@@ -771,42 +702,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      reaches codegen_cfg's loud F5-deferred stub. Mirrors the Cons
      arm: every captured expr is normalized into a temp regardless of
      dest (so nested side effects still evaluate), the allocation
-     itself is dropped when dest is None (pure expression).
-
-     Defensive: a captured free variable bound in [arr_env] is a
-     compile-time-only static-array/matrix storage id, NOT a real
-     scoreboard scalar — normalizing it here as an ordinary value would
-     silently read a nonexistent vreg (garbage/0). Ordinary call
-     arguments have a real fix for this (the [Var name when
-     Hashtbl.mem arr_env name] arm in the generic [App] case below,
-     which emits a "#arr:<aid>" pseudo-arg that Monomorphize.run
-     consumes to clone a specialized callee). Closures have no
-     equivalent: [IClosureMake] constructs a value once and the
-     resulting closure is later invoked indirectly through F5's
-     apply-dispatch runtime, which has no per-call-site knowledge of
-     which array shape to specialize against — the monomorphization
-     model this compiler uses is fundamentally call-site-driven and
-     doesn't extend to closures's single, uniform runtime
-     representation. Rather than silently emit a call to a helper that
-     Monomorphize can never find a call site to clone (which is exactly
-     what happened before this check existed: the helper became a
-     permanent [is_template] orphan, never emitted, while the caller
-     still referenced it by name), fail loudly here — same posture as
-     the HOF-factory-return/ref-then-call diagnostic in the generic
-     [App] arm below. *)
+     itself is dropped when dest is None (pure expression). *)
   | Closure (fname, captured_exprs) ->
-      List.iter (fun e -> match e with
-        | Var name when Hashtbl.mem arr_env name ->
-            let u = Srcloc.user_var name in
-            Srcloc.at_name name @@ fun () ->
-            failwith (Printf.sprintf
-              "a lambda in '%s' uses the array '%s' from its \
-               surroundings, but lambdas cannot capture static arrays or \
-               matrices; pass '%s' as an explicit argument to a named \
-               helper function instead"
-              (Srcloc.user_fun fname) u u)
-        | _ -> ()
-      ) captured_exprs;
       let (temps, ks) = normalize_each captured_exprs in
       seq_alloc dest ks (fun d -> KClosureMake (d, fname, temps))
 
@@ -984,6 +881,21 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
    future peephole B7 documented for is_nil. *)
 (* ---- shared arm shapes that recurse into [normalize_to] ---- *)
 
+(* The score that [e] always is, if that is plain to see. *)
+and constant (e : expr) : int option =
+  match strip_loc e with
+  | (Int _ | Bool _ | Float _ | Nil) as e ->
+      (match normalize_to (Some "") e with
+       | KLet (_, KInt k, KUnit) -> Some k
+       | _ -> None)
+  | _ -> None
+
+(* Field [k] of the cell [c] := [v]. *)
+and field_set c k v =
+  let (temps, ks) = normalize_each [c; v] in
+  List.fold_right (fun k acc -> KSeq (k, acc)) ks
+    (KFieldSet (List.nth temps 0, k, List.nth temps 1))
+
 (* `m.(i).(j)` of a matrix: one flat index, i * columns + j. *)
 and matrix_get dest base i j =
   let (name, id) = resolve_arr_base "m.(i).(j)" base in
@@ -1143,7 +1055,7 @@ and compile_match (dest : string option) (occs : string list)
        test. *)
     | Ast.PInt _ | Ast.PCtor _ | Ast.PNil | Ast.PCons _
     | Ast.PTuple _ | Ast.PRecord _ -> false
-    | Ast.POr _ | Ast.PAs _ -> assert false
+    | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false
   in
   (* `p as x` binds x to the column's occurrence and leaves p. *)
   let rows =
@@ -1467,7 +1379,7 @@ and compile_match (dest : string option) (occs : string list)
            KLet (t_c, KInt (-1),
              KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
                KIf (t_b, then_k, else_k)))
-       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ -> assert false)
+       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false)
 
 (* Shared tail of the three component-unfolding columns (PCtor fields,
    PTuple, PRecord — always-complete signatures whose components unfold

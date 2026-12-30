@@ -73,10 +73,6 @@ REJECTS = [
     ("occurs_check_actionable",
      "let f x = if true then x else (x, 1)\n",
      "occurs check failed"),
-    ("tvar_uniform_restriction_static_array",
-     "let f x = (x, 0)\n"
-     "let main () = let a = [| 1; 2 |] in let p = f a in 0\n",
-     "cannot infer a polymorphic type for a static array value"),
     ("float_star_rejected",
      "let f (x : float) = x * 2.0\n",
      "int-only; use `+.`/`-.`/`*.`/`/.` for float arithmetic"),
@@ -93,12 +89,6 @@ REJECTS = [
      "let f l = match l with [] -> 0 | _ :: _ -> 1 | _ -> 2\n"
      "let main () = f []\n",
      "unreachable"),
-    ("poly_use_before_decl",
-     "let c1 () = if pid true then 1 else 0\n"
-     "let c2 () = pid 3\n"
-     "let pid x = x\n"
-     "let main () = c1 () + c2 ()\n",
-     "App pid: arg type mismatch"),
     ("bool_comparison_rejected",
      "let main () = if true < false then 1 else 0\n",
      "Type mismatch in binary operation"),
@@ -151,7 +141,7 @@ def main() -> int:
                   and not f.startswith(fn + "__for")
                   and not f.startswith(fn + "__arm")  # MCAML_OUTLINE_ARMS
                   and f != fn + "__body.mcfunction"  # LICM preheader split
-                  # tick_guard yield path (of the loop file itself or of
+                  # yield path (of the loop file itself or of
                   # its __body after a preheader split)
                   and f not in (fn + "__yield.mcfunction",
                                 fn + "__body__yield.mcfunction")

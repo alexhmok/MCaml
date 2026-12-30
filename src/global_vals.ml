@@ -17,7 +17,7 @@ let collect program : (string * typ * int list) list =
   let globals : (string * typ * int list) list =
     List.filter_map (fun d ->
       match (match d with
-             | Val (n, e) -> Val (n, Ast.strip_loc e)
+             | Val (n, e) -> Val (n, Ast.strip_loc (Erase.expr e))
              | d -> d) with
       | Val (name, Array elems) ->
           (* Infer element type from the literals: if any element is
@@ -54,7 +54,18 @@ let collect program : (string * typ * int list) list =
                       float literal — computed elements are not \
                       supported in a top-level val" name)
           ) elems in
-          Some (name, TArrStatic (elt_ty, List.length ints), ints)
+          let ty = TArrStatic (elt_ty, List.length ints) in
+          let rec annotated e =
+            match e with
+            | Loc (_, e) -> annotated e
+            | Annot (e, t) ->
+                Srcloc.at_name name (fun () ->
+                  Typing_unify.unify_msg ty t (Printf.sprintf
+                    "'%s' does not have the type it is given" name));
+                annotated e
+            | _ -> () in
+          (match d with Val (_, e) -> annotated e | _ -> ());
+          Some (name, ty, ints)
       | Val (name, _) ->
           Srcloc.at_name name @@ fun () ->
           failwith
@@ -62,7 +73,7 @@ let collect program : (string * typ * int list) list =
                "global val '%s': a top-level val must be an array \
                 literal `[| ... |]` of int or float literals — for any \
                 other value, use a function" name)
-      | Fun _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> None
+      | Do _ | Fun _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> None
     ) program
   in
   List.iter (fun (name, ty, ints) ->

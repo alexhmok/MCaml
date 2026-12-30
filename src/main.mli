@@ -19,7 +19,7 @@ val run_dump_hooks : (string, Cfg.cfg_func) Hashtbl.t -> string list -> unit
 val compute_entry_info :
   (string, Cfg.cfg_func) Hashtbl.t ->
   Closure_layout.t -> bool * (string -> bool)
-val reset_cmds : string list
+val reset_cmds : string list ref
 val append_reset :
   string -> (string * string list) list -> (string * string list) list
 val has_self_tail : Cfg.cfg_func -> bool
@@ -35,7 +35,7 @@ val emit_functions :
   is_public_entry:(string -> bool) ->
   (string * string list) list * (string * int) list
 val globals_init_files :
-  (string * 'a * int list) list -> (string * string list) list
+  main:bool -> permanent:string list -> (string * 'a * int list) list -> (string * string list) list
 val apply_dispatch_files :
   ?live:(string -> bool) -> Closure_layout.t -> (string * string list) list
 val split_and_guard :

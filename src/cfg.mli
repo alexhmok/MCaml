@@ -25,12 +25,14 @@ type instr =
   | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
   | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
   | IArrayLen       of vreg * vreg                     (* d := length of a *)
+  | IArrayLit       of vreg * int list * (int * vreg) list
   | ICons of vreg * vreg * vreg
   | IHead of vreg * vreg
   | ITail of vreg * vreg
   | IAdtAlloc of vreg * int * vreg list
   | ITagGet of vreg * vreg
   | IFieldGet of vreg * vreg * int
+  | IFieldSet of vreg * int * vreg
   | IRegionEnter of int
   | IRegionExit of int * vreg option * Ast.typ
   | IClosureMake of vreg * string * vreg list

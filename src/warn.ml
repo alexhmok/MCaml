@@ -126,6 +126,17 @@ let check_names (program : program) : t list =
         List.fold_left (fun acc u ->
           S.union acc (if recursive then S.diff u (S.of_list names) else u))
           ub bodies
+    | LetAnd (bs, b) ->
+        let xs = List.concat_map (function
+          | BPat (p, _) -> pattern_binders p
+          | BFun (n, _, _, _) -> [n]) bs in
+        List.fold_left (fun u b ->
+          S.union u
+            (match b with
+             | BPat (_, e) -> go scope e
+             | BFun (_, ps, _, b) ->
+                 bind (Some Unused_parameter) scope (List.map fst ps) b))
+          (bind (Some Unused_variable) scope xs b) bs
     | Sugar (Downto (i, hi, lo, b)) ->
         let u = S.union (go scope hi) (go scope lo) in
         S.union u (bind None scope [i] b)
@@ -140,7 +151,7 @@ let check_names (program : program) : t list =
   List.iter (function
     | Fun (_, ps, _, b) ->
         ignore (bind (Some Unused_parameter) S.empty (List.map fst ps) b)
-    | Val (_, e) -> ignore (go S.empty e)
+    | Val (_, e) | Do (_, e) -> ignore (go S.empty e)
     | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()) program;
   !out
 
@@ -169,6 +180,9 @@ let check_definitions ~(entries : string list) (program : program) : t list =
           S.iter visit (mentions b)
       | _ -> () in
     List.iter visit entries;
+    List.iter (function
+      | Do (_, e) -> S.iter visit (mentions e)
+      | _ -> ()) program;
     List.filter_map (fun d ->
       let report what n =
         if Hashtbl.mem seen n || ignored n then None

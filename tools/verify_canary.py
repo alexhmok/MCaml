@@ -45,8 +45,11 @@ SUITES = [
     (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
     (["scripts/tests/test_syntax.mcaml"], "build_syntax", "tools/sim_check_syntax.py"),
     (["scripts/tests/test_ocaml_functions.mcaml"], "build_ocaml_fns", "tools/sim_check_ocaml_functions.py"),
+    (["scripts/tests/test_generic_types.mcaml"], "build_generic_types", "tools/sim_check_generic_types.py"),
     (["scripts/tests/test_closures_in_data.mcaml"], "build_clodata", "tools/sim_check_closures_in_data.py"),
+    (["scripts/tests/test_everyday_syntax.mcaml"], "build_everyday", "tools/sim_check_everyday_syntax.py"),
     (["scripts/tests/test_arrays.mcaml"], "build_arrays", "tools/sim_check_arrays.py"),
+    (["scripts/tests/test_mutable.mcaml"], "build_mutable", "tools/sim_check_mutable.py"),
 ]
 
 
@@ -130,6 +133,82 @@ BROKEN = [
     ("old unit function type", b"type t = { f : () -> int }\n",
      "<stdin>:1:16: write `unit -> t`"),
     ("old ref type", b"let g (r : ref int) = 1\n", "<stdin>:1:12: write `int ref`"),
+    # Everyday OCaml syntax.
+    ("annotation", b"let f () = (1 : bool)\n",
+     "<stdin>:1:12: Type Error: the value does not have the type it is given (got int, expected bool)"),
+    ("let annotation", b"let f () =\n  let x : bool = 1 in x\n",
+     "<stdin>:2:3: Type Error: the value does not have the type it is given"),
+    ("pattern annotation", b"let f () =\n  let (a : int), (b : bool) = 1, 2 in a\n",
+     "<stdin>:2:3: Type Error: the value does not have the type its pattern is given"),
+    ("top-level annotation", b"let a : arr[int, 3] = [| 1; 2 |]\n",
+     "<stdin>:1:5: Type Error: 'a' does not have the type it is given"),
+    ("annotation with an unknown type", b"let f x =\n  let y : foo = x in y\n",
+     "<stdin>:2:3: Type Error: unknown type 'foo'"),
+    ("annotations sharing a type variable", b"let f () =\n  let a = (1 : 'a) in (true : 'a)\n",
+     "<stdin>:2:23: Type Error: the value does not have the type it is given"),
+    ("not of an int", b"let f x = 1 + 2\nlet g () = not 1\n",
+     "<stdin>:2:12: Type Error: not: arg must be bool"),
+    ("mod of a bool", b"let f x = x mod true\n",
+     "<stdin>:1:13: Type Error: Type mismatch in binary operation"),
+    ("<> of two types", b"let f x = 1 <> true\n",
+     "<stdin>:1:13: Type Error: Type mismatch in binary operation"),
+    ("@@ without a function", b"let f x = 1 @@ x\n",
+     "<stdin>:1:13: Type Error: too many arguments"),
+    ("mod is a keyword", b"let mod = 1\n", "<stdin>:1:5: Parser Error"),
+    ("let () of an int", b"let f () =\n  let () = 3 in 1\n",
+     "<stdin>:2:3: Type Error: this must be of type unit (got int"),
+    ("top-level let () of an int", b"let f () = 1\nlet () = f ()\n",
+     "<stdin>:2:10: Type Error: this must be of type unit (got int"),
+    ("top-level pattern", b"let f () = 1\nlet (a, b) = (1, 2)\n",
+     "<stdin>:2:5: a definition binds one name"),
+    ("let and, not recursive", b"let f () =\n  let a = 1 and b = a in b\n",
+     "<stdin>:2:21: Type Error: Undefined variable: a"),
+    ("let and, same name", b"let f () =\n  let x = 1 and y = 2 and x = 3 in x\n",
+     "<stdin>:2:27: 'x' is bound twice in the same `let .. and ..`"),
+    ("top-level let and, same name", b"let a = [| 1 |]\nand a = [| 2 |]\n",
+     "<stdin>:2:5: 'a' is bound twice in the same `let .. and ..`"),
+    ("refutable let", b"let f l =\n  let h :: t = l in h\n",
+     "<stdin>:2:3: Type Error: match is not exhaustive"),
+    ("_ first in a record pattern", b"type p = { x : int; y : int }\nlet f { _; x } = x\n",
+     "<stdin>:2:9: `_` comes last in a record pattern"),
+    ("short field without a variable", b"type p = { x : int; y : int }\nlet f x = { x; y }\n",
+     "<stdin>:2:16: Type Error: Undefined variable: y"),
+    ("assert of an int", b"let f x =\n  assert (x + 1); 2\n",
+     "<stdin>:2:13: Type Error: If condition must be Bool"),
+    ("assert is unit", b"let f x : int =\n  assert (x > 1)\n",
+     "<stdin>:2:3: Type Error: fun f: declared return type int"),
+    ("list pattern, not exhaustive", b"let f l = match l with [] -> 0 | [x] -> x\n",
+     "<stdin>:1:11: Type Error: match is not exhaustive \u2014 example of an unmatched value: (_ :: (_ :: _))"),
+    ("list pattern, unreachable", b"let f l = match l with [_] -> 0 | [3] -> 1 | _ -> 2\n",
+     "<stdin>:1:11: Type Error: match arm 2"),
+    ("list pattern, element type", b"let f l = match l with [1; None] -> 0 | _ -> 1\n",
+     "<stdin>:1:11: Type Error"),
+    ("operator given a wrong argument", b"let f (x : int) =\n  ( + ) x true\n",
+     "<stdin>:2:3: Type Error: Type mismatch in binary operation"),
+    ("operator given too many arguments", b"let f x =\n  ( + ) 1 2 3\n",
+     "<stdin>:2:3: Type Error: too many arguments"),
+    ("operator of the wrong type", b"let h g = g 1\nlet f () = h ( && )\n",
+     "<stdin>:2:14: Type Error: App h: arg type mismatch"),
+    ("let rec of a value", b"let rec f = 3\n",
+     "<stdin>:1:9: `let rec` defines functions: write `let rec f x = ..`"),
+    ("local let rec of a value", b"let g () =\n  let rec f = 3 in f\n",
+     "<stdin>:2:11: `let rec` defines functions"),
+    ("let f = fun without rec", b"let f = fun x -> f x\n",
+     "<stdin>:1:18: 'f' is used in its own definition: write `let rec f`"),
+    ("let f = fun, result type", b"let f : int -> bool = fun x -> x\n",
+     "<stdin>:1:32: Type Error: fun f: declared return type bool"),
+    ("let f = fun, no function type", b"let f : int = fun x -> x\n",
+     "<stdin>:1:5: Type Error: the value is a function, but the type given to it is not"),
+    ("let f = fun, too many parameters", b"let f : int -> int = fun x y -> x\n",
+     "<stdin>:1:5: Type Error: the function takes more arguments than the type"),
+    ("let f = fun, parameter type", b"let f : int -> int = fun (x : bool) -> 1\n",
+     "<stdin>:1:27: Type Error: this parameter has another type"),
+    ("fun as an argument", b"let f x = x\nlet g y = f fun x -> x\n",
+     "<stdin>:2:13: a `fun` given as an argument needs parentheses"),
+    ("comment left open", b"let f x = x\n(* a (* b *)\n",
+     "<stdin>:2:1: Lexer: Comment not terminated"),
+    ("string left open in a comment", b"let f x = x\n(* a \" *)\n",
+     "<stdin>:2:1: Lexer: Comment not terminated: a string inside it"),
     # OCaml surface syntax (desugar.ml) and local functions.
     ("guard not counted", b"let f (x : int) : int =\n  match x with n when n > 0 -> 1\n",
      "<stdin>:2:3: Type Error: match is not exhaustive"),
@@ -163,9 +242,6 @@ BROKEN = [
      "<stdin>:2:24: 'a' is defined twice"),
     ("local function not recursive", b"let f (x : int) : int =\n  let g a = g a in g x\n",
      "<stdin>:2:13: Type Error: unbound function 'g'"),
-    ("local function and a static array", b"let ap (g : int -> int) : int = g 1\n"
-     b"let f (x : int) : int =\n  let a = [| 1; 2 |] in\n  let g i = a.(i) in ap g\n",
-     "lambdas cannot capture static arrays"),
     # 1a: a variable is reported where it is written, an argument or
     # condition of the wrong type at itself, not at the enclosing call.
     ("undefined variable", b"let f (x : int) : int =\n  x + 2 * (3 + bb)\n",
@@ -210,13 +286,60 @@ BROKEN = [
     ("bracket index", b"let f (a : int array) : int =\n  a[0]\n",
      "<stdin>:2:3: Type Error: 'a' is an array: an element is written a.(i)"),
     ("element assigned with :=", b"let f (a : int array) : unit =\n  a.(0) := 1\n",
-     "<stdin>:2:9: an array element is written with a.(i) <- v"),
+     "<stdin>:2:9: Type Error: an array element is written with a.(i) <- v"),
     ("ref assigned with <-", b"let f () : int =\n  let r = ref 1 in r <- 2; !r\n",
-     "<stdin>:2:22: only an array element can stand left of `<-`"),
+     "<stdin>:2:22: only an array element (a.(i) <- v) or a record field"),
     ("array element type", b"let f (a : int array) : unit =\n  a.(0) <- true\n",
      "<stdin>:2:9: Type Error: a.(i) <- v: value type does not match"),
-    ("array of units", b"let f () : int =\n  let a = Array.make 2 () in 0\n",
-     "Type Error: Array.make: an array cannot hold a unit"),
+    # Arrays with generic types, annotations and local functions.
+    ("array function as a value", b"let f () =\n  let g = Array.length in 1\n",
+     "<stdin>:2:11: Type Error: Array.length is built in, not a value: write `fun a -> Array.length a`"),
+    ("array function as a constructor", b"type t = Array.make of int\n",
+     "<stdin>:1:6: Type Error: type t: constructor 'Array.make' must be Capitalized"),
+    ("value restriction on an array in a lambda",
+     b"let g () =\n  let a = Array.make 1 [] in\n  let put = fun x -> a.(0) <- [x] in\n"
+     b"  put 1; put true\n",
+     "<stdin>:4:10: Type Error: App put: argument type mismatch (got bool, expected int)"),
+    ("value restriction on an array in a local function",
+     b"let g () =\n  let a = Array.make 1 [] in\n  let put x = a.(0) <- [x] in\n"
+     b"  put 1; put true\n",
+     "<stdin>:4:10: Type Error: App put: arg type mismatch (cannot unify bool with int)"),
+    ("value restriction on an array filled in a loop",
+     b"let g () =\n  let a = Array.make 1 [] in\n  for i = 0 to 1 do a.(0) <- [i] done;\n"
+     b"  a.(0) <- [true]\n",
+     "<stdin>:4:12: Type Error: a.(i) <- v: value type does not match element type "
+     "(got bool list, expected int list)"),
+    ("value restriction on an array in a generic record",
+     b"type 'a box = { v : 'a; n : int }\nlet g () =\n"
+     b"  let b = { v = Array.make 1 []; n = 1 } in\n  b.v.(0) <- [1]; b.v.(0) <- [true]\n",
+     "<stdin>:4:30: Type Error: a.(i) <- v: value type does not match element type"),
+    ("value restriction on an array and an annotation",
+     b"let g () =\n  let n = 1 and (a : 'a list array) = Array.make 1 [] in\n"
+     b"  a.(0) <- [1]; a.(0) <- [n > 0]\n",
+     "<stdin>:3:26: Type Error: a.(i) <- v: value type does not match element type"),
+    ("region stores through an annotation",
+     b"let g () =\n  let a : int list array = Array.make 1 [] in\n"
+     b"  region (fun () -> (a : int list array).(0) <- [1]; 1)\n",
+     "<stdin>:3:46: this region stores a heap value"),
+    ("region stores in an array of a generic record",
+     b"type 'a box = { v : 'a array; n : int }\nlet g (b : int list box) =\n"
+     b"  region (fun () -> b.v.(0) <- [1]; 1)\n",
+     "<stdin>:3:29: this region stores a heap value"),
+    ("region stores in a loop",
+     b"let g () =\n  let a = Array.make 1 [] in\n"
+     b"  region (fun () -> for i = 0 to 2 do a.(0) <- [i] done; 1)\n",
+     "<stdin>:3:45: code run in a region stores a heap value"),
+    ("region calls a polymorphic local function that stores",
+     b"let g () =\n  let n = 1 in\n  let put a x = let _ = n in a.(0) <- x in\n"
+     b"  let a = Array.make 1 [] in put (Array.make 1 0) 1; put a [1];\n"
+     b"  region (fun () -> put a [2]; 1)\n",
+     "<stdin>:3:36: code run in a region stores a heap value"),
+    ("region at the top level",
+     b"let a = [| 1 |]\nlet () =\n  let r = ref [] in\n  region (fun () -> r := [a.(0)])\n",
+     "<stdin>:4:23: this region stores a heap value"),
+    ("region result: array of units",
+     b"let g () = region (fun () -> Array.make 1 ())\n",
+     "cannot return a value of type unit array"),
     ("array index type", b"let f (a : int array) : int =\n  a.(true)\n",
      "<stdin>:2:4: Type Error: array index must be int"),
     ("index of an int", b"let f (a : int) : int =\n  a.(0)\n",
@@ -225,9 +348,6 @@ BROKEN = [
      "<stdin>:2:17: Type Error: builtin Array.make expects 2 argument(s), got 1"),
     ("unknown array function", b"let f (a : int array) : int =\n  Array.nope a\n",
      "<stdin>:2:3: Type Error: unbound function 'Array.nope'"),
-    ("matrix row", b"let f () : int =\n  let m = [| [| 1 |]; [| 2 |] |] in\n"
-     b"  let r = m.(0) in 0\n",
-     "<stdin>:3:11: Type Error: a matrix element is m.(i).(j)"),
     ("list kept past its region by a ref",
      b"let f () : int =\n  let r = ref [1] in\n"
      b"  let x = region (fun () -> (r := [2]; 1)) in head !r + x\n",
@@ -248,29 +368,9 @@ BROKEN = [
      b"let f () : int =\n  let g = mk () in\n"
      b"  region (fun () -> (let h = mk () in g.put [4]; 1))\n",
      "<stdin>:4:39: code run in a region stores a heap value"),
-    ("array alias", b"let f () : int =\n  let a = [| 1; 2 |] in let b = a in "
-     b"b.(0)\n",
-     "<stdin>:2:33: the array literal 'a' is compile-time storage, not a "
-     "value"),
-    ("unnamed array index",
-     b"let f () : int = let a = [| 1 |] in (if true then a else a).(0)\n",
-     "<stdin>:1:51: the array literal 'a' is compile-time storage"),
     ("array literal returned",
      b"let g () : arr[int, 2] = [| 1; 2 |]\nlet f () : int = 0\n",
-     "<stdin>:1:26: an array literal must be bound with let"),
-    ("lambda captures array",
-     b"let f () : int =\n  let a = [| 1; 2 |] in\n"
-     b"  let g = fun (i : int) -> a.(i) in g 0\n",
-     "<stdin>:3:28: a lambda in 'f' uses the array 'a' from its "
-     "surroundings"),
-    ("deref non-name",
-     b"let f () : int = let r = ref 1 in !(if true then r else r)\n",
-     "<stdin>:1:37: `!` can only be applied to a name bound by"),
-    ("assign non-name",
-     b"let f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
-     "the left side of `:=` must be a name bound by"),
-    ("unbound ref literal", b"let f () : int = (ref 1; 0)\n",
-     "a ref cell must be bound to a name before it is used"),
+     "<stdin>:1:26: Type Error: fun g: declared return type arr[int, 2]"),
     ("region returns ADT",
      b"type t = A of int\nlet f () : int =\n"
      b"  let x = region (fun () -> A 1) in 0\n",
@@ -301,16 +401,6 @@ BROKEN = [
      b"g ()\n",
      "in function 'f': region (fun () -> ...) cannot appear inside a "
      "loop body, a lambda or a local function"),
-    ("named array as matrix row",
-     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n",
-     "<stdin>:1:48: array literal element 's' is itself an array"),
-    ("named array as second matrix row",
-     b"let f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
-     "<stdin>:1:57: array literal element 'r' is itself an array"),
-    ("user name containing __",
-     b"let foo__bar (x : int) : int =\n  let a = [| 1 |] in "
-     b"let g = fun (i : int) -> a.(i) in g 0\n",
-     "<stdin>:2:47: a lambda in 'foo__bar' uses the array 'a'"),
     # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
     # parameter is typed by HM, not as `int`. These compiled before: the
     # call's result (really bool) was used as an int.
@@ -335,16 +425,68 @@ BROKEN = [
      b"let main () : int = ap (fun (y : int) -> y + 1) 3\n",
      "<stdin>:2:44: Type Error: this lambda (in 'main') returns int, but "
      "where it is used a function returning bool is expected"),
-    # Known limit (CLAUDE.md, typing): a HOF param captured by a FOR
-    # loop keeps its parent monomorphic in it (for bodies are not typed
-    # on their own; the param is constrained only through call sites).
-    # Pinned so a fix shows up here. Lambdas do not have this limit.
-    ("HOF param captured by a for loop is monomorphic",
-     b"let cntp f x (n : int) : int =\n  let r = ref 0 in\n"
-     b"  for i = 0 to n do if f x then r := !r + 1 else () done; !r\n"
-     b"let main () : int =\n  cntp (fun (y : int) -> y > 1) 5 3\n"
-     b"  + 10 * cntp (fun (b : bool) -> b) true 2\n",
-     "<stdin>:6:16: Type Error: App cntp: arg type mismatch"),
+    # Type variables, generic records, generalization.
+    ("type variable solved by the body", b"let f (x : 'a) = x + 1\nlet g () = f true\n",
+     "<stdin>:2:12: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
+    ("one type variable, two types", b"let f (x : 'k) (y : 'k) : 'k = x\nlet g () = f 1 true\n",
+     "<stdin>:2:12: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
+    ("type variable shared with a local function",
+     b"let g (z : 'a) =\n  let f (x : 'a) = x in\n  if f true then f 1 else 0\n",
+     "<stdin>:3:18: Type Error: App f: arg type mismatch (cannot unify int with bool)"),
+    ("type variable shown by its name", b"let f (x : 'elt list) : 'elt = x\n",
+     "<stdin>:1:32: Type Error: occurs check failed: the type variable 'elt occurs inside 'elt list"),
+    ("undeclared type variable in a record", b"type t = { n : int; v : 'a }\n",
+     "<stdin>:1:6: Type Error: unbound type variable 'a"),
+    ("undeclared type variable in a generic record", b"type 'a t = { v : 'a; w : 'b }\n",
+     "<stdin>:1:9: Type Error: unbound type variable 'b"),
+    ("duplicate record parameter", b"type ('a, 'a) t = { v : 'a }\n",
+     "<stdin>:1:15: Type Error: duplicate type parameter 'a in declaration of t"),
+    ("generic record without its argument",
+     b"type 'a box = { v : 'a }\nlet f (b : box) = 1\n",
+     "<stdin>:2:5: Type Error: type box expects 1 type argument(s), got 0"),
+    ("generic record with too many arguments",
+     b"type 'a box = { v : 'a }\ntype t = { b : (int, bool) box }\n",
+     "<stdin>:2:6: Type Error: type box expects 1 type argument(s), got 2"),
+    ("generic record field type",
+     b"type 'a box = { v : 'a }\nlet f b = b.v + 1\nlet g () = f { v = true }\n",
+     "<stdin>:3:14: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
+    ("generic record fields that disagree",
+     b"type 'a two = { a : 'a; b : 'a }\nlet f () = { a = 1; b = true }\n",
+     "<stdin>:2:12: Type Error: record type two: field b type mismatch (got bool, expected int)"),
+    ("update that changes a type needs every field of it",
+     b"type 'a two = { a : 'a; b : 'a; n : int }\n"
+     b"let f (r : int two) = { r with a = true }\n",
+     "<stdin>:2:23: Type Error: record type two: field b type mismatch (got int, expected bool)"),
+    ("value restriction on a ref",
+     b"let f () =\n  let r = ref [] in\n  r := [1];\n  r := [true]\n",
+     "<stdin>:4:5: Type Error: ref := value type mismatch (ref holds: int list, value is: bool list)"),
+    ("value restriction on a function made by a call",
+     b"let pick () = fun x -> x\n"
+     b"let g () =\n  let f = pick () in\n  if f true then f 1 else 0\n",
+     "<stdin>:4:18: Type Error: App f: argument type mismatch (got int, expected bool)"),
+    ("value restriction on a ref in a closure",
+     b"let g () =\n  let r = ref [] in\n  let add = fun x -> r := x :: !r in\n"
+     b"  add 1; add true\n",
+     "<stdin>:4:10: Type Error: App add: argument type mismatch (got bool, expected int)"),
+    ("value restriction on a ref in a local function",
+     b"let g () =\n  let r = ref [] in\n  let add x = r := x :: !r in\n"
+     b"  add 1; add true\n",
+     "<stdin>:4:10: Type Error: App add: arg type mismatch (cannot unify bool with int)"),
+    ("captured parameter stays monomorphic",
+     b"let g h =\n  let k = fun x -> h x in\n  if k true then k 1 else 0\n",
+     "<stdin>:3:18: Type Error: App k: argument type mismatch (got int, expected bool)"),
+    ("recursion inside a lambda is monomorphic",
+     b"let rec f x n =\n  let g = fun y -> (if n > 0 then f true 0 else 0) + x in g 1\n",
+     "<stdin>:2:52: Type Error: Type mismatch in binary operation"),
+    ("loop bodies are typed",
+     b"let f () =\n  let r = ref 1 in\n  for i = 0 to 3 do r := true done;\n  !r\n",
+     "<stdin>:3:23: Type Error: ref := value type mismatch (ref holds: int, value is: bool)"),
+    ("undefined variable in a loop",
+     b"let f () =\n  for i = 0 to 3 do nope + i done;\n  1\n",
+     "<stdin>:2:21: Type Error: Undefined variable: nope"),
+    ("loops constrain the parameters they capture",
+     b"let f x = for i = 0 to 2 do let _ = x + i in () done; x\nlet g () = f true\n",
+     "<stdin>:2:12: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
     ("calling a non-function local",
      b"let f () : int = let x = 1 in x 2\n",
      "<stdin>:1:31: Type Error: 'x' is not a function, it has type int"),
@@ -364,13 +506,13 @@ BROKEN = [
       "<stdin>:7:13: Type Error: Type mismatch",
       "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
     ("errors in several defs after typing",
-     b"let f () : int = let a = [| 1; 2 |] in let b = a in b.(0)\n"
-     b"let g () : int = let r = ref 1 in !(if true then r else r)\n"
+     b"let f () : int = to_int 40000.0\n"
+     b"let g () : int =\n  let r = ref 50000.0 in to_int !r\n"
      b"let h () : int = 1\n"
      b"let k (n : int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
-     ["<stdin>:1:48: the array literal 'a' is compile-time storage",
-      "<stdin>:2:37: `!` can only be applied to a name",
-      "<stdin>:5:15: float literal 100000 is out of range"]),
+     ["<stdin>:1:18: float literal 40000 is out of range",
+      "<stdin>:3:3: float literal 50000 is out of range",
+      "<stdin>:6:15: float literal 100000 is out of range"]),
     ("no follow-on through a forward call",
      b"let a x = b x\n"
      b"let b y = let z = y + 1 in if y then 1 else 2\n"
@@ -390,8 +532,8 @@ BROKEN = [
      ["<stdin>:2:8: Type Error: Type mismatch"]),
     ("lifted helper error before parent error",
      b"let f (n : int) : int =\n  for i = 0 to n do\n"
-     b"    let a = [| 1 |] in let b = a in b.(0); ()\n"
-     b"  done; let r = ref 1 in !(if true then r else r)\n",
+     b"    let a = [| 40000.0 |] in a.(0); ()\n"
+     b"  done; to_int 50000.0\n",
      ["<stdin>:3:"]),
     ("user names containing __ are separate functions",
      b"let foo (x : int) : int = x + true\n"
@@ -409,6 +551,62 @@ BROKEN = [
      b"let g (p : int * int) : int = let (b, b) = p in b\n",
      ["<stdin>:1:39: pattern binds variable 'a' more than once",
       "<stdin>:2:39: pattern binds variable 'b' more than once"]),
+    # Refs, mutable fields and array literals as values.
+    ("field not mutable", b"type t = { mutable a : int; b : int }\nlet f (r : t) =\n  r.b <- 1\n",
+     "<stdin>:3:7: Type Error: field b of record type t cannot be changed: declare it `mutable b : ...`"),
+    ("field of the wrong type", b"type t = { mutable a : int }\nlet f (r : t) =\n  r.a <- true\n",
+     "<stdin>:3:7: Type Error: record type t: field a type mismatch (got bool, expected int)"),
+    ("unknown field assigned", b"type t = { mutable a : int }\nlet f (r : t) =\n  r.z <- 1\n",
+     "<stdin>:3:7: Type Error: unknown record field z"),
+    ("field of an int assigned", b"type t = { mutable a : int }\nlet f (r : int) =\n  r.a <- 1\n",
+     "<stdin>:3:7: Type Error"),
+    ("mutable is a keyword", b"let f mutable = 1\n", "<stdin>:1:7: Parser Error"),
+    ("value restriction on a mutable field",
+     b"type 'a t = { mutable a : 'a list }\nlet f () =\n  let r = { a = [] } in\n"
+     b"  r.a <- [1]; r.a <- [true]\n",
+     "<stdin>:4:22: Type Error: record type t: field a type mismatch (got bool list, expected int list)"),
+    ("value restriction on a ref returned by a function",
+     b"let mk () = ref []\nlet f () =\n  let r = mk () in\n  r := [1]; r := [true]\n",
+     "<stdin>:4:15: Type Error: ref := value type mismatch"),
+    ("value restriction on a ref in a tuple",
+     b"let f () =\n  let (r, n) = (ref [], 1) in\n  r := [1]; r := [true]; n\n",
+     "<stdin>:3:15: Type Error: ref := value type mismatch"),
+    ("value restriction on an array literal",
+     b"let f () =\n  let a = [| [] |] in\n  a.(0) <- [1]; a.(0) <- [true]\n",
+     "<stdin>:3:26: Type Error: a.(i) <- v: value type does not match element type"),
+    ("ref parameter of another type", b"let f r = r := !r + 1\nlet g () = f (ref true)\n",
+     "<stdin>:2:15: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
+    ("dereferencing an int", b"let f (x : int) = !x\n",
+     "<stdin>:1:20: Type Error: ! requires a ref (got int"),
+    ("incr of a bool ref", b"let f () = let r = ref true in incr r\n",
+     "<stdin>:1:32: Type Error"),
+    ("array literal of another length",
+     b"let g (a : arr[int, 2]) = a.(0)\nlet f () = g [| 1; 2; 3 |]\n",
+     "<stdin>:2:14: Type Error: App g: arg type mismatch (cannot unify arr[int, 3] with arr[int, 2])"),
+    ("region stores in a mutable field",
+     b"type t = { mutable l : int list }\nlet f () =\n  let r = { l = [] } in\n"
+     b"  region (fun () -> r.l <- [1]; 1)\n",
+     "<stdin>:4:25: this region stores a heap value"),
+    ("region stores a ref in a ref",
+     b"let f () =\n  let r = ref (ref 1) in\n  region (fun () -> r := ref 2; 1)\n",
+     "<stdin>:3:23: this region stores a heap value"),
+    ("region stores an array literal",
+     b"let f () =\n  let r = ref [||] in\n  region (fun () -> r := [| 1 |]; 1)\n",
+     "<stdin>:3:23: this region stores a heap value"),
+    ("region stores through a parameter",
+     b"let put r x = r := x\nlet f () =\n  let r = ref [] in\n"
+     b"  region (fun () -> put r [1]; 1)\n",
+     "<stdin>:1:17: 'put', called from a region, stores a heap value"),
+    ("region stores through an alias",
+     b"let f () =\n  let r = ref [] in\n"
+     b"  region (fun () -> let q = r in q := [1]; 1)\n",
+     "<stdin>:3:36: this region stores a heap value"),
+    ("region stores a matrix row",
+     b"let f () =\n  let m = [| [| 1 |]; [| 2 |] |] in\n"
+     b"  region (fun () -> m.(0) <- [| 3 |]; 1)\n",
+     "<stdin>:3:27: this region stores a heap value"),
+    ("region returns a ref", b"let f () =\n  let r = region (fun () -> ref 1) in !r\n",
+     "cannot return a value of type int ref"),
 ]
 
 # Programs that once reached an `internal error:` (or a crash) although
@@ -419,6 +617,7 @@ NO_INTERNAL = [
      b"let f () : int = (region (fun () -> [1]); 0)\n"),
     ("discarded ADT region",
      b"type t = A of int\nlet f () : int = (region (fun () -> A 1); 0)\n"),
+    ("ref in a statement", b"let f () : int = (ref 1; 0)\n"),
     ("matrix row via alias",
      b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n"),
 ]
@@ -510,11 +709,7 @@ WARNINGS = [
 def check_warnings() -> bool:
     outdir = os.path.join(ROOT, "warnings")
     ok = True
-    legacy = os.environ.get("MCAML_YIELD_UNWIND") == "0"
     for label, src, args, want in WARNINGS:
-        if legacy and any("this command" in w or w.endswith(": this")
-                          for w in want):
-            continue    # follows the scheduler's checkpoints
         for fatal in (False, True):
             wipe(outdir)
             r = subprocess.run(
@@ -705,7 +900,7 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
-    # The scheduler (MCAML_YIELD_UNWIND, default): pauses at every call
+    # The scheduler (yield_unwind.ml): pauses at every call
     # depth resume to the right result (its own builds, tiny budgets).
     # Every tick of a tick-spreading program fits vanilla's stock chain
     # limit, with the right result.

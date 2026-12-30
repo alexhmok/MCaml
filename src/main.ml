@@ -164,21 +164,12 @@ let register_type_decls = Typing.register_types
    language server). *)
 let collect_globals = Global_vals.collect
 
-(* Phase 1a (E4): type every user-written Fun in source order —
-   check bodies against declared/omitted return types and
-   generalize signatures. Synthetic __for helpers are skipped as
-   before (they reference enclosing locals); the tvar refs their
-   params share with the enclosing def get constrained through
-   their call sites during this pass. *)
-let type_user_funs program =
-  ignore (per_def_errors (function
-    | Fun (name, params, ret, body)
-      when not (For_lift.is_synthetic_name name) ->
-        Typing.type_fun_def
-          ~extra_env:(For_lift.ref_captures_of name)
-          name params ret body
-    | _ -> ()
-  ) program)
+(* Phase 1a (E4): type every Fun — check bodies against declared/omitted
+   return types and generalize signatures. *)
+let type_user_funs =
+  Typing_program.run
+    ~each:(fun f ds -> ignore (per_def_errors f ds))
+    ~is_loop:For_lift.is_synthetic_name
 
 (* Phase 1b (E6): zonk every def — residual tvars are bound to TInt
    (§13.10 decision 5) — so knormal and everything below see fully
@@ -190,7 +181,7 @@ let zonk_program program =
     | Fun (name, params, ret, body) ->
         Fun (name,
              List.map (fun (n, t) -> (n, Typing.zonk_default t)) params,
-             Typing.zonk_default ret, body)
+             Typing.zonk_default ret, Erase.expr body)
     | d -> d) program
 
 (* ---- Phase 1c: lower every Fun to a cfg_func ---- *)
@@ -206,7 +197,7 @@ let build_fn_table program
   let fn_order : string list ref = ref [] in
   ignore (per_def_errors (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, _, _, _) ->
         (match Codegen.compile_def_to_cfg def with
          | None -> ()
@@ -334,72 +325,6 @@ let run_dump_hooks fn_table fn_order =
 
 (* ---- Phase A: entry-point + dynamic-heap analysis ---- *)
 
-(* KNOWN, CONFIRMED, UNFIXED HAZARD (documented rather than rejected
-   — see below for why a compiler-enforced check isn't safe to ship):
-   a public entry P that makes an ordinary (non-tail) ICall — directly
-   or transitively through other helper functions — into a function
-   G with a self-tail loop is unsafe the moment G's loop actually
-   needs to yield mid-run. Minecraft's `function` command returns
-   control to the IMMEDIATE caller the instant the callee finishes
-   OR executes an explicit `return`, and tick_guard's per-iteration
-   budget guard does exactly that (`schedule ... 1t; return 0`) on
-   every yield — NOT "the whole call chain unwinds," just one level.
-   So P resumes immediately after its `function mcaml:G` line,
-   reaches its own §4.4 end-of-invocation reset (appended
-   unconditionally after P's last command, since P — not G, which
-   `called_by_other` correctly marks non-public — is the one
-   [is_public_entry] fires for), and wipes
-   `mcaml:objpool` while G's scheduled continuation is still
-   mid-flight and depends on that exact state next tick. Confirmed
-   by direct repro (2026-07-08): a wrapper plain-calling a self-tail
-   array loop under a low MCAML_LOOP_ITER_LIMIT gets its heap wiped
-   after the loop's FIRST partial run, then crashes resuming the
-   scheduled continuation next tick.
-
-   This is the exact hazard scripts/tests/stress_test.mcaml's S8 comment
-   documents finding and works around by making the self-tail loop
-   itself the sole public entry (folding any one-time setup into an
-   `i = 1` guard inside the loop) rather than introducing a
-   wrapper — but that was only ever a per-test workaround, never a
-   compiler guarantee.
-
-   A compile-time rejection of "any public entry that can reach a
-   self-tail function via ICall" was tried and reverted: EVERY
-   self-tail loop gets tick_guard's yield machinery woven in
-   unconditionally, regardless of whether it will ever actually
-   iterate past the budget for realistic inputs (e.g.
-   mc_test_suite.mcaml's `sum_list`, called from `run_all`, over
-   lists far shorter than the default 1024-iteration budget) — so a
-   blanket static rejection has no way to distinguish "structurally
-   has a self-tail loop" from "will actually span multiple ticks
-   for this program's real inputs" (a runtime-data-dependent
-   question with no static bound anywhere in this compiler) and
-   broke large amounts of legitimate, already-working code the
-   moment it was tried.
-
-   A runtime fix (a global "$tick_yielded" flag, set by tick_guard
-   right before its yield and checked by the wrapper's reset) was
-   also sketched and rejected: it correctly SKIPS the wrapper's
-   premature reset on a yield, but then nothing ever fires the
-   reset once G's OWN scheduled continuation later truly
-   completes — that continuation re-enters via a direct scheduled
-   call to G, never back through P, and G itself is not a public
-   entry (something else calls it) so it carries no reset of its
-   own either. The pool would simply never get reclaimed for that
-   invocation rather than being corrupted — better than a crash,
-   but still wrong, and building the "G must inherit a reset ITS
-   OWN true-completion path fires, once it's known to be
-   reachable from a heap-using public entry" plumbing needed to
-   close that gap is a real multi-file architecture change, not a
-   proportionate scope for a bug-hunting pass.
-
-   Net: no compiler-level fix ships for this in v1. Follow
-   stress_test.mcaml's S8 pattern — fold any one-time setup into
-   the self-tail function itself (guarded on the first iteration)
-   so it is the sole public entry — for any program where the
-   self-tail loop might realistically span more than one tick's
-   iteration budget. *)
-
 (* Phase A / A9: compute the public-entry set and the any-dyn-heap
    flag before Phase 3 fires. A non-template function is "public"
    iff no other non-template function calls it via ICall. The flag
@@ -409,7 +334,7 @@ let run_dump_hooks fn_table fn_order =
 let compute_entry_info fn_table closure_layout
   : bool * (string -> bool) =
   let called_by_other : (string, unit) Hashtbl.t = Hashtbl.create 16 in
-  let any_dyn_heap_use = ref false in
+  let any_dyn_heap_use = ref (!Storage.globals_on_heap <> []) in
   Hashtbl.iter (fun _ (cfg : Cfg.cfg_func) ->
     if not cfg.Cfg.is_template then
       Array.iter (fun (b : Cfg.block) ->
@@ -417,7 +342,7 @@ let compute_entry_info fn_table closure_layout
           (match instr with
            | Cfg.ICall (_, f, _) -> Hashtbl.replace called_by_other f ()
            | Cfg.IArrayConst _ | Cfg.IArrayMake _ | Cfg.IArrayGet _
-           | Cfg.IArraySet _ | Cfg.IArrayLen _
+           | Cfg.IArraySet _ | Cfg.IArrayLen _ | Cfg.IArrayLit _
            (* Phase B: cons ops also consume dynamic memory (the
               objpool), so a cons-only program still needs the
               end-of-invocation arena reset. *)
@@ -425,7 +350,8 @@ let compute_entry_info fn_table closure_layout
            (* Phase D: ADT cells also live in the objpool, so an
               ADT-only program still needs the end-of-invocation
               arena reset. *)
-           | Cfg.IAdtAlloc _ | Cfg.ITagGet _ | Cfg.IFieldGet _ ->
+           | Cfg.IAdtAlloc _ | Cfg.ITagGet _ | Cfg.IFieldGet _
+           | Cfg.IFieldSet _ ->
                any_dyn_heap_use := true
            | _ -> ())
         ) b.Cfg.instrs
@@ -500,10 +426,43 @@ let compute_entry_info fn_table closure_layout
   (!any_dyn_heap_use, is_public_entry)
 
 (* Reset block from DYNMEM_PLAN.md §4.4. *)
-let reset_cmds = [
+let reset_cmds = ref [
   "data modify storage mcaml:objpool cells set value []";
   "scoreboard players set $objpool_next vars 0";
 ]
+
+(* Top-level arrays that are used as values are cells 0, 1, .. of the pool,
+   and keep their contents between runs like the fixed ones: `mcaml:rt lits`
+   holds a copy of these cells, brought up to date before the pool is
+   emptied and put back after. Their elements are ints and floats, so no
+   copy can mention a cell that is gone. Returns the commands that make
+   them, for __globals_init. *)
+let permanent_cells fn_table (globals : (string * typ * int list) list)
+  : string list =
+  match !Storage.globals_on_heap with
+  | [] -> []
+  | names ->
+      let stores =
+        Hashtbl.fold (fun _ (cfg : Cfg.cfg_func) found ->
+          found || Array.exists (fun (b : Cfg.block) ->
+            List.exists (function Cfg.IArraySet _ -> true | _ -> false)
+              b.Cfg.instrs) cfg.Cfg.blocks) fn_table false in
+      let restore =
+        [ "data modify storage mcaml:objpool cells set from storage mcaml:rt lits";
+          Printf.sprintf "scoreboard players set $objpool_next vars %d"
+            (List.length names) ] in
+      let save =
+        List.mapi (fun i _ ->
+          Printf.sprintf
+            "data modify storage mcaml:rt lits[%d] set from storage \
+             mcaml:objpool cells[%d]" i i) names in
+      reset_cmds := (if stores then save else []) @ restore;
+      let cell g =
+        let (_, _, ints) = List.find (fun (n, _, _) -> n = g) globals in
+        "{a:[" ^ String.concat "," (List.map string_of_int ints) ^ "]}" in
+      ("data modify storage mcaml:rt lits set value ["
+       ^ String.concat "," (List.map cell names) ^ "]")
+      :: restore
 
 (* Target: the body file if LICM split fired (else the main file).
    Append must happen before tick_split so reset commands ride into
@@ -511,9 +470,9 @@ let reset_cmds = [
 let append_reset (name : string)
     (files : (string * string list) list)
     : (string * string list) list =
-  let target = Tick_guard.entry_file_name files name in
+  let target = Tick_budget.entry_file_name files name in
   List.map (fun (f, cmds) ->
-    if f = target then (f, cmds @ reset_cmds) else (f, cmds)
+    if f = target then (f, cmds @ !reset_cmds) else (f, cmds)
   ) files
 
 (* ---- Phase 3: optimize, regalloc, codegen ---- *)
@@ -524,11 +483,8 @@ let append_reset (name : string)
    original body block in place with its TTail terminator intact
    and an empty preds list. Scanning every block would see that
    stale TTail and mark the function as "still a self-loop",
-   causing tick_guard to prepend a budget guard to a function that
-   has no runtime self-recursion at all. The result: every call to
-   the unrolled helper bumps $tick_iters and can yield via
-   `schedule ... 1t ; return 0`, corrupting any caller that
-   depended on the unrolled body running to completion.
+   giving a checkpoint to a function that has no runtime
+   self-recursion at all.
    [Cfg.block_is_reachable] is codegen_cfg's emission gate. *)
 (* On a call-graph cycle through a direct call, a tail call to another
    function (a self tail call is a loop: [has_self_tail]) or a closure
@@ -670,8 +626,8 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
   : (string * string list) list * (string * int) list =
   let all_files : (string * string list) list ref = ref [] in
   (* Each entry is (function_name, per_iter_body_cost_in_commands).
-     Tick_guard uses the cost to compute a per-loop iteration limit
-     so the generated chain stays under MCAML_TICK_COMMANDS per tick. *)
+     The scheduler's checkpoints charge at least this cost, so that
+     the generated chain stays under MCAML_TICK_COMMANDS per tick. *)
   let guarded_funs : (string * int) list ref = ref [] in
   let epilogue name = any_dyn_heap_use && is_public_entry name in
   (* 3b call windows: optimize + regalloc EVERY function first, then lay
@@ -716,7 +672,7 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
            i.e. the reachable blocks of the CFG plus their terminator.
            Excludes the LICM preheader (which runs once at entry, not
            per iteration) and the wrapper's dispatch line. Matches
-           what Tick_guard's [entry_file_name] targets. *)
+           what [Tick_budget.entry_file_name] targets. *)
         let body_cost =
           Array.fold_left (fun acc b ->
             if Cfg.block_is_reachable cfg b then acc + Cost.estimate_block b
@@ -724,25 +680,11 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
             0 cfg.Cfg.blocks
         in
         guarded_funs := (name, body_cost) :: !guarded_funs;
-        if Yield_unwind.enabled () then
-          (match Unroll.static_trip fn_table cfg with
-           | Some t -> static_trips := (name, t) :: !static_trips
-           | None -> ());
-        (* Stale-counter fix: append the $tick_iters reset to the tail
-           of the guarded entry file so it fires exactly once, on the
-           natural-exit frame (iterations leave early via `return run`,
-           yields via `return 0`). Appended pre-tick_split, like
-           [append_reset], so it rides into the terminal __cont slice.
-           Skipped when tick_guard itself is disabled — no guard, no
-           counter to reset. *)
-        if Tick_guard.disabled () || Yield_unwind.enabled () then files
-        else begin
-          let target = Tick_guard.entry_file_name files name in
-          let reset = Tick_guard.reset_cmd ~target_fname:target in
-          List.map (fun (f, cmds) ->
-            if f = target then (f, cmds @ [reset]) else (f, cmds)) files
-        end
-      end else if Yield_unwind.enabled () && not (Tick_guard.disabled ())
+        (match Unroll.static_trip fn_table cfg with
+         | Some t -> static_trips := (name, t) :: !static_trips
+         | None -> ());
+        files
+      end else if not (Tick_budget.disabled ())
                   && is_recursive fn_table ~closure_layout name cfg then begin
         (* The scheduler: recursion without a loop (non-tail self
            calls, tree walks, mutual tail calls) gets a checkpoint at its
@@ -773,15 +715,19 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
    per global val. Only emitted when the program has at least one
    val, so canary byte-diffs on programs without globals are
    unaffected. *)
-let globals_init_files globals : (string * string list) list =
-  if globals = [] then []
+let globals_init_files ~main ~permanent globals : (string * string list) list =
+  if globals = [] && permanent = [] && not main then []
   else
     let cmds =
       List.map (fun (name, _ty, ints) ->
         Codegen_helpers.cmd_arr_lit_const ("__g_" ^ name) ints
       ) globals
     in
-    [("__globals_init", cmds)]
+    (* The top-level `let () = e`: the file runs at datapack load, once
+       the arrays above have their values. *)
+    [("__globals_init",
+      cmds @ permanent @ if main then ["return run function mcaml:" ^ Desugar.main_name]
+             else [])]
 
 (* Phase F5: shared apply-dispatch runtime. Emitted once per program
    (not per function) iff at least one closure shape survived
@@ -821,20 +767,17 @@ let apply_dispatch_files ?(live : (string -> bool) option) closure_layout
    (plan §1.4). Helper files (_call<N>, _get) are preserved
    unchanged — see tick_split.ml for the safety argument.
 
-   Phase 5: tick-guard insertion (plan §1.6). Prepends a per-iteration
-   tick budget guard to the entry file of every TCO'd self-recursive
-   function. Runs after the splitter so the guard's commands don't get
-   counted against the straight-line budget. *)
+   Phase 5: the scheduler's checkpoints (yield_unwind.ml), at every loop
+   iteration, recursive activation and split chunk. Runs after the
+   splitter so their commands don't count against its budget. *)
 let split_and_guard all_files guarded_funs
   : (string * string list) list =
   let split_files =
     if no_tick_split then all_files
     else Tick_split.run all_files
   in
-  if Yield_unwind.enabled ()
-  then Yield_unwind.checkpoints ~static_trips:!static_trips
-      ~guarded:guarded_funs split_files
-  else Tick_guard.run ~guarded:guarded_funs split_files
+  Yield_unwind.checkpoints ~static_trips:!static_trips
+    ~guarded:guarded_funs split_files
 
 (* Phase A: dedupe by filename (keep first occurrence). Shared dyn-heap
    macro helpers (array_cell_get, cons_head, …) are appended by every
@@ -913,6 +856,7 @@ let () =
       (match cli.Cli.chain_limit with
        | Some n -> Cost.chain_limit := n
        | None -> Option.iter (( := ) Cost.chain_limit) (Cli.env_chain_limit ()));
+      Cli.reject_removed_settings ();
       let warn =
         Option.fold ~none:Warn.default_config
           ~some:(Warn.configure "MCAML_WARN" Warn.default_config)
@@ -972,7 +916,17 @@ let () =
     Layout.set_user_functions
       (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
          program);
-    let user_fns = user_funs in
+    (* A top-level `let () = e` is an entry point of its own, with or
+       without an entry set. *)
+    let has_main =
+      List.exists (function Fun (n, _, _, _) -> n = Desugar.main_name
+                          | _ -> false) program in
+    if has_main && List.mem Desugar.main_name user_funs then
+      failwith (Printf.sprintf
+        "the name '%s' is reserved for the top-level `let () = ..`"
+        Desugar.main_name);
+    let user_fns =
+      if has_main then Desugar.main_name :: user_funs else user_funs in
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
     let program = per_def_errors (Alpha.h Alpha.M.empty) program in
@@ -1006,11 +960,12 @@ let () =
 
     type_user_funs program;
     Region_check.check program;
-    let program = zonk_program program in
+    let program = Storage.run (zonk_program program) in
 
     let fn_table, fn_order = build_fn_table program in
     let closure_layout = run_whole_program_passes fn_table in
     let fn_order = extend_fn_order fn_table fn_order in
+    let permanent = permanent_cells fn_table globals in
     run_dump_hooks fn_table fn_order;
 
     (* 4a: entry set -> reachable functions (None = keep everything). *)
@@ -1023,7 +978,8 @@ let () =
             (check_names parsed @ check_definitions ~entries parsed));
     let live =
       if entries = [] then None
-      else Some (Dfe.reachable_functions fn_table entries)
+      else Some (Dfe.reachable_functions fn_table
+                   (if has_main then entries @ [Desugar.main_name] else entries))
     in
 
     (* Dead-val elimination (TODO.md): post-inline/monomorphize (so
@@ -1034,7 +990,9 @@ let () =
        in-game LUT inspection. *)
     let no_deadval = Cfg.pass_disabled "MCAML_NO_DEADVAL" in
     let globals, dead_get_filter =
-      if no_deadval then globals, (fun files -> files)
+      if no_deadval then
+        List.filter (fun (g, _, _) -> not (Storage.on_heap g)) globals,
+        (fun files -> files)
       else begin
         (* With an entry set, only the survivors' references count. *)
         let table =
@@ -1064,10 +1022,11 @@ let () =
        on; a lambda-free program never populates the report table, so
        this prints nothing. *)
     let is_live = Option.map (fun l f -> Hashtbl.mem l f) live in
+    Storage.print_report program;
     Closure_spec.print_report
       ~extra:(Closure_layout.extra_per_call ?live:is_live closure_layout);
 
-    let globals_files = globals_init_files globals in
+    let globals_files = globals_init_files ~main:has_main ~permanent globals in
     let dispatch_files =
       apply_dispatch_files
         ?live:is_live
@@ -1076,6 +1035,20 @@ let () =
     Layout.register_root globals_files;
     Layout.register_shared dispatch_files;
     let all_files = all_files @ globals_files @ dispatch_files in
+    let all_files =
+      let asserts =
+        List.exists (fun (_, c) ->
+          List.exists (fun l ->
+            List.exists (fun (x, _) -> Assertion.is_file x) (Cost.refs l)) c)
+          all_files in
+      if not asserts then all_files
+      else begin
+        let files =
+          Assertion.files ~heap:(if any_dyn_heap_use then !reset_cmds else []) in
+        Layout.register_shared files;
+        all_files @ files
+      end
+    in
     (* MCAML_REWRITES: before the scheduling passes, which must see them. *)
     let all_files, guarded_funs =
       match Rewrites.from_env () with
@@ -1119,25 +1092,22 @@ let () =
        sweep: [F__k<j>] continuations are named only in `{k:"…"}`
        resume records, which the sweep's reference scan cannot see. *)
     let final_files =
-      if not (Yield_unwind.enabled ()) then final_files
-      else begin
-        let public_targets =
-          List.filter_map (fun n ->
-            if is_public_entry n && List.mem_assoc n final_files
-            then Some (Tick_guard.entry_file_name final_files n) else None)
-            fn_order
-        in
-        let public_entries =
-          List.filter (fun n -> is_public_entry n && List.mem_assoc n final_files)
-            fn_order
-        in
-        let fs = Yield_unwind.rewrite ~public_targets ~public_entries final_files in
-        Layout.register_shared
-          (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
-        if Warn.(enabled warn Lost_executor) then
-          Warn.(report warn ~top_file (check_executor fs));
-        fs
-      end
+      let public_targets =
+        List.filter_map (fun n ->
+          if is_public_entry n && List.mem_assoc n final_files
+          then Some (Tick_budget.entry_file_name final_files n) else None)
+          fn_order
+      in
+      let public_entries =
+        List.filter (fun n -> is_public_entry n && List.mem_assoc n final_files)
+          fn_order
+      in
+      let fs = Yield_unwind.rewrite ~public_targets ~public_entries final_files in
+      Layout.register_shared
+        (List.filter (fun (n, _) -> List.mem n Yield_unwind.runtime_names) fs);
+      if Warn.(enabled warn Lost_executor) then
+        Warn.(report warn ~top_file (check_executor fs));
+      fs
     in
     let final_files =
       if Srcloc.debug_info then

@@ -51,16 +51,13 @@ MCAML = os.path.join(REPO, "mcaml")
 REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
 CODE = re.compile(rb"\{tag:-2,code:(\d+)")
 # `let f a (b : int) =` at the start of a line, `let rec`/`and` included.
-FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+([a-z_][A-Za-z0-9_]*)"
+FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+(?!rec\b)([a-z_][A-Za-z0-9_]*)"
                  r"((?:\s+[a-z_][A-Za-z0-9_]*|\s*\([^)]*\))+)[^=\n]*=", re.M)
 PARAM = re.compile(r"\(([^)]*)\)|([a-z_][A-Za-z0-9_]*)")
-SHRINKS = {"__globals_init", "apply", "rt/apply"}
 # The scheduler rewrites every call that may reach a pause, and
 # pruning can make a function stop pausing (e.g. `apply` once the lambdas
 # that loop are gone), so surviving files legitimately differ; the
 # behaviour comparison still holds.
-UNWIND = os.environ.get("MCAML_YIELD_UNWIND") != "0"
-
 failures = []
 
 
@@ -161,15 +158,14 @@ def _run_once(w, fn: str, params: list, err):
             # ticks; compare finished runs (where they pause follows from
             # pricing, which pruning may change).
             t = 0
-            while UNWIND and t < 100000 and any(
+            while t < 100000 and any(
                     f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled):
                 todo, w.scheduled = w.scheduled, []
                 for f in dict.fromkeys(todo):
                     sim.run_function(w, f)
                 t += 1
-            if UNWIND:
-                w.scheduled = [f for f in w.scheduled
-                               if f.rsplit("/", 1)[-1] != "__resume"]
+            w.scheduled = [f for f in w.scheduled
+                           if f.rsplit("/", 1)[-1] != "__resume"]
     except Exception as e:  # noqa: BLE001 — compared, not judged
         err = f"{type(e).__name__}: {e}"
     heap = w.storage.get("mcaml:heap") or {}
@@ -230,11 +226,9 @@ def check_pruned(label, full: dict, pruned: dict, roots):
         if name not in full:
             # Scheduler files (loop copies, segments, yields) follow from
             # pricing, which depends on which callers survive pruning.
-            if not (UNWIND and re.search(
-                    r"(__|/)(?:[skweub]\d+|yield)(?:/|$)|__[skweub]\d+$", name)):
+            if not re.search(
+                    r"(__|/)(?:[skweub]\d+|yield)(?:/|$)|__[skweub]\d+$", name):
                 fail(f"{label}: new file {name}")
-        elif body != full[name] and name not in SHRINKS and not UNWIND:
-            fail(f"{label}: file {name} differs from the unpruned build")
     for r in roots:
         if r not in pruned:
             fail(f"{label}: entry file {r} missing")
@@ -486,6 +480,14 @@ let f (x : int) : int = cmd! "function mcaml:g__cont1"; 3
     rc, err = build(bypass, d, ["-e", "f,g"], env=tb)
     if rc != 0 or dangling(read_files(d)):
         fail(f"cmd! naming a live function's helper: rc={rc} {err}")
+    # Top-level statements run at load, so they stay with any entry set.
+    d = os.path.join(tmp, "stmt")
+    rc, err = build(b"let log = [| 0 |]\nlet rec h x = if x < 1 then 0 else 2 + h (x - 1)\n"
+                    b"let f x = x + 1\nlet g x = x\nlet () = log.(0) <- h 3\n", d, ["-e", "f"])
+    files = read_files(d) if rc == 0 else {}
+    if (rc != 0 or not {"f", "h", "__main", "__globals_init"} <= set(files)
+            or "g" in files or dangling(files)):
+        fail(f"top-level statement: rc={rc} files={sorted(files)} {err}")
     print("  fixed cases done")
 
 

@@ -16,6 +16,9 @@ val cmd_array_make : string -> string -> string -> string list
 val cmd_array_get : string -> string -> string -> string list
 val cmd_array_set : string -> string -> string -> string list
 val cmd_array_len : string -> string -> string list
+val cmd_array_lit : string -> int list -> (int * string) list -> string list
+val cmd_obj_field_set : string -> int -> string -> string list
+val obj_field_set_body : int -> string
 val array_get_body : string
 val array_set_body : string
 val array_len_body : string

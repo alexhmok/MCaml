@@ -42,9 +42,14 @@ rule token = parse
   
   (* FIX: Ignore comments *)
   | "(*"     { let start = Lexing.lexeme_start lexbuf in
+               let opening = lexbuf.lex_start_p in
                let buf = Buffer.create 64 in
                Buffer.add_string buf "(*";
-               read_comment start buf lexbuf }
+               read_comment opening 1 buf lexbuf;
+               if !record_comments then
+                 comments := (start, Lexing.lexeme_end lexbuf,
+                              Buffer.contents buf) :: !comments;
+               token lexbuf }
 
   | int      { INT (int_of_string (Lexing.lexeme lexbuf)) }
   | float    { FLOAT (float_of_string (Lexing.lexeme lexbuf)) }
@@ -82,6 +87,7 @@ rule token = parse
   | "and"    { ANDKW }
   | "rec"    { REC }
   | "when"   { WHEN }
+  | "mutable" { MUTABLE }
   | "as"     { AS }
   | "function" { FUNCTION }
   | "while"  { WHILE }
@@ -95,6 +101,8 @@ rule token = parse
   | "lsr"    { SHIFTOP Ast.Lsr }
   | "asr"    { SHIFTOP Ast.Asr }
   | "lnot"   { LNOT }
+  | "mod"    { MOD }
+  | "assert" { ASSERT }
   | "->"     { ARROW }
   | "<-"     { LARROW }
   | selector { SELECTOR (Lexing.lexeme lexbuf) }
@@ -106,6 +114,7 @@ rule token = parse
                lexbuf.lex_curr_p <- { start with pos_cnum = start.pos_cnum + 1 };
                AT }
   | "@"      { AT }
+  | "@@"     { ATAT }
   | "~"      { TILDE }
   | "^"      { CARET }
   | "|>"     { PIPE }
@@ -144,6 +153,7 @@ rule token = parse
   | "<="     { LEQ }
   | ">="     { GEQ }
   | "!="     { NEQ }
+  | "<>"     { LTGT }
   | "&&"     { AND }
   | "||"     { OR }
   | "|"      { BAR }
@@ -177,19 +187,39 @@ and read_string buf = parse
   | _ { raise (SyntaxError ("Illegal string char: " ^ Lexing.lexeme lexbuf)) }
   | eof { raise (SyntaxError ("String not terminated")) }
 
-(* FIX: Comment Reader (Recursive) *)
-and read_comment start buf = parse
-  | "*)"     { if !record_comments then begin
-                 Buffer.add_string buf "*)";
-                 comments := (start, Lexing.lexeme_end lexbuf,
-                              Buffer.contents buf) :: !comments
-               end;
-               token lexbuf }
+(* The rest of a comment. Comments nest, and a string or a quoted
+   character inside one hides the delimiters it contains, as in OCaml.
+   [opening] is where the outermost comment starts; errors point there. *)
+and read_comment opening depth buf = parse
+  | "(*"     { Buffer.add_string buf "(*";
+               read_comment opening (depth + 1) buf lexbuf }
+  | "*)"     { Buffer.add_string buf "*)";
+               if depth > 1 then read_comment opening (depth - 1) buf lexbuf }
+  | '"'      { Buffer.add_char buf '"';
+               comment_string opening buf lexbuf;
+               read_comment opening depth buf lexbuf }
+  | "'\"'" | "'\\" ['\\' '"' '\'' 'n' 't' 'b' 'r' ' '] "'"
+             { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               read_comment opening depth buf lexbuf }
   | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
-               next_line lexbuf; read_comment start buf lexbuf }
+               next_line lexbuf; read_comment opening depth buf lexbuf }
   | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
-               read_comment start buf lexbuf }
-  | eof      { raise (SyntaxError ("Comment not terminated")) }
+               read_comment opening depth buf lexbuf }
+  | eof      { lexbuf.lex_start_p <- opening;
+               raise (SyntaxError ("Comment not terminated")) }
+
+and comment_string opening buf = parse
+  | '"'      { Buffer.add_char buf '"' }
+  | '\\' ['\\' '"']
+             { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               comment_string opening buf lexbuf }
+  | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               next_line lexbuf; comment_string opening buf lexbuf }
+  | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               comment_string opening buf lexbuf }
+  | eof      { lexbuf.lex_start_p <- opening;
+               raise (SyntaxError
+                 "Comment not terminated: a string inside it has no closing \"") }
 
 {
   let read = token

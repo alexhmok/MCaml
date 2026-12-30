@@ -1,19 +1,17 @@
-(* yield_unwind.ml — the tick scheduler (default; MCAML_YIELD_UNWIND=0
-   keeps the legacy tick_guard): budget checkpoints that may pause at ANY call depth, by unwinding the whole
-   Minecraft call stack and resuming it on a later tick.
+(* yield_unwind.ml — the tick scheduler: budget checkpoints that may
+   pause at ANY call depth, by unwinding the whole Minecraft call stack
+   and resuming it on a later tick.
 
-   The problem. A tick_guard yield (`schedule <loop> 1t`, return) leaves
+   The problem. A plain yield (`schedule <loop> 1t`, return) leaves
    only the loop's own function: Minecraft resumes the immediate caller
-   at once, which then runs on with a partial result (the README's
-   "calling a long-running loop from a wrapper" hazard, PRODUCTION_PLAN
-   2b). And each loop's budget is its own, so nested loops can still run
-   past the per-tick budget in one chain: the cost model charges a call
+   at once, which then runs on with a partial result (PRODUCTION_PLAN
+   2b). And with a budget per loop, nested loops can still run past the per-tick budget in one chain: the cost model charges a call
    as a few commands whatever the callee loops.
 
    The mechanism, post-codegen at FILE level (after tick_split and
    dedupe, before Layout):
 
-   1. Checkpoints replace tick_guard at the same loop entries. One global
+   1. Checkpoints sit at every loop entry (and more: see below). One global
       [$budget] counts down: every iteration subtracts its own cost
       (body + 2), and at [..0] the slow path [__budget_out] decides:
       a new game tick (or a budget reset by a finished entry point)
@@ -75,10 +73,6 @@
    `@s`/`~` from a `cmd!` loses its executor across a pause; one task at
    a time ([U]/[R] are global). *)
 
-(* On by default; MCAML_YIELD_UNWIND=0 keeps the legacy tick_guard (a
-   per-loop counter whose yield returns one level) for A/B. *)
-let enabled () = Sys.getenv_opt "MCAML_YIELD_UNWIND" <> Some "0"
-
 let starts_with ~prefix s =
   let lp = String.length prefix in
   String.length s >= lp && String.sub s 0 lp = prefix
@@ -118,6 +112,10 @@ let runtime_names =
 
 let yield_file t = t ^ "__yield"
 
+(* A failed assertion (assertion.ml) ends in [fail_file]. *)
+let fail_file = "__fail"
+let abort_file = "__abort"
+
 (* Every record carries [c], what its continuation costs; the
    dispatcher charges it (plus its own per-record overhead) to $budget
    before running it, and checks the budget before taking the next
@@ -144,7 +142,7 @@ let release_cmds =
    the busy guard then refuses), and that write must not reach the
    paused loop. *)
 let runtime_files ~nparams =
-  let n = Tick_guard.tick_commands () in
+  let n = Tick_budget.tick_commands () in
   let refill_lines =
     [ Printf.sprintf "scoreboard players operation %s vars = %s vars"
         budget_tick budget_now;
@@ -250,20 +248,39 @@ let busy_file_cmds =
      finished yet; try again when $busy is 0\",\"color\":\"red\"}";
     "return fail" ]
 
+(* A failed assertion stops the run: [fail_file] returns 1, which every
+   caller up to the entry point (or [__resume_run]) passes on as it does
+   for a yield. The records and frames that leaves behind cannot be
+   dropped before the unwinding is over, so [abort_file] does it on the
+   next tick; until then [$busy] keeps entry points out. *)
+let abort_files ~heap =
+  [ (fail_file,
+     [ Printf.sprintf "scoreboard players set %s vars 1" busy;
+       "scoreboard players reset $ret vars";
+       Printf.sprintf "schedule function mcaml:%s 1t" abort_file;
+       "return 1" ]);
+    (abort_file,
+     [ Printf.sprintf "data modify storage %s U set value []" sched;
+       Printf.sprintf "data modify storage %s R set value []" sched;
+       "data modify storage mcaml:stk frames set value []" ]
+     @ heap @ release_cmds
+     @ [ Printf.sprintf "scoreboard players set %s vars 0" budget_fresh;
+         Printf.sprintf "scoreboard players set %s vars 0" busy ]) ]
+
 (* First line of every public entry point: refuse while a run is paused. *)
 let busy_guard =
   Printf.sprintf "execute if score %s vars matches 1 run return run function \
                   mcaml:%s" busy busy_file
 
-(* ---- 1. checkpoints (replace Tick_guard.run) ---- *)
+(* ---- 1. checkpoints ---- *)
 
 let checkpoint_prefix = Printf.sprintf "scoreboard players remove %s vars " budget
 
 (* Commands one iteration of a loop with this body costs. *)
 let iter_cost ~body_cost =
-  match Tick_guard.legacy_iter_limit_override () with
-  | Some l -> max 1 (Tick_guard.tick_commands () / l)
-  | None -> max 1 (body_cost + Tick_guard.guard_overhead)
+  match Tick_budget.iter_limit_override () with
+  | Some l -> max 1 (Tick_budget.tick_commands () / l)
+  | None -> max 1 (body_cost + Tick_budget.checkpoint_overhead)
 
 (* Step 6 knobs. A loop whose iteration costs at most [tight_iter] is
    chained through K copies of itself so its checkpoint runs once per K
@@ -280,7 +297,7 @@ let max_k () =
 
 let tight_iter = 64
 
-let unit_cap () = max 1 (Tick_guard.tick_commands () / 20)
+let unit_cap () = max 1 (Tick_budget.tick_commands () / 20)
 
 (* The slow path lets a unit run without paying in two cases: a new
    tick's refill overwrites $budget (the asking unit's charge included),
@@ -303,7 +320,7 @@ let charged_file target = target ^ "__b0"
 let charged_files ~target ~cost =
   if cost <= unit_cap () then []
   else
-    let spent = Tick_guard.tick_commands () - head_start () - cost - 1 in
+    let spent = Tick_budget.tick_commands () - head_start () - cost - 1 in
     [ (charged_file target,
        [ "execute if function mcaml:__budget_out run return 1";
          Printf.sprintf "execute if score %s vars matches ..%d run return 1"
@@ -501,13 +518,13 @@ let static_loops_disabled () =
 let checkpoints ?(static_trips : (string * int) list = [])
     ~(guarded : (string * int) list)
     (files : (string * string list) list) : (string * string list) list =
-  if Tick_guard.disabled () then files
+  if Tick_budget.disabled () then files
   else
-    let legacy = Tick_guard.legacy_iter_limit_override () <> None in
+    let fixed_price = Tick_budget.iter_limit_override () <> None in
     let tbl = Hashtbl.create 256 in
     List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
     let heads = cut_heads files in
-    let target_of f = Tick_guard.entry_file_name files f in
+    let target_of f = Tick_budget.entry_file_name files f in
     let all_entries = List.map (fun (f, _) -> target_of f) guarded in
     let ck_cost =
       List.fold_left (fun a l -> a + cmd_cost l) 0
@@ -539,7 +556,7 @@ let checkpoints ?(static_trips : (string * int) list = [])
        such loop): that unit's price then includes the whole loop.
        Iterated to a fixed point for nested constant loops. *)
     let skip = Hashtbl.create 16 in
-    if not (static_loops_disabled ()) && not legacy then begin
+    if not (static_loops_disabled ()) && not fixed_price then begin
       let changed = ref true in
       while !changed do
         changed := false;
@@ -599,11 +616,11 @@ let checkpoints ?(static_trips : (string * int) list = [])
     let copies = ref [] in
     let files, ys =
       List.fold_left (fun (acc, ys) (fname, body_cost) ->
-        let target = Tick_guard.entry_file_name acc fname in
+        let target = Tick_budget.entry_file_name acc fname in
         if Hashtbl.mem skip target then (acc, ys)
         else begin
           let iter =
-            if legacy then iter_cost ~body_cost
+            if fixed_price then iter_cost ~body_cost
             else max (iter_cost ~body_cost) (file_price target)
           in
           (* Step 6: K chained copies for a tight loop. *)
@@ -614,7 +631,7 @@ let checkpoints ?(static_trips : (string * int) list = [])
               (try List.assoc target acc with Not_found -> [])
           in
           let k =
-            if legacy || not self_loop || Hashtbl.mem heads target
+            if fixed_price || not self_loop || Hashtbl.mem heads target
                || iter > tight_iter then 1
             else max 1 (min (max_k ()) (unit_cap () / iter))
           in
@@ -720,9 +737,11 @@ let guard_entries ~(public_entries : string list)
   List.fold_left (fun files e ->
     if not (List.mem_assoc e files) then files
     else
+      (* __globals_init starts `__main` like a player would. *)
+      let outside n = n = "__globals_init" in
       let referenced =
-        List.exists (fun (_, c) ->
-          List.exists (fun l -> rename_refs ~a:e ~b:"\000" l <> l) c) files
+        List.exists (fun (n, c) ->
+          not (outside n) && List.exists (fun l -> rename_refs ~a:e ~b:"\000" l <> l) c) files
       in
       if not referenced then
         List.map (fun (n, c) -> if n = e then (n, busy_guard :: c) else (n, c))
@@ -730,7 +749,8 @@ let guard_entries ~(public_entries : string list)
       else
         let inner = e ^ "__e0" in
         List.concat_map (fun (n, c) ->
-          let c = List.map (rename_refs ~a:e ~b:inner) c in
+          let c =
+            if outside n then c else List.map (rename_refs ~a:e ~b:inner) c in
           if n = e then
             [ (e, [ busy_guard; "return run function mcaml:" ^ inner ]);
               (inner, c) ]
@@ -748,7 +768,8 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
          && List.exists (starts_with ~prefix:checkpoint_prefix) c then Some n
       else None) files
   in
-  if seeds = [] then files
+  let failing = List.mem_assoc fail_file files in
+  if seeds = [] && not failing then files
   else begin
     (* Fixed point: a file may yield if it holds a checkpoint or calls
        (non-scheduled) a file that may yield. *)
@@ -761,17 +782,25 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
                  if sch || not (Hashtbl.mem tbl x) then None else Some x)
                  (refs cmd)) c)) files
     in
-    let changed = ref true in
-    while !changed do
-      changed := false;
-      List.iter (fun (n, xs) ->
-        if not (Hashtbl.mem may n) && not (List.mem n runtime_names)
-           && List.exists (Hashtbl.mem may) xs then begin
-          Hashtbl.replace may n ();
-          changed := true
-        end) edges
-    done;
+    let close set =
+      let changed = ref true in
+      while !changed do
+        changed := false;
+        List.iter (fun (n, xs) ->
+          if not (Hashtbl.mem set n) && not (List.mem n runtime_names)
+             && List.exists (Hashtbl.mem set) xs then begin
+            Hashtbl.replace set n ();
+            changed := true
+          end) edges
+      done in
+    close may;
     let may_yield n = Hashtbl.mem may n in
+    (* The files a failed assertion can unwind through. A call to one that
+       cannot pause needs no continuation: it only passes the 1 on. *)
+    let fails : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+    if failing then Hashtbl.replace fails fail_file ();
+    close fails;
+    let only_fails n = Hashtbl.mem fails n && not (may_yield n) in
     let price = cost_table tbl ~stop:may_yield in
     (* Entry points release the budget on their natural exit (the last
        slice if tick_split cut them). *)
@@ -795,8 +824,23 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
       drop c
     in
     let extra = ref [] in
+    let pass_on cmd =
+      match parse_call cmd with
+      | Some (guards, x, tail) when only_fails x ->
+          let g = if guards = "" then "" else guards ^ " " in
+          if tail = "" then
+            Printf.sprintf "execute %sif function mcaml:%s run return 1" g x
+          else
+            (* `if function` takes no `with`. *)
+            let w = x ^ "__w0" in
+            if not (List.mem_assoc w !extra) then
+              extra := (w, [ Printf.sprintf "return run function mcaml:%s%s"
+                               x tail ]) :: !extra;
+            Printf.sprintf "execute %sif function mcaml:%s run return 1" g w
+      | _ -> cmd in
     let out = List.map (fun (n, _) ->
       let c = Hashtbl.find tbl_tail n in
+      let c = if failing then List.map pass_on c else c in
       if not (may_yield n) then (n, c)
       else begin
         let arr = Array.of_list c in

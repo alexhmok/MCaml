@@ -277,6 +277,16 @@ let cmd_array_make (d : string) (n : string) (x : string) : string list =
     "function mcaml:array_cell_make";
     cmd_score_copy d "$arr_result" ]
 
+(* [ks] are the elements known now, [vs] the others by position. *)
+let cmd_array_lit (d : string) (ks : int list) (vs : (int * string) list)
+    : string list =
+  Printf.sprintf "data modify storage mcaml:objpool cells append value {a:[%s]}"
+    (String.concat "," (List.map string_of_int ks))
+  :: List.map (fun (i, v) ->
+       store_score_to_storage
+         (Printf.sprintf "mcaml:objpool cells[-1].a[%d]" i) v) vs
+  @ objpool_alloc_finish d
+
 let array_get_body = macro_getter_of_path (array_path ^ "[$(idx)]")
 let array_set_body = macro_setter_of_path (array_path ^ "[$(idx)]")
 
@@ -408,6 +418,16 @@ let obj_tag_body : string =
 
 let obj_field_body (k : int) : string =
   macro_getter_of_path
+    (Printf.sprintf "mcaml:objpool cells[$(idx)].f%d" k)
+
+(* cells[c].f<k> := v, for refs and mutable record fields. *)
+let cmd_obj_field_set (c : string) (k : int) (v : string) : string list =
+  [ cmd_score_copy "$arr_set_val" v;
+    stage_idx_arg c;
+    call_macro_helper (Printf.sprintf "obj_set_f%d" k) ]
+
+let obj_field_set_body (k : int) : string =
+  macro_setter_of_path
     (Printf.sprintf "mcaml:objpool cells[$(idx)].f%d" k)
 
 (* ---- Phase F closure ops (F5) ---- *)
@@ -687,7 +707,7 @@ let region_walker_list_rebuild_body : string list =
 (* Body of region_truncate_<k>_objpool.mcfunction. Three guarded
    commands per iteration: pop the tail cell, decrement the bump
    counter, self-recurse while counter > saved. v1 limitation: no
-   tick_guard-style slicing because the helper is called synchronously
+   checkpoints because the helper is called synchronously
    from the region-containing function and the caller depends on
    completion — yielding mid-helper would return partial work and the
    caller would continue past the region exit with a dangling pool
