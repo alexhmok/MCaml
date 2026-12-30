@@ -316,13 +316,8 @@ let () =
     | _ -> ()
   ) program;
 
-  List.iter (function
-    | Fun (name, params, ret, body)
-      when not (For_lift.is_synthetic_name name) ->
-        Typing.type_fun_def ~extra_env:(For_lift.ref_captures_of name)
-          name params ret body
-    | _ -> ()
-  ) program;
+  Typing_program.run ~each:List.iter ~refs:For_lift.ref_captures_of
+    ~is_loop:For_lift.is_synthetic_name program;
   let program =
     List.map (function
       | Fun (name, params, ret, body) ->

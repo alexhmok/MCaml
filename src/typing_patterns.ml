@@ -205,7 +205,8 @@ let rec check_tuple_elem (ty : typ) : unit =
       raise (Error
         "tuple element: darr is not supported in v1 (a dynamic array \
          is a base+len pair, not a single handle)")
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TSelector | TPos ->
       raise (Error
         "tuple element type is not representable as an objpool cell \
          field")

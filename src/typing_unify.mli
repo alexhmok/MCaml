@@ -20,6 +20,10 @@ val fresh_instance : string -> Ast.typ
 val record_fields_at : string -> Ast.typ list -> (string * Ast.typ) list
 val is_value : Ast.expr -> bool
 val generalize : (string * scheme) list -> string -> Ast.typ -> scheme
+val scheme_free_tvars :
+  Ast.typ option ref list -> scheme -> Ast.typ option ref list
+val quantify :
+  outside:Ast.typ option ref list -> Ast.typ list -> Ast.typ option ref list
 val fun_schemes :
   (string, Ast.typ option ref list * Ast.typ list * Ast.typ) Hashtbl.t
 val generalize_fun : string -> Ast.typ list -> Ast.typ -> unit

@@ -287,12 +287,8 @@ let analyze ~(path : string) (text : string) : t =
       final_program := program;
       Typing.build_sigs program;
       register_globals loc_of_id program;
-      List.iter (function
-        | Fun (name, params, ret, body)
-          when not (For_lift.is_synthetic_name name) ->
-            Typing.type_fun_def ~extra_env:(For_lift.ref_captures_of name)
-              name params ret body
-        | _ -> ()) program;
+      Typing_program.run ~each:List.iter ~refs:For_lift.ref_captures_of
+        ~is_loop:For_lift.is_synthetic_name program;
       render ();
       (* main.ml's zonk + Phase 1c lowering (knormal -> tco -> cfg_build):
          knormal rejects many shapes typing accepts (non-ref deref,

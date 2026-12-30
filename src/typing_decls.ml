@@ -76,7 +76,8 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
         "type %s, constructor %s: darr fields are not supported in v1 \
          (a dynamic array is a base+len pair, not a single handle)"
         decl cname))
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TSelector | TPos ->
       raise (Error (Printf.sprintf
         "type %s, constructor %s: field type is not representable as an \
          ADT field" decl cname))
@@ -159,7 +160,8 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
         "type %s, field %s: darr fields are not supported in v1 \
          (a dynamic array is a base+len pair, not a single handle)"
         decl fname))
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TSelector | TPos ->
       raise (Error (Printf.sprintf
         "type %s, field %s: field type is not representable as a \
          record field" decl fname))
