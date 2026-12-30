@@ -39,7 +39,7 @@ sim = diff_sim.sim
 
 MCAML = os.environ.get("MCAML_BIN", os.path.join(REPO, "_build", "default", "src", "main.exe"))
 # Scheduler and scratch state: differs between two correct builds.
-INTERNAL = re.compile(r"\$(r\d+|busy|budget\w*|tick_iters_\w+|arr_result|arr_set_val|fmul_t|code|"
+INTERNAL = re.compile(r"\$(r\d+|busy|budget\w*|arr_result|arr_set_val|fmul_t|code|"
                       r"apply_arg_\d+)$|param_\d+$")
 INTERNAL_STORAGE = ("mcaml:sched", "mcaml:tmp", "mcaml:stk")
 HELPER = re.compile(r"_call\d+$|__(body|arm\d+)$|_(get|set)$|^(apply|cons_|obj_|region_|__)")

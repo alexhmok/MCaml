@@ -2,7 +2,7 @@
 
 Simulates the subset of Minecraft commands that the MCaml compiler emits:
 scoreboard operations, NBT storage, function dispatch, execute chains,
-macro substitution, tick_guard return, and frame-stack save/restore.
+macro substitution, early returns, and frame-stack save/restore.
 """
 from __future__ import annotations
 

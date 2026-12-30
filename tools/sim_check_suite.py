@@ -2,7 +2,7 @@
 """Pre-flight verifier for scripts/tests/mc_test_suite.mcaml.
 
 Runs the compiled suite through sim/sim.py and asserts that all 64
-synchronous checks pass and that the async tick_guard loop completes
+synchronous checks pass and that the async loop completes
 with the right sum when re-driven tick by tick. Run this after any
 compiler change, BEFORE re-packaging the in-game datapack:
 
@@ -39,10 +39,10 @@ def main() -> int:
     else:
         print(f"OK: run_all pass={p} fail={f}")
 
-    # --- async tick_guard loop ---
+    # --- async loop ---
     # sim treats `schedule` as a no-op, so emulate the tick scheduler by
     # re-entering async_sum until $async_done flips. param_N and the
-    # per-loop $tick_iters_* counter live in the scoreboard, so state
+    # scheduler's records live in the scoreboard, so state
     # survives between re-entries exactly as it does across real ticks.
     w2 = sim.World()
     sim.run_function(w2, "__globals_init")

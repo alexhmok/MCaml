@@ -77,7 +77,7 @@ let is_ref_slot v = String.starts_with ~prefix:"$ref_" v
 let make_rewriter ~event_id ~(args : vreg array) : vreg -> vreg =
   let prefix = Printf.sprintf "$in%d_" event_id in
   fun v ->
-    if v = "$ret" || v = "$arr_result" || v = "$tick_iters" || is_ref_slot v then v
+    if v = "$ret" || v = "$arr_result" || is_ref_slot v then v
     else
       match param_index v with
       | Some idx when idx >= 0 && idx < Array.length args -> args.(idx)

@@ -38,11 +38,10 @@
 
    Declined callers:
    - [g = cfg.fname]: self calls are TCO's job; a TTail to self would
-     be taken for a loop by tick_guard (main.ml has_self_tail).
-   - functions with a reachable self [TTail]: tick_guard appends the
-     [$tick_iters_<f>] reset to the END of the entry file for the
-     natural-exit frame; a `return run` exit would skip it and leave a
-     stale budget for the next invocation.
+     be taken for a loop (main.ml has_self_tail).
+   - functions with a reachable self [TTail]: the removed tick guard
+     needed their natural exit. Nothing does now; lifting this would
+     save a frame per exit but changes output, so it is a separate step.
    - [~epilogue:true] (main.ml: a public entry of a dyn-heap program),
      whose file gets the DYNMEM §4.4 arena reset appended at its end
      for the same reason.

@@ -54,13 +54,10 @@ CODE = re.compile(rb"\{tag:-2,code:(\d+)")
 FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+([a-z_][A-Za-z0-9_]*)"
                  r"((?:\s+[a-z_][A-Za-z0-9_]*|\s*\([^)]*\))+)[^=\n]*=", re.M)
 PARAM = re.compile(r"\(([^)]*)\)|([a-z_][A-Za-z0-9_]*)")
-SHRINKS = {"__globals_init", "apply", "rt/apply"}
 # The scheduler rewrites every call that may reach a pause, and
 # pruning can make a function stop pausing (e.g. `apply` once the lambdas
 # that loop are gone), so surviving files legitimately differ; the
 # behaviour comparison still holds.
-UNWIND = os.environ.get("MCAML_YIELD_UNWIND") != "0"
-
 failures = []
 
 
@@ -161,15 +158,14 @@ def _run_once(w, fn: str, params: list, err):
             # ticks; compare finished runs (where they pause follows from
             # pricing, which pruning may change).
             t = 0
-            while UNWIND and t < 100000 and any(
+            while t < 100000 and any(
                     f.rsplit("/", 1)[-1] == "__resume" for f in w.scheduled):
                 todo, w.scheduled = w.scheduled, []
                 for f in dict.fromkeys(todo):
                     sim.run_function(w, f)
                 t += 1
-            if UNWIND:
-                w.scheduled = [f for f in w.scheduled
-                               if f.rsplit("/", 1)[-1] != "__resume"]
+            w.scheduled = [f for f in w.scheduled
+                           if f.rsplit("/", 1)[-1] != "__resume"]
     except Exception as e:  # noqa: BLE001 — compared, not judged
         err = f"{type(e).__name__}: {e}"
     heap = w.storage.get("mcaml:heap") or {}
@@ -230,11 +226,9 @@ def check_pruned(label, full: dict, pruned: dict, roots):
         if name not in full:
             # Scheduler files (loop copies, segments, yields) follow from
             # pricing, which depends on which callers survive pruning.
-            if not (UNWIND and re.search(
-                    r"(__|/)(?:[skweub]\d+|yield)(?:/|$)|__[skweub]\d+$", name)):
+            if not re.search(
+                    r"(__|/)(?:[skweub]\d+|yield)(?:/|$)|__[skweub]\d+$", name):
                 fail(f"{label}: new file {name}")
-        elif body != full[name] and name not in SHRINKS and not UNWIND:
-            fail(f"{label}: file {name} differs from the unpruned build")
     for r in roots:
         if r not in pruned:
             fail(f"{label}: entry file {r} missing")

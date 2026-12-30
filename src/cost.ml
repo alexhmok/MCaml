@@ -4,7 +4,7 @@
    contribute to its containing function's main body when [codegen_cfg]
    lowers it. The plan in
    [/Users/alexmok/.claude/plans/mcaml-microgpt-inference.md] §1.2 calls
-   this the "tick scheduler cost model"; tick_split.ml and tick_guard.ml
+   this the "tick scheduler cost model"; tick_split.ml and yield_unwind.ml
    (via main.ml) consume the per-block / per-function summaries to
    decide where to insert tick-split points so a single function
    invocation stays under [maxCommandChainLength].

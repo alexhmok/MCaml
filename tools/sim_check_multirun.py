@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Multi-invocation tick_guard check for scripts/tests/multirun_guard.mcaml.
+"""Multi-invocation budget check for scripts/tests/multirun_guard.mcaml.
 
-Reproduces (and, once fixed, pins) the stale-$tick_iters bug: the
-per-loop budget counter is reset on the yield path but was historically
-NOT reset when the loop exited naturally, so a second invocation of the
-same guarded loop in one session started with a stale count and could
-yield mid-run — even though the run fits comfortably inside the budget
-— leaving a synchronous caller (or a player reading $ret) with a
-partial result. sim.py models `schedule` as a no-op, so a premature
+A second run of the same loop in one session must start with a full
+budget: with what run 1 left over it could pause mid-run even though it
+fits comfortably, and a player reading $ret would see a stale result. sim.py models `schedule` as a no-op, so a premature
 yield shows up here as run 2 returning run 1's stale $ret.
 
     ./mcaml -o build_multirun < scripts/tests/multirun_guard.mcaml
@@ -24,24 +20,17 @@ import layout  # noqa: E402  (flat names in either file layout)
 
 
 def guard_limit(build_dir: str) -> int:
-    """Parse the per-loop iteration limit out of msum's guard line. The
-    guard sits in the file every iteration re-enters: msum itself,
-    msum__body when LICM gave msum a preheader wrapper, or msum__e0 when
-    The scheduler moved a loop entry behind its busy guard. Under
-    the scheduler the limit is the global budget / msum's
-    per-iteration checkpoint cost: there the stale state to guard
-    against is a budget left over by run 1."""
+    """Iterations of msum one budget pays for: the budget / the price in
+    its checkpoint. That sits in the file every iteration re-enters: msum
+    itself, msum__body when LICM gave msum a preheader wrapper, or
+    msum__e0 when the scheduler moved a loop entry behind its busy
+    guard."""
     files = layout.files(build_dir)
     for name in ("msum__body", "msum__e0", "msum"):
         if name not in files:
             continue
         with open(os.path.join(build_dir, files[name] + ".mcfunction")) as f:
             for line in f:
-                m = re.match(
-                    r'execute if score \$tick_iters_' + name +
-                    r' vars matches (\d+)\.\.', line)
-                if m:
-                    return int(m.group(1))
                 m = re.match(r'scoreboard players remove \$budget vars (\d+)$',
                              line)
                 if m:
@@ -55,7 +44,7 @@ def guard_limit(build_dir: str) -> int:
                     k = 1 + sum(1 for f in files
                                 if re.fullmatch(re.escape(name) + r"__u\d+", f))
                     return n // int(m.group(1)) * k
-    raise SystemExit("FAIL: no tick_guard limit line found for msum")
+    raise SystemExit("FAIL: no checkpoint found for msum")
 
 
 def run_msum(w: "sim.World", lo: int, n: int, acc0: int) -> int:
@@ -71,9 +60,9 @@ def main() -> int:
     sim.DIR = os.path.abspath(build_dir)
 
     limit = guard_limit(build_dir)
-    # Each run makes n+1 guarded entries. Pick n so one run fits well
+    # Each run makes n+1 iterations. Pick n so one run fits well
     # under the limit but two consecutive runs cross it: with a stale
-    # counter, run 2 yields mid-loop; with a per-run reset, it cannot.
+    # budget, run 2 pauses mid-loop.
     n = (3 * limit) // 4
     if n < 2:
         raise SystemExit(f"FAIL: guard limit {limit} too small to exercise")
@@ -91,8 +80,8 @@ def main() -> int:
         ok = False
     if ret2 != expect2:
         print(f"FAIL: run 2 ret={ret2} (want {expect2}) — stale "
-              f"$tick_iters_msum carried over from run 1 caused a "
-              f"premature mid-run yield (limit={limit}, n={n})")
+              f"budget carried over from run 1 caused a "
+              f"premature mid-run pause (limit={limit}, n={n})")
         ok = False
     if ok:
         print(f"OK: two back-to-back runs of a guarded loop both completed "

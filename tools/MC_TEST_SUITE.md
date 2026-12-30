@@ -76,13 +76,13 @@ directly, e.g. `/function mcaml:t16_fib_nontail` (then check that
 The harness itself exercises `cmd!`, string escapes, `execute`
 composition, and the `$ret` synchronous-call convention on every check.
 
-## 4. Run the async tick_guard test
+## 4. Run the async test
 
 ```
 /function mcaml:async_start
 ```
 
-This starts `sum(1..60000)` in a TCO'd loop that the tick guard slices
+This starts `sum(1..60000)` in a TCO'd loop that the scheduler spreads
 across game ticks (roughly 2,700 iterations per tick under the default
 60,000-command budget — about 22 ticks / 1 second total). Expected:
 

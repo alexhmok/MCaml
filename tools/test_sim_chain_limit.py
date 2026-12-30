@@ -47,12 +47,11 @@ def main() -> int:
                                      if not k.startswith(("MCAML_OUTLINE",
                                                           "MCAML_NESTED",
                                                           "MCAML_O0",
-                                                          "MCAML_YIELD_UNWIND",
                                                           "MCAML_NO_"))},
                                     MCAML_DEBUG_INFO="1",
                                     # the exact boundaries below pin the
-                                    # legacy tick_guard build
-                                    MCAML_YIELD_UNWIND="0"))
+                                    # build without checkpoints
+                                    MCAML_NO_TICK_GUARD="1"))
         if r.returncode != 0:
             print(r.stderr.decode())
             return 1
