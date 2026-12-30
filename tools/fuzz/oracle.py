@@ -1,7 +1,8 @@
 """Reference evaluator for fuzzer programs (mcast trees).
 
 Models MCaml's intended semantics directly in Python: int32 wrap on every
-arithmetic result, floor `/` and `%`, strict `&&`/`||`, left-to-right
+arithmetic result, floor `/` and `%`, `&&`/`||` strict but for a right side that
+may stop the program or print, left-to-right
 evaluation, arrays by reference (params alias the caller's storage),
 `for i = lo to hi` exclusive of hi with bounds evaluated once, Q16.16
 floats as wrapped ints with the codegen's `*.` / `/.` rounding.
@@ -39,9 +40,71 @@ class Partial:
         self.fname, self.supplied = fname, supplied
 
 
+# May stop the program or print: `&&` and `||` skip such a right side.
+ACTS = {"print", "sget"}
+ACTING_FUNS = {"String.sub", "String.make", "Char.chr"}
+
+
+def acting_funcs(prog):
+    """The test whether an expression may act (short_circuit.ml)."""
+    bodies = {f.name: f.body for f in prog.funcs}
+    for f in prog.funcs:
+        for n in f.body.walk():
+            if n.k == "letfn":
+                bodies[n.a[0]] = n.c[0]
+    acting = set()
+
+    def direct(n):
+        return n.k in ACTS or n.k == "strop" and n.a[0] in ACTING_FUNS
+    if not any(direct(n) for b in bodies.values() for n in b.walk()):
+        return lambda n: False
+
+    def may(e):
+        for n in e.walk():
+            if direct(n):
+                return True
+            if n.k in ("call", "pa", "callv") and n.a[0] in acting:
+                return True
+            if n.k == "var" and n.a[0] in acting:
+                return True
+            if n.k == "callv" and n.a[0] not in bodies:
+                return True
+            if n.k == "callf":
+                return True
+        return False
+    while True:
+        more = {f for f, b in bodies.items() if f not in acting and may(b)}
+        if not more:
+            break
+        acting |= more
+    return may
+
+
+def show(x, hole):
+    if hole == "b":
+        return "true" if x else "false"
+    return str(x)
+
+
+def fill(fmt, args):
+    """printf's text."""
+    out, args, i = "", list(args), 0
+    while i < len(fmt):
+        if fmt[i] == "%":
+            i += 1
+            out += "%" if fmt[i] == "%" else show(args.pop(0), fmt[i])
+        else:
+            out += fmt[i]
+        i += 1
+    return out
+
+
 class Eval:
     def __init__(self, prog, budget=200_000):
         self.p = prog
+        self.chat = ""
+        self.may_act = acting_funcs(prog)
+        self.lazy = {}
         self.funcs = {f.name: f for f in prog.funcs}
         self.globals = {n: [wrap(x) for x in v] for n, v in prog.globals}
         self.says = []
@@ -89,6 +152,36 @@ class Eval:
             return None
         if k == "var":
             return self.lookup(env, a[0])
+        if k in ("str", "chr"):
+            return a[0]
+        if k == "sget":
+            s, i = E(c[0], env), E(c[1], env)
+            if not 0 <= i < len(s):
+                raise IndexError(f"{s!r}.[{i}]")
+            return s[i]
+        if k == "parse":
+            s, d = E(c[0], env), None
+            if s.lstrip("-").isdigit() and s.isascii() and s.count("-") == s.startswith("-"):
+                return int(s)
+            return E(c[1], env)
+        if k == "sprintf":
+            return self.small(fill(a[0], [E(x, env) for x in c]))
+        if k == "print":
+            xs = [E(x, env) for x in c]
+            fmt = {"print_string": "%s", "print_int": "%d", "print_char": "%c",
+                   "print_endline": "%s\n", "print_newline": "\n"}.get(a[0], a[0])
+            self.chat += fill(fmt, xs)
+            return None
+        if k == "strop":
+            return self.strop(a[0], [E(x, env) for x in c])
+        if k == "bin" and a[0] in ("&&", "||"):
+            x = bool(E(c[0], env))
+            if id(n) not in self.lazy:
+                self.lazy[id(n)] = self.may_act(c[1])
+            if self.lazy[id(n)] and x == (a[0] == "||"):
+                return x
+            y = bool(E(c[1], env))
+            return x and y if a[0] == "&&" else x or y
         if k == "bin":
             x = E(c[0], env)
             y = E(c[1], env)
@@ -125,10 +218,8 @@ class Eval:
                 return x == y
             if op == "!=":
                 return x != y
-            if op == "&&":
-                return bool(x) and bool(y)
-            if op == "||":
-                return bool(x) or bool(y)
+            if op == "^":
+                return self.small(x + y)
             raise ValueError(op)
         if k == "if":
             return E(c[1], env) if E(c[0], env) else E(c[2], env)
@@ -245,6 +336,35 @@ class Eval:
             raise RuntimeError("match failure")
         raise ValueError(k)
 
+    def small(self, s):
+        if len(s) > 5000:
+            raise Budget()
+        return s
+
+    def strop(self, f, xs):
+        if f == "String.length":
+            return len(xs[0])
+        if f == "String.sub":
+            s, i, n = xs
+            if i < 0 or n < 0 or i + n > len(s):
+                raise IndexError(f"String.sub {xs}")
+            return s[i:i + n]
+        if f == "String.make":
+            return self.small(xs[1] * xs[0])
+        if f == "String.concat":
+            return self.small(xs[0].join(xs[1]))
+        if f == "Char.code":
+            return ord(xs[0])
+        if f == "Char.chr":
+            return chr(xs[0])
+        if f == "string_of_int":
+            return str(xs[0])
+        if f == "string_of_bool":
+            return show(xs[0], "b")
+        if f == "compare":
+            return (xs[0] > xs[1]) - (xs[0] < xs[1])
+        raise ValueError(f)
+
     def pmatch(self, p, v, b):
         tag = p[0]
         if tag == "w":
@@ -252,7 +372,7 @@ class Eval:
         if tag == "v":
             b[p[1]] = v
             return True
-        if tag == "i":
+        if tag in ("i", "s", "ch"):
             return v == p[1]
         if tag == "c":
             if v[0] != p[1]:
@@ -275,4 +395,5 @@ def run(prog, entry, args, budget=200_000):
     ret = ev.call(entry, [wrap(x) for x in args])
     if isinstance(ret, bool):
         ret = int(ret)
-    return ret, ev.says, {n: list(v) for n, v in ev.globals.items()}, ev.steps
+    return (ret, ev.says, {n: list(v) for n, v in ev.globals.items()}, ev.steps,
+            ev.chat)

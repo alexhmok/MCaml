@@ -3,6 +3,7 @@ evaluator (oracle.py) and the shrinker (shrink.py).
 
 Types are plain values:
   'int' 'bool' 'float' 'unit' 'list'         (list = int list; float = Q16.16)
+  'string' 'char'                            (Python strings, a char of length 1)
   ('arr', n)   ('mat', r, c)                 (int elements)
   ('ref', 'int'|'bool')
   ('adt', name)                              (monomorphic, declared per program)
@@ -131,6 +132,18 @@ def adt_of(t):
 NEGATED = {"<": ">=", ">=": "<", ">": "<=", "<=": ">"}
 
 
+def strlit(s, quote='"'):
+    out = []
+    for ch in s:
+        if ch in (quote, "\\"):
+            out.append("\\" + ch)
+        elif ch == "\n":
+            out.append("\\n")
+        else:
+            out.append(ch)
+    return quote + "".join(out) + quote
+
+
 def lit(n):
     return f"({n})" if n < 0 else str(n)
 
@@ -139,8 +152,14 @@ def as_arg(s):
     """[s] as an argument of `f x y`, in parentheses unless it has them."""
     if re.fullmatch(r"[\w.]+(\[[^\[\]]*\])?", s) or s == "[]":
         return s
+    if re.fullmatch(r'"([^"\\]|\\.)*"|\'([^\'\\]|\\.)\'', s):
+        return s
+    if s[0] not in "([{":
+        return f"({s})"
+    # brackets inside literals do not count
+    text = re.sub(r'"([^"\\]|\\.)*"|\'([^\'\\]|\\.)\'', lambda m: "x" * len(m.group()), s)
     depth = 0
-    for i, c in enumerate(s):
+    for i, c in enumerate(text):
         depth += (c in "([{") - (c in ")]}")
         if depth == 0:
             return s if i == len(s) - 1 else f"({s})"
@@ -185,7 +204,7 @@ def print_let(x, e, body):
     rhs = print_expr(e)
     alt = spelling(x + rhs, 4)
     typ = ""
-    if e.t in ("int", "bool", "float"):
+    if e.t in ("int", "bool", "float", "string", "char"):
         if alt == 1:
             typ = f" : {e.t}"
         elif alt == 2:
@@ -205,6 +224,10 @@ def print_pat(p):
         return p[1]
     if tag == "i":
         return str(p[1])            # MINUS INT is a pattern atom
+    if tag == "s":
+        return strlit(p[1])
+    if tag == "ch":
+        return strlit(p[1], "'")
     if tag == "c":
         if not p[2]:
             return p[1]
@@ -239,6 +262,25 @@ def print_expr(n):
         return f"(-{txt})" if a[0] < 0 else txt
     if k == "conv":                      # a = ("to_int"|"to_float",), c = [e]
         return print_call(a[0], c)
+    if k == "str":
+        return strlit(a[0])
+    if k == "chr":
+        return strlit(a[0], "'")
+    if k == "strop":                     # a = (function,), c = args
+        return print_call(a[0], c)
+    if k == "sget":                      # c = [string, position]
+        return f"{as_arg(P(c[0]))}.[{P(c[1])}]"
+    if k == "parse":                     # a = (variable,), c = [string, if none]
+        return (f"(match {print_call('int_of_string_opt', c[:1])} with "
+                f"Some {a[0]} -> {a[0]} | None -> {P(c[1])})")
+    if k == "print":                     # a = (function or format,), c = args
+        if a[0].startswith("print_"):
+            return "(" + (print_call(a[0], c) if c else a[0] + " ()") + ")"
+        f = "Printf.printf " + strlit(a[0])
+        return "(" + " ".join([f] + [as_arg(P(x)) for x in c]) + ")"
+    if k == "sprintf":
+        f = "Printf.sprintf " + strlit(a[0])
+        return "(" + " ".join([f] + [as_arg(P(x)) for x in c]) + ")"
     if k == "unit":
         return "()"
     if k == "var":

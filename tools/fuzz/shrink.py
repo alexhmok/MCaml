@@ -79,6 +79,10 @@ def leaf_for(t, prog):
         return Node("bool", "bool", (False,))
     if t == "unit":
         return Node("unit", "unit")
+    if t == "string":
+        return Node("str", "string", ("",))
+    if t == "char":
+        return Node("chr", "char", ("a",))
     if t == "list":
         return Node("nil", "list")
     if isinstance(t, tuple):
@@ -113,6 +117,9 @@ def node_candidates(n, prog):
         out.append(Node("int", "int", (1,)))
         if abs(n.a[0]) > 2:
             out.append(Node("int", "int", (n.a[0] // 2,)))
+    if n.k == "str" and len(n.a[0]) > 1:
+        half = len(n.a[0]) // 2
+        out += [Node("str", "string", (s,)) for s in (n.a[0][:half], n.a[0][half:])]
     for ch in n.c:
         if ch.t == n.t:
             out.append(ch)
@@ -133,7 +140,7 @@ def node_candidates(n, prog):
 
 def _pat_leaves(p):
     tag = p[0]
-    if tag in ("w", "v", "i", "nil", "b"):
+    if tag in ("w", "v", "i", "nil", "b", "s", "ch"):
         yield p
     elif tag == "c":
         for x in p[2]:

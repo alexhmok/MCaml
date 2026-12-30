@@ -151,7 +151,15 @@ def sim_run(outdir, entry, args):
         ret, ticks = None, 0
     heap = w.storage.get("mcaml:heap", {})
     globs = {k[4:]: v for k, v in heap.items() if k.startswith("__g_")}
-    return {"ret": ret, "say": list(w.say), "globals": globs,
+    # A message ends a line; the oracle has the text as OCaml prints it.
+    # (No generated string holds a newline.)
+    chat = "\n".join(str(m) for m in w.chat)
+    lits = len(w.storage.get("mcaml:rt", {}).get("lits", ()))
+    cells = len(w.storage.get("mcaml:objpool", {}).get("cells", ()))
+    if lits and cells > lits and not w.chain_aborts and err is None \
+            and (unwind or not ticks):
+        err = f"{cells - lits} heap cells left"
+    return {"ret": ret, "say": list(w.say), "globals": globs, "chat": chat,
             "aborted": bool(w.chain_aborts), "ticks": ticks, "err": err,
             "final_ret": final}
 
@@ -182,7 +190,7 @@ def obs_eq(o, ref):
     design across tick boundaries); globals compare only where both have them."""
     if o["err"] or ref.get("err"):
         return o["err"] == ref.get("err")
-    if o["say"] != ref["say"]:
+    if o["say"] != ref["say"] or o["chat"] != ref["chat"]:
         return False
     # An unwinding build's $ret is the call's real result even after a
     # pause (its resume finishes the call): compare it too.
@@ -198,6 +206,8 @@ def obs_eq(o, ref):
 
 def fmt_obs(o):
     s = f"ret={o['ret']} say={o['say']} globals={o['globals']}"
+    if o["chat"]:
+        s += f" chat={o['chat']!r}"
     if o.get("ticks"):
         s += f" ticks={o['ticks']}"
     if o.get("err"):
@@ -220,7 +230,7 @@ def check(prog, seed, configs=None, entries=None, inputs=None, use_oracle=True,
         for e in entries:
             for args in inputs:
                 try:
-                    ret, says, globs, steps = oracle.run(prog, e, args)
+                    ret, says, globs, steps, chat = oracle.run(prog, e, args)
                 except oracle.Budget:
                     res.status, res.detail = "skip", "oracle budget"
                     return res
@@ -232,6 +242,7 @@ def check(prog, seed, configs=None, entries=None, inputs=None, use_oracle=True,
                     res.detail = f"oracle error {type(ex).__name__}: {ex}"
                     return res
                 oracle_obs[(e, args)] = {"ret": ret, "say": says, "globals": globs,
+                                         "chat": chat[:-1] if chat[-1:] == "\n" else chat,
                                          "err": None, "ticks": 0}
 
     tmp = keep_dir or tempfile.mkdtemp(prefix="mcfuzz_")
