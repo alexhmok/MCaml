@@ -203,6 +203,7 @@ cmd! "schedule function mcaml:later 1t"; 7
 ]
 
 # On the real server only: what neither the sim nor FakeServer models.
+STOPPED = "error: an assertion failed; evaluation stopped"
 SESSIONS.append(
     ("statements and assertions", [], """\
 let f x =
@@ -222,9 +223,10 @@ not (1 <> 2)
       (None, "(note: tellraw output goes to players only; ..."),
       "- : int = 8",
       ("[tellraw] [MCaml] Assertion failed: <input 1>:2", None),
-      "error: an assertion failed; evaluation stopped",
+      # The legacy scheduler only leaves the function that asserts.
+      "- : int = 0" if LEGACY else STOPPED,
       ("[tellraw] [MCaml] Assertion failed: <input 6>:1", None),
-      "error: an assertion failed; evaluation stopped",
+      None if LEGACY else STOPPED,
       "<input 7>:1:1: Type Error: this must be of type unit (got int, expected unit)",
       "- : bool = false"]))
 

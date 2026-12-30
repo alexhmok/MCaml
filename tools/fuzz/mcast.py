@@ -15,6 +15,7 @@ literals, patterns), children the sub-expressions. Kinds and layouts are
 listed in print_expr below.
 """
 import re
+import zlib
 
 
 class Node:
@@ -125,6 +126,9 @@ def adt_of(t):
 
 # --- printing --------------------------------------------------------------
 
+NEGATED = {"<": ">=", ">=": "<", ">": "<=", "<=": ">"}
+
+
 def lit(n):
     return f"({n})" if n < 0 else str(n)
 
@@ -148,8 +152,45 @@ def print_fields(xs, show):
     return "(" + ", ".join(show(x) for x in xs) + ")"
 
 
+def spelling(text, n):
+    """Which of [n] equivalent spellings to print: fixed by the text, so
+    a program always prints the same way. 0 is the plain one."""
+    return zlib.crc32(text.encode()) % n
+
+
 def print_call(f, xs):
-    return f + " " + (" ".join(as_arg(print_expr(x)) for x in xs) or "()")
+    args = [as_arg(print_expr(x)) for x in xs]
+    if args and spelling(f + "".join(args), 5) == 1:
+        return "(" + " ".join([f] + args[:-1]) + " @@ " + args[-1] + ")"
+    return f + " " + (" ".join(args) or "()")
+
+
+def print_bin(op, l, r):
+    alt = spelling(l + op + r, 4)
+    if op == "%" and alt % 2:
+        op = "mod"
+    elif op == "!=" and alt % 2:
+        op = "<>"
+    elif op in NEGATED and alt == 1:
+        return f"(not ({l} {NEGATED[op]} {r}))"
+    return f"({l} {op} {r})"
+
+
+def print_let(x, e, body):
+    """`let x = e in body`, plain, with a type, or with `and`."""
+    rhs = print_expr(e)
+    alt = spelling(x + rhs, 4)
+    typ = ""
+    if e.t in ("int", "bool", "float"):
+        if alt == 1:
+            typ = f" : {e.t}"
+        elif alt == 2:
+            rhs = f"({rhs} : {e.t})"
+    if (alt == 3 and body.k == "let" and body.a[0] != x
+            and not re.search(rf"\b{x}\b", print_expr(body.c[0]))):
+        return (f"(let {x} = {rhs} and {body.a[0]} = {print_expr(body.c[0])}"
+                f" in {print_expr(body.c[1])})")
+    return f"(let {x}{typ} = {rhs} in {print_expr(body)})"
 
 
 def print_pat(p):
@@ -194,11 +235,11 @@ def print_expr(n):
     if k == "var":
         return a[0]
     if k == "bin":                       # a = (op,), c = [l, r]
-        return f"({P(c[0])} {a[0]} {P(c[1])})"
+        return print_bin(a[0], P(c[0]), P(c[1]))
     if k == "if":
         return f"(if {P(c[0])} then {P(c[1])} else {P(c[2])})"
     if k == "let":                       # a = (name,), c = [e1, e2]
-        return f"(let {a[0]} = {P(c[0])} in {P(c[1])})"
+        return print_let(a[0], c[0], c[1])
     if k == "letref":                    # a = (name,), c = [init, body]
         return f"(let {a[0]} = ref {as_arg(P(c[0]))} in {P(c[1])})"
     if k == "letarr":                    # a = (name,), c = elems + [body]

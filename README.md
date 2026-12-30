@@ -116,6 +116,28 @@ One difference: the space before `[` matters. `xs[0]` is an index,
 (`fun f(x: int) = g(x, 1)`) is converted by
 `python3 tools/to_ocaml_syntax.py FILE...`.
 
+The rest of everyday OCaml works as you expect:
+
+```ocaml
+type point = { x : int; y : int }
+
+let shift { x; y } dx = { x = x + dx; y }    (* `y` is short for `y = y` *)
+let low p = let { y; _ } = p in y mod 16      (* any pattern in `let` *)
+let check (p : point) =
+  assert (p.y <> 0);                          (* stops the program if false *)
+  let a = low p and (b : int) = p.x in
+  if not (a < b) then show @@ shift p 1  (* `f @@ x` is `f x` *)
+
+let () = cmd! "say loaded"                    (* runs when the pack loads *)
+```
+
+- A failed `assert` shows `[MCaml] Assertion failed: file:line` in the
+  chat and stops the whole run, however deep it is; there are no other
+  exceptions. The next call starts clean.
+- `let () = …` at the top level runs at datapack load and at every
+  `/reload`, as the server (there is no `@s`).
+- `mod` is `%`: floor semantics, so `-7 mod 3` is 2 (OCaml says -1).
+
 Self-recursive **tail**
 calls are compiled to in-place loops (no stack frames), so
 accumulator-style recursion is the idiomatic way to loop when `for`
@@ -597,7 +619,7 @@ players (slots):
 
 | Slot | Role |
 | --- | --- |
-| `$ret` | Return value of the most recent call. Every function writes it on exit, so it is only valid until the next call — and **not across tick boundaries**. For results that must survive ticks, use a `ref` and read its slot. |
+| `$ret` | Return value of the most recent call; unset if an `assert` failed. Every function writes it on exit, so it is only valid until the next call — and **not across tick boundaries**. For results that must survive ticks, use a `ref` and read its slot. |
 | `param_0`, `param_1`, … | Call arguments; set these before `/function mcaml:<name>`. |
 | `$r0`, `$r1`, … | Register-allocated locals, per-function pool. |
 | `$ref_<name>_<N>` | User `ref` cells. Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
@@ -684,7 +706,7 @@ Module map (`src/`):
 
 | Area | Modules |
 | --- | --- |
-| Frontend | `lexer.mll`, `parser.mly` (menhir), `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
+| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
 | Middle end | `knormal` (A-normal form), `tco`, `cfg` / `cfg_build` (the CFG IR every later pass runs on) |
 | Whole-program | `inline`, `closure_spec` + `closure_layout`, `monomorphize` |
 | Loop analysis | `dominators`, `loop_detect`, `liveness` |

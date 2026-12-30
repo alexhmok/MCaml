@@ -125,7 +125,7 @@ def tree(d: str) -> dict:
             with open(p, "rb") as f:
                 # formatting moves code, so the line an `assert` names may change
                 files[os.path.relpath(p, d)] = re.sub(
-                    rb"(Assertion failed: [^"]*):\d+", rb"\1", f.read())
+                    rb'(Assertion failed: [^"]*):\d+', rb"\1", f.read())
     return files
 
 

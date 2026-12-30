@@ -31,6 +31,7 @@ If you change a rule, change its test in the same commit.
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
 | `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
 | `OF:name` | `scripts/tests/test_ocaml_functions.mcaml` | `tools/sim_check_ocaml_functions.py` |
+| `EV:name` | function `t_name` of `scripts/tests/test_everyday_syntax.mcaml`, or `assertions`, `top-level statements`, `same code` (`SAME`) | `tools/sim_check_everyday_syntax.py` |
 | `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
@@ -42,7 +43,7 @@ If you change a rule, change its test in the same commit.
 | `DFE` | `tools/test_dfe.py` | run by `verify_canary.py` |
 
 All checkers above run under `python3 tools/verify_canary.py` (and CI,
-in five layouts); the alcotest suites run under `dune test`. Test
+in several layouts); the alcotest suites run under `dune test`. Test
 functions are cited by name rather than line number so that edits
 above them do not break citations.
 
@@ -60,7 +61,10 @@ either way (`OF:t_later_def`). The syntax MCaml had before
 (`fun f(x: int) = …`, `val`, `ref int`, `(a, b) -> c`) is a compile error
 that says what to write (`C:old fun definition`, `C:old val`, `C:old parameters`,
 `C:old function type`, `C:old unit function type`, `C:old ref type`); `tools/to_ocaml_syntax.py`
-converts old files.
+converts old files. `let a = … and b = …` without `rec` defines several
+globals or functions at once (`EV:top_and`; a repeated name:
+`C:top-level let and, same name`). Since any function may use any other,
+functions defined this way do see each other, unlike in OCaml.
 
 1.2. **`include "path"`.** Before lexing, a line consisting of exactly
 `include "path"` is replaced by that file's contents. Paths resolve
@@ -108,6 +112,20 @@ pruned function called is not a public entry (§19.5), so it gets no
 heap reset. `DFE`, `U:test_cli/"malformed options fail"`,
 `U:test_fmt/"pub let kept"`.
 
+1.6. **Top-level statements.** `let () = e` and `let _ = e` at the top
+level run `e` when the datapack loads, and again at every `/reload`:
+right after the global arrays get their values, in source order, those of
+`included` files included. `EV:top-level statements`. They are gathered
+into one function, `__main`, which `__globals_init` calls (so `__main` is
+a reserved name). It runs as the server: no player is `@s`, and at the
+first start of a world no player may be online to see a `tellraw`. It may
+pause like any run (§20.1), and until it ends the entry points answer
+"busy". If a run is paused when the datapack is reloaded, the statements
+are refused like any other call. With an entry set (§1.5), top-level
+statements are always kept: `DFE`. `let () = e` needs a `unit` value
+(`C:top-level let () of an int`). A top-level `let` cannot take a value
+apart (`C:top-level pattern`): globals are arrays only (§13.4).
+
 ## 2. Lexical structure
 
 Source: `src/lexer.mll`.
@@ -115,9 +133,12 @@ Source: `src/lexer.mll`.
 2.1. **Whitespace** is space, tab, `\r`, `\n`, `\r\n`. *Pinned by every
 suite.*
 
-2.2. **Comments** are `(* … *)` and do **not** nest: the first `*)`
-closes the comment. `P-rej:comments_do_not_nest`. An unterminated
-comment is a lexer error. *Unpinned.*
+2.2. **Comments** are `(* … *)` and nest. As in OCaml, a string literal
+or a quoted character (`'"'`) inside a comment hides its contents, so a
+`*)` in a string does not end the comment; a lone `"` in a comment is
+an error. The head of `scripts/tests/test_everyday_syntax.mcaml`,
+`U:test_fmt/"precedence traps"`, `C:comment left open`,
+`C:string left open in a comment`.
 
 2.3. **Integer literals** are `[0-9]+` — no sign. `-` is always an
 operator: `x-1` is subtraction (`P:sp16_unary_minus`). Unary minus on a
@@ -136,8 +157,10 @@ name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
 type names are keywords: `let rec and in if then else fun function pub val
 cmd! ref for to downto while do done begin end int float bool unit sel
 pos arr mat list darr region type match with when as of land lor lxor
-lsl lsr asr lnot true false`. `P-rej:keyword_not_identifier`
-(`let pos = 1` is a parse error).
+lsl lsr asr lnot mod assert true false`. `P-rej:keyword_not_identifier`
+(`let pos = 1` is a parse error), `C:mod is a keyword`. `not` is a
+predefined function, not a keyword: a program may define its own
+(`EV:not_local`).
 
 2.6. **Type variables** are `'` followed by `[A-Za-z0-9_]*` (`'a`).
 `U:test_parser_g4b/"multi-param decl"`.
@@ -155,11 +178,12 @@ followed by anything else is the append operator (§13.5). `xs @tail`
 appends (a selector never runs into a longer word), but `xs @a` is a
 selector: write `xs @ a`. `SX:t_append`.
 
-2.9. **Operators and punctuation**: `+ - * / %` (int), `+. -. *. /.`
-(float), `~-.`, `= != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
+2.9. **Operators and punctuation**: `+ - * / % mod` (int), `+. -. *. /.`
+(float), `~-.`, `= <> != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
 `@` (list append), `land lor lxor lsl lsr asr lnot` (bitwise, §7.5),
-`|>`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. There is no
-`<>` and no `==`; equality is `=`.
+`|>`, `@@`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. Equality
+is `=`, there is no `==`. `<>` and `!=` mean the same (`EV:neq`,
+`EV:neq_old`), and so do `mod` and `%` (`EV:mod_pct`, `EV:same code`).
 
 ## 3. Grammar
 
@@ -168,18 +192,19 @@ Derived from `src/parser.mly` (menhir, zero conflicts). Notation:
 
 ```
 program    ::= decl* EOF
-decl       ::= "let" ID "=" seq_expr                      (global value)
+decl       ::= "let" binding ("and" binding)*
              | "pub"? "let" fundef
              | "pub"? "let" "rec" fundef ("and" fundef)*
-fundef     ::= ID params (":" typ)? "=" seq_expr
+fundef     ::= ID params (":" typ)? rhs
+binding    ::= fundef | (ID | tpattern) (":" typ)? rhs
+             (at the top level: an ID, `()` or `_`)
+rhs        ::= "=" seq_expr | "=" expr "," {expr ","}     (tuple)
 params     ::= param param*
-param      ::= ID | "(" ")" | "(" pattern (":" typ)? ")"
-             | "(" pattern "," {pattern ","} (":" typ)? ")"
-             | "{" ID "=" pattern (";" ID "=" pattern)* "}"
+param      ::= ID | "(" ")" | "(" tpattern (":" typ)? ")" | precord
              | "type" tbind ("and" tbind)*
 tbind      ::= tparams? ID "=" "|"? ctor ("|" ctor)*
              | tparams? ID "=" typ                      (alias)
-             | ID "=" "{" field_decl (";" field_decl)* "}"
+             | ID "=" "{" field_decl (";" field_decl)* ";"? "}"
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"
 ctor       ::= CTOR | CTOR "of" typ_atom ("*" typ_atom)*
 field_decl ::= ID ":" typ
@@ -194,53 +219,58 @@ typ_atom   ::= "int" | "float" | "bool" | "unit" | "sel" | "pos"
              | typ_atom ID | typ_atom "list"           (postfix application)
              | "(" typ "," {typ ","} ")" ID
 
-seq_expr   ::= expr | expr ";" seq_expr
+seq_expr   ::= expr ";"? | expr ";" seq_expr
 expr       ::= simple | simple simple simple*             (call, `f x y`)
              | SELECTOR
              | "<" coord "," coord "," coord ">"
              | "cmd!" STRING
              | expr binop expr | expr bitop expr | "lnot" simple
              | expr "@" expr | expr "::" expr | "-" expr
-             | "let" ID "=" seq_expr "in" seq_expr
-             | "let" "(" pattern "," {pattern ","} ")" "=" seq_expr "in" seq_expr
-             | "let" lfun "in" seq_expr
-             | "let" "rec" lfun ("and" lfun)* "in" seq_expr
+             | "let" binding ("and" binding)* "in" seq_expr
+             | "let" "rec" fundef ("and" fundef)* "in" seq_expr
              | "if" expr "then" expr ("else" expr)?
-             | expr "|>" simple simple*
-             | "ref" simple | expr ":=" expr
+             | expr "|>" expr | expr "@@" expr
+             | "ref" simple | "assert" simple | expr ":=" expr
              | "for" ID "=" expr ("to" | "downto") expr "do" seq_expr "done"
              | "while" seq_expr "do" seq_expr "done"
              | "region" "(" "fun" "(" ")" "->" seq_expr ")"
              | "fun" params "->" expr
-             | "match" seq_expr "with" "|"? arm ("|" arm)*
+             | "match" (seq_expr | expr "," {expr ","}) "with" "|"? arm ("|" arm)*
              | "function" "|"? arm ("|" arm)*
-lfun       ::= fundef
 simple     ::= INT | FLOAT | "true" | "false" | STRING | ID
-             | "(" ")" | "(" seq_expr ")" | "begin" seq_expr? "end"
-             | "(" expr "," {expr ","} ")"                (tuple)
-             | "{" ID "=" expr (";" ID "=" expr)* "}"
-             | "{" simple "with" ID "=" expr (";" ID "=" expr)* "}"
-             | "[" "]" | "[" {expr ";"} "]" | "[|" {expr ";"}? "|]"
+             | "(" ")" | "(" seq_expr (":" typ)? ")" | "begin" seq_expr? "end"
+             | "(" expr "," {expr ","} (":" typ)? ")"     (tuple)
+             | "{" (simple "with")? field (";" field)* ";"? "}"
+             | "[" "]" | "[" {expr ";"} ";"? "]" | "[|" ({expr ";"} ";"?)? "|]"
              | "!" simple | "~-." simple | simple "." ID
              | simple"[" expr "]" | simple"[" expr "," expr "]"
-arm        ::= pattern ("when" expr)? "->" expr
+field      ::= ID ("=" expr)?
+arm        ::= tpattern ("when" expr)? "->" expr
+tpattern   ::= pattern | pattern "," {pattern ","} ("as" ID)?
 pattern    ::= cpat ("|" cpat)* | pattern "as" ID
 cpat       ::= bpat ("::" cpat)?
 bpat       ::= apat | CTOR apat
 apat       ::= INT | "-" INT | ID | "[" "]"
-             | "(" pattern ")" | "(" pattern "," {pattern ","} ")"
-             | "{" ID "=" pattern (";" ID "=" pattern)* "}"
+             | "(" tpattern (":" typ)? ")" | precord
+precord    ::= "{" pfield (";" pfield)* (";" "_")? ";"? "}"
+pfield     ::= ID ("=" pattern)?
 ```
+
+A tuple needs no parentheses after the `=` of a `let`, after `match`, and
+in the pattern of a `let` or an arm (`EV:let_tuple`, `EV:match_tuple`).
+Elsewhere it does; OCaml asks for them nowhere.
 
 3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
 < `|` < `let`/`if` bodies < `:=` (right) < `||` < `&&` <
-`= != < > <= >= |>` (left) < `@` (right) < `::` (right) < `+ - +. -.`
-(left) < `* / % *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
-prefix `-` < calls `f x`, `ref x`, `lnot x` < postfix `[ ]` and `.` <
+`= <> != < > <= >= |>` (left) < `@ @@` (right) < `::` (right) < `+ - +. -.`
+(left) < `* / % mod *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
+prefix `-` < calls `f x`, `ref x`, `lnot x`, `assert x` < postfix `[ ]` and `.` <
 prefix `!` and `~-.`. These are OCaml's levels, so `!r.x` is `(!r).x`
 (`OF:t_deref_field`), `- f x` negates the call (`OF:t_neg_call`),
 `ref f x` is an error (`C:ref takes one operand`), and `r := x |> f`
 assigns the piped result (`OF:t_pipe_prec`, `OF:t_pipe_if`).
+`1 + x mod 4 * 3`: `EV:mod_prec`. `not a && b` is `(not a) && b`
+(`EV:not_and`).
 `2 + 3 * 4 = 14`: `S:t01_arith_precedence`. Comparisons are left
 associative, so `a < b < c` compares a bool and is a type error
 (§5.4). The bitwise levels: `SX:t_bit_prec`; that the formatter's
@@ -271,19 +301,39 @@ touching a name or a closing bracket, `xs[0]` is an index; after a space,
 `f [1; 2]` passes a list (`OF:t_index`, `OF:t_list_arg`).
 
 `x |> f a b` is `f a b x`: `S:t60_pipe`, `OF:t_pipe_last`,
-`OF:t_pipe_paren_last`, `OF:t_tuple_pipe`.
+`OF:t_pipe_paren_last`, `OF:t_tuple_pipe`. `f a @@ x` is `f a x` too, and
+groups to the right: `f @@ g @@ x + 1` is `f (g (x + 1))` (`EV:at`,
+`EV:at_right`, `EV:at_partial`, `C:@@ without a function`). Either side
+may be a lambda (`EV:at_fun`, `EV:pipe_fun`). Both cost nothing over the
+direct call (`EV:same code`).
 
 3.4. **Match arms and lambda bodies extend as far as possible**: a
 nested `match` takes every following `| arm`, so parenthesize an inner
 match (as in `D:d23_tuple_in_ctor`). A lambda body is an `expr`, so a
 trailing `; e` sequences outside the lambda. *Unpinned.*
 
-3.5. **Destructuring `let`** takes tuple patterns only (records
-destructure through `match`): `D:d21_destructuring_let`,
-`D:d20_tuple_swap`.
+3.5. **`let` with a pattern** takes any pattern (§12.2) that always
+matches: tuples, records, constructors of one-constructor types, `_`,
+`as`, at any depth. `D:d21_destructuring_let`, `D:d20_tuple_swap`,
+`EV:let_nested`, `EV:let_ctor`, `EV:let_record`, `EV:let_as`. One that can
+fail is an error (`C:refutable let`), where OCaml only warns.
+`let () = e in b` is `e; b` with `e` of type `unit` (`EV:let_unit`,
+`C:let () of an int`); `let _ = e in b` drops any value.
+
+3.5a. **`let x = a and y = b in …`** evaluates `a`, then `b`; neither sees
+`x` or `y` (`EV:let_and`, `C:let and, not recursive`). Functions and
+patterns can be mixed in (`EV:let_and_fun`), a name can be bound once
+(`C:let and, same name`).
+
+3.5b. **Type annotations**: `(e : t)`, `let x : t = e`, `(p : t)` in a
+pattern. The value must have type `t` (`EV:annot`, `EV:let_annot`,
+`EV:annot_match`, `C:annotation`, `C:let annotation`, `C:pattern annotation`,
+`C:top-level annotation`), which costs nothing (`EV:same code`). Type
+variables are not supported there (`C:annotation with a type variable`).
 
 3.6. **Lists**: `[a; b; c]` is `a :: b :: c :: []`. `S:t36_cons_head`,
-`D:d15_cons_binders`.
+`D:d15_cons_binders`. A `;` may follow the last element of a list, array,
+record or sequence: `EV:trailing`.
 
 ## 4. Types
 
@@ -416,7 +466,21 @@ mutual recursion) are ordinary calls and use stack depth. *Unpinned
 
 6.7. **No exceptions, no runtime errors.** No MCaml operation traps:
 division by zero has a defined result (§7.3), and out-of-range array
-indices read 0 / write nothing (§10.5).
+indices read 0 / write nothing (§10.5). Only `assert` stops a program.
+
+6.8. **`assert e`** does nothing if `e` is true. If it is false, the
+position is shown in the chat of every player,
+`[MCaml] Assertion failed: file:line`, and the whole run stops: nothing
+that would come after it runs, in any caller, and nothing can catch it.
+`$ret` is then unset (it has no value at all), and `$busy` stays 1 until
+the next tick, when the call frames, paused work and heap cells of the
+run are dropped; the next call starts clean. What the run changed before
+(arrays, refs, the world) stays. `EV:assertions`. `assert e` is `unit`
+(`C:assert is unit`), but `assert false` has any type and serves as the
+"cannot happen" arm of a `match`. A true assertion costs its condition
+and one or two commands; to have none in a release, take them out: there
+is no flag that ignores them. With the legacy guard (§20.3a) only the
+function holding the assertion returns.
 
 ## 7. Integers
 
@@ -437,6 +501,9 @@ vanilla `/=` and `%=` (measured in-game 2026-07-07):
 `S:t06_mod_pos`; `U:test_const_fold/"floor literals"`,
 `"floor grid identity"`, `"Div/Mod const rewrite"`.
 `MIN_INT / -1 = MIN_INT`: `P:sp11_min_div_neg1_runtime`.
+
+`mod` is another spelling of `%` (`EV:mod`), so it differs from OCaml's
+on negative numbers: `-7 mod 3` is 2, not -1.
 
 7.4. **Division or modulo by zero yields the dividend**: `a / 0 = a`
 and `a % 0 = a`. Vanilla's `/=`/`%=` throw `arguments.operation.div0`
@@ -470,6 +537,12 @@ expensive. `P:sp03_and_strict`, `P:sp04_or_strict`.
 8.3. There are no boolean patterns (`match b with true -> …` is a
 parse error) and no `=` on booleans (§5.4); use `if`.
 `P-rej:bool_literal_pattern`.
+
+8.4. **`not b`** negates. It is a function (`EV:not_value` passes it as
+one), but calling it costs no more than writing the opposite test: `if not
+c` swaps the branches, `not (a < b)` is `a >= b`, `not (not b)` is `b`, and
+any other `not` is one subtraction. `EV:not`, `EV:not_cmp`,
+`EV:not_not`, `EV:not_if`, `EV:same code`, `C:not of an int`.
 
 ## 9. Refs
 
@@ -581,7 +654,10 @@ order, omitted fields are wildcards). `D:d04_nested_patterns`,
 `D:d06_int_literal_arms`, `P:sp23_neg_int_pattern`,
 `D:d07_wildcard_fields`, `D:d14_list_dispatch` … `D:d17_int_literal_heads`,
 `D:d24_ctor_in_tuple`, `D:d30_record_pattern`,
-`D:d31_record_omit_fields`.
+`D:d31_record_omit_fields`. In a record pattern `x` alone means `x = x`
+(`EV:pun_match`, `EV:pun_param`), and a last `_` says that fields are
+left out on purpose; it changes nothing, since omitted fields are always
+allowed (`C:_ first in a record pattern`).
 
 12.3. The scrutinee is evaluated once; arms are tried top to bottom and
 the first match wins: `D:d04_nested_patterns`,
@@ -624,7 +700,9 @@ order; `r.f` reads a field; records are immutable (build a new one).
 `D:d28_record_access`, `D:d29_record_permuted_lit`,
 `D:d32_record_cross_fn`, `D:d35_nested_record`,
 `P-rej:record_literal_missing_field`,
-`P-rej:record_literal_duplicate_field`, `ST:S6`.
+`P-rej:record_literal_duplicate_field`, `ST:S6`. In a literal and after
+`with`, `x` alone means `x = x`: `EV:pun`, `EV:pun_with`, `EV:pun_mixed`,
+`C:short field without a variable`.
 
 13.3. **Lists**: `[]`, `::`, builtins `head`, `tail`, `is_nil`, list
 patterns. `S:t36_cons_head` … `S:t40_list_from_helper`,
@@ -632,7 +710,8 @@ patterns. `S:t36_cons_head` … `S:t40_list_from_helper`,
 `[]` are undefined. *Unpinned.*
 
 13.4. **Global values** `let g = [| c1; c2; … |]`: the right-hand side
-must be an array literal of int or float constants (`C:bad val RHS`).
+must be an array literal of int or float constants (`C:bad val RHS`),
+optionally with its type: `let g : arr[int, 2] = …` (`EV:top_annot`).
 It is initialized once, at datapack load, into `mcaml:heap __g_<name>`;
 functions read and write it like a local array, and writes persist
 across calls. `S:t41_global_static_idx`, `S:t42_global_dyn_sum`,
@@ -859,7 +938,8 @@ reset. The `$objpool_next = 0` post-run assertion in
 
 19.6. **Loading.** `tools/pack_datapack.py` writes `init.mcfunction`
 (objective, storage roots, `$c256`) and wires `init`, then
-`__globals_init` (the global `val` initializer, when present), to
+`__globals_init` (the initializer of global values, which ends by running
+the top-level statements, §1.6; when present), to
 `#minecraft:load`. *Packager output unpinned by the canary;
 `tools/MANUAL_TEST.md` is the in-game check.*
 
@@ -867,6 +947,7 @@ reset. The `$objpool_next = 0` post-run assertion in
 - The function name `init` is rejected (the packager owns
   `init.mcfunction`): `C:reserved name`. Under
   `MCAML_NESTED_FILES=1`, `rt` is reserved as well. *`rt` unpinned.*
+  `__main` is reserved in a program with top-level statements (§1.6).
 - Score holders starting with `$` and `param_<digits>` are
   compiler-owned; user code cannot name them (identifiers cannot start
   with `$`), but `cmd!` text can. `$ref_` slots are touched only by the
@@ -874,7 +955,8 @@ reset. The `$objpool_next = 0` post-run assertion in
 - Storage namespace `mcaml:` and every runtime helper file name
   (`cons_head`, `obj_tag`, `obj_f<k>`, `obj_cell`, `apply`,
   `apply_jump`, `apply_dispatch_<k>`,
-  `<aid>_get`/`_set`, `__globals_init`, `region_*`, `<f>_call<N>`,
+  `<aid>_get`/`_set`, `__globals_init`, `__fail`, `__abort`, `__assert<N>`,
+  `region_*`, `<f>_call<N>`,
   `<f>__body`, `<f>__cont<N>`, `<f>__arm<N>`, `<f>__for<N>`,
   `<f>__lam<N>`) are effectively reserved but **not enforced** (D9).
 
@@ -926,7 +1008,7 @@ stays under the limit (`TK`); functions of other packs called from a
 Rules above that no test pins (candidates for future tests):
 
 - Function signatures naming later-declared types (§1.3).
-- Unterminated comments; integer literal range (§2.2, §2.3, D1).
+- Integer literal range (§2.3, D1).
 - Greedy nested `match`/lambda bodies (§3.4).
 - Builtin arity diagnostics (§5.7).
 - Tail calls to other functions use stack depth (§6.6).
