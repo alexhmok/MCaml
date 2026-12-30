@@ -12,3 +12,4 @@ build/
 dist/
 __pycache__/
 dev_trace/trace.txt
+!scripts/demos/superopt/rewrites/*.mcfunction
