@@ -272,6 +272,21 @@ def main() -> int:
             "!r = 0", "!r = 3", "!s = 3", "!r = 6",
             "[program exited] nested_sum returned $ret = 9"])
 
+        # A ref on the heap prints from its cell.
+        hr = os.path.join(work, "heap_ref.mcaml")
+        with open(hr, "w") as f:
+            f.write("let rec bump r n =\n  if n = 0 then 0\n"
+                    "  else (r := !r + n;\n    bump r (n - 1))\n"
+                    "let main (n : int) =\n  let count = ref 5 in\n"
+                    "  let k = bump count n in\n  !count + k\n")
+        compile_(hr, os.path.join(work, "hr"))
+        out = drive(os.path.join(work, "hr"), ["main", "3"], [
+            "break heap_ref.mcaml:4", "run", "print !r", "c", "print !r",
+            "delete", "c"])
+        ok &= expect_in_order("heap refs", out, [
+            "!r = 8  (heap cell 0)", "!r = 10  (heap cell 0)",
+            "[program exited] main returned $ret = 11"])
+
         # 3b slot windows: a guarded non-recursive call goes through a
         # frameless _callN helper (no mcaml:stk frame). The caller's
         # variables keep their live scores (not "<not preserved>"), and

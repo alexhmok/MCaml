@@ -175,6 +175,9 @@ let rec fib n =
   else (let r = fib (n - 1) + fib (n - 2) in memo.(n) <- r; r)
 let t_memo () = fib 11
 
+(* Stops at the assertion; the store before it stays. *)
+let failed_run () = let t = table in t.(2) <- 31; assert (t.(0) > 100); 1
+
 (* ---- values across pauses, and regions ---- *)
 let rec spin n = if n = 0 then 0 else spin (n - 1)
 let t_pause () =
