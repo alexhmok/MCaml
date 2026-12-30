@@ -561,10 +561,11 @@ forms (2026-12-30, on a 6-core VM; compiled programs from the compiler as of
 * `diff_sim.py` over the 11 canary builds: 0 mismatches, 1 function timed
   out.
 * `test_accept.py` 7/7, `test_mcequiv.py` 6/6.
-* `selfcheck.py`: all 429 supported functions of the ten builds other than
-  `graph` **proved** equal to themselves (8 min). `graph` (170 functions) is
-  not finished: its largest need more than 10 minutes each, and
-  `dijkstra_step` more than 6 GB.
+* `selfcheck.py --mem 4500 --jobs 5 --wall 1800`: 595 of the 599 supported
+  functions **proved** equal to themselves, none refuted. The other 4
+  (`dijkstra_step`, `prim_step`, `bfs_step`, `ek_step`, all in `graph`) were
+  killed for lack of memory on the 6 GB VM, so they are not checked. `graph`
+  took 6.4 hours, the ten other builds 8 minutes.
 
 Known gap: 214 of the 813 functions of those builds are `unsupported`. Since
 heap cells are read through one copy (`data modify storage mcaml:tmp cell set
