@@ -101,14 +101,15 @@ let rec check_pattern (t : typ) (p : pattern) : (string * typ) list =
             | (f0, _) :: _ ->
                 (match Hashtbl.find_opt record_fields f0 with
                  | Some (owner, _, _) ->
-                     unify_msg t (TAdt (owner, []))
+                     let r = fresh_instance owner in
+                     unify_msg t r
                        "record pattern requires a record scrutinee";
-                     check_pattern (TAdt (owner, [])) p
+                     check_pattern r p
                  | None ->
                      raise (Error (Printf.sprintf
                        "unknown record field %s" f0))))
-       | TAdt (name, _) when Hashtbl.mem record_decls name ->
-           let decl = Hashtbl.find record_decls name in
+       | TAdt (name, args) when Hashtbl.mem record_decls name ->
+           let decl = record_fields_at name args in
            (* dup fields within the pattern *)
            let rec dup = function
              | (a, _) :: rest ->
@@ -210,7 +211,8 @@ let rec check_tuple_elem (ty : typ) : unit =
       raise (Error
         "tuple element: darr is not supported in v1 (a dynamic array \
          is a base+len pair, not a single handle)")
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TSelector | TPos ->
       raise (Error
         "tuple element type is not representable as an objpool cell \
          field")
@@ -375,8 +377,8 @@ let rec useful (tys : typ list) (matrix : pattern list list)
        | PRecord qfields ->
            let decl =
              match resolve ty with
-             | TAdt (n, _) when Hashtbl.mem record_decls n ->
-                 Hashtbl.find record_decls n
+             | TAdt (n, args) when Hashtbl.mem record_decls n ->
+                 record_fields_at n args
              | _ ->
                  raise (Error
                    "internal error: record pattern on a non-record column in \
@@ -415,10 +417,10 @@ let rec useful (tys : typ list) (matrix : pattern list list)
               so it falls to the final catch-all arm — witnesses never
               contain tvars. *)
            (match resolve ty with
-            | TAdt (name, _) when Hashtbl.mem record_decls name ->
+            | TAdt (name, args) when Hashtbl.mem record_decls name ->
                 (* D8: record column — a single always-present "ctor",
                    same shape as the TTuple arm below. *)
-                let decl = Hashtbl.find record_decls name in
+                let decl = record_fields_at name args in
                 let ar = List.length decl in
                 let has_rec =
                   List.exists (fun row ->

@@ -128,7 +128,7 @@ let rec s_def (d : def) : string =
   | Val (n, e) -> Printf.sprintf "Val(%S,\n  %s)" n (s_expr 2 e)
   | Do (_, e) -> Printf.sprintf "Do(\n  %s)" (s_expr 2 e)
   | TypeDecl (n, _, _) -> Printf.sprintf "TypeDecl(%S, ...)" n
-  | RecordDecl (n, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
+  | RecordDecl (n, _, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
   | TypeAlias (n, _, t) -> Printf.sprintf "TypeAlias(%S, %s)" n (s_typ t)
   | TypeRec ds -> String.concat "\n" ("TypeRec" :: List.map s_def ds)
 
@@ -319,13 +319,8 @@ let () =
     | _ -> ()
   ) program;
 
-  List.iter (function
-    | Fun (name, params, ret, body)
-      when not (For_lift.is_synthetic_name name) ->
-        Typing.type_fun_def ~extra_env:(For_lift.ref_captures_of name)
-          name params ret body
-    | _ -> ()
-  ) program;
+  Typing_program.run ~each:List.iter ~refs:For_lift.ref_captures_of
+    ~is_loop:For_lift.is_synthetic_name program;
   let program =
     List.map (function
       | Fun (name, params, ret, body) ->

@@ -45,12 +45,12 @@ let is_constructor (name : string) : bool = Hashtbl.mem ctor_info name
 
 (* ---- D8: nominal record environment --------------------------------- *)
 
-(* record type name -> fields in declaration order. Disjoint from
-   adt_decls by construction (registration rejects collisions), but a
+(* record type name -> (type parameters, fields in declaration order).
+   Disjoint from adt_decls by construction (registration rejects collisions), but a
    record VALUE still types as TAdt name — no new typ constructor —
    so param passing, field representability, and the D5 region-return
    rejection reuse the TAdt arms. *)
-let record_decls : (string, (string * typ) list) Hashtbl.t =
+let record_decls : (string, string list * (string * typ) list) Hashtbl.t =
   Hashtbl.create 8
 
 (* field name -> (owner record type, decl-order index, field type).
@@ -60,6 +60,12 @@ let record_decls : (string, (string * typ) list) Hashtbl.t =
 let record_fields : (string, string * int * typ) Hashtbl.t =
   Hashtbl.create 16
 
+(* The parameters of a declared type, [None] for an unknown name. *)
+let type_params (name : string) : string list option =
+  match Hashtbl.find_opt adt_decls name, Hashtbl.find_opt record_decls name with
+  | Some (ps, _), _ | None, Some (ps, _) -> Some ps
+  | None, None -> None
+
 
 (* Set by [build_sigs]: from then on every top-level function is in
    [fun_sigs], so typing a call to a name that is neither a local,
@@ -68,21 +74,39 @@ let record_fields : (string, string * int * typ) Hashtbl.t =
    oracle still relies on). *)
 let sigs_complete : bool ref = ref false
 
-(* Lambda helpers for_lift cut out of a def: helper -> enclosing def.
-   A lambda helper's signature shares tvars with its parent's params
-   (its captures), and it is typed right AFTER the parent, so those
-   tvars must not block the parent's generalization (see
-   Typing_unify.global_free_tvars). *)
+(* Helpers for_lift cut out of a def (lambdas, loops, local functions
+   with captures): helper -> enclosing def. A helper's signature shares
+   tvars with its parent's params (its captures), and only the parent
+   uses it, so those tvars must not block the parent's generalization
+   (see Typing_unify.global_free_tvars). *)
 let lambda_parent : (string, string) Hashtbl.t = Hashtbl.create 16
 
-(* A local function for_lift cut out of a def, not typed yet: its
-   parameters (captures first), return type, body and borrowed refs.
-   [infer] types it at its first call, so the rest of the enclosing def
-   sees its real types instead of variables solved too late. *)
-let pending_local
-    : (string, (string * typ) list * typ * expr * (string * typ) list)
-      Hashtbl.t =
+(* A function for_lift cut out of a def. *)
+type lifted_fun = {
+  params : (string * typ) list;       (* captures first *)
+  n_caps : int;
+  ret : typ;
+  body : expr;
+  borrowed : (string * typ) list;     (* refs used by name *)
+  group : int;                        (* same for one `let rec .. and ..` *)
+}
+
+(* Local functions not typed yet. [infer] types one at its first call, so
+   the rest of the enclosing def sees its real types instead of variables
+   solved too late. *)
+let pending_local : (string, lifted_fun) Hashtbl.t = Hashtbl.create 16
+
+let lambda_defs : (string, lifted_fun) Hashtbl.t = Hashtbl.create 16
+
+(* The body of each lifted `for` loop, with its variable and the refs it
+   borrows. [infer] types it at the call that starts the loop, in the
+   scope the loop was written in. *)
+let loop_bodies : (string, string * expr * (string * typ) list) Hashtbl.t =
   Hashtbl.create 16
+
+(* Typing_program's second attempt: definitions are typed after the ones
+   they use, and local functions and let-bound lambdas are generalized. *)
+let general : bool ref = ref false
 
 (* What to call a compiler-named function in a message. *)
 let shown_as : (string, string) Hashtbl.t = Hashtbl.create 16
@@ -110,6 +134,9 @@ let reset_tables () : unit =
   Hashtbl.reset record_fields;
   Hashtbl.reset lambda_parent;
   Hashtbl.reset pending_local;
+  Hashtbl.reset lambda_defs;
+  Hashtbl.reset loop_bodies;
+  general := false;
   Hashtbl.reset shown_as;
   Hashtbl.reset borrowed_refs;
   sigs_complete := false

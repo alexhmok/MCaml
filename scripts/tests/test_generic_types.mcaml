@@ -1,0 +1,182 @@
+(* test_generic_types.mcaml — type variables in annotations, records with
+   type parameters, and functions used at several types. Every `t_*`
+   function is an entry point whose result tools/sim_check_generic_types.py
+   compares with the value written there. *)
+
+type 'a box = { v : 'a; n : int }
+type ('a, 'b) pair = { fst : 'a; snd : 'b }
+type 'a tree = Leaf | Node of 'a node
+and 'a node = { l : 'a tree; x : 'a; r : 'a tree }
+type ('s, 'a) machine = { state : 's; step : 's -> 'a -> 's }
+type 'a stack = { items : 'a list; size : int }
+type 'a twice = 'a * 'a
+type int_box = int box
+type 'a event = Tick | Got of 'a
+type done_ = { what : unit; code : int }
+
+(* Used before they are defined, at several types. *)
+let t_forward () =                                                    (* 6 *)
+  if same true then same 1 + total (both 2 3) else 0
+let t_forward_list () = length [1; 2] + length [true] + length [[1]; [2]]  (* 5 *)
+let rec length l = match l with [] -> 0 | _ :: t -> 1 + length t
+let same x = x
+let both a b = (a, b)
+let total (a, b) = a + b
+
+(* --- type variables in annotations --- *)
+let id (x : 'a) : 'a = x
+let rec map (f : 'a -> 'b) (l : 'a list) : 'b list =
+  match l with [] -> [] | h :: t -> f h :: map f t
+let rec fold (f : 'b -> 'a -> 'b) (acc : 'b) (l : 'a list) : 'b =
+  match l with [] -> acc | h :: t -> fold f (f acc h) t
+let sum l = fold (fun a b -> a + b) 0 l
+let plus_one (x : 'a) = x + 1
+let compose (f : 'b -> 'c) (g : 'a -> 'b) : 'a -> 'c = fun x -> f (g x)
+let swap (p : 'a twice) : 'a twice = let (a, b) = p in (b, a)
+
+let t_id () = if id true then id 7 else 0                             (* 7 *)
+let t_map () = sum (map (fun b -> if b then 1 else 10) [true; false; true])  (* 12 *)
+let t_instantiated () = plus_one 4                                    (* 5 *)
+let t_compose () =                                                    (* 1 *)
+  let f = compose (fun b -> if b then 1 else 0) (fun n -> n > 3) in f 4
+let t_alias () = let (a, b) = swap (1, 2) in                          (* 21 *)
+  let (c, d) = swap (true, false) in
+  if c then 0 else if d then a * 10 + b else 0
+let t_lambda () =                                                     (* 3 *)
+  let first = fun (a : 'a) (b : 'a) -> a in first 3 4
+let t_local () =                                                      (* 9 *)
+  let keep (x : 'a) (y : 'b) : 'a = x in keep 9 true
+
+(* --- records with parameters --- *)
+let make (v : 'a) : 'a box = { v = v; n = 1 }
+let get (b : 'a box) : 'a = b.v
+let relabel b v = { b with v = v }
+let count b = { b with n = b.n + 1 }
+let flip { fst = a; snd = b } = { fst = b; snd = a }
+let open_box (b : int_box) = b.v + b.n
+let rec insert (x : int) (t : int tree) : int tree =
+  match t with
+  | Leaf -> Node { l = Leaf; x = x; r = Leaf }
+  | Node n ->
+      if x < n.x then Node { n with l = insert x n.l }
+      else Node { n with r = insert x n.r }
+let rec size (t : 'a tree) : int =
+  match t with Leaf -> 0 | Node { l = l; r = r } -> size l + 1 + size r
+let rec tree_map (f : 'a -> 'b) (t : 'a tree) : 'b tree =
+  match t with
+  | Leaf -> Leaf
+  | Node { l = l; x = x; r = r } ->
+      Node { l = tree_map f l; x = f x; r = tree_map f r }
+let rec trues t =
+  match t with
+  | Leaf -> 0
+  | Node { l = l; x = x; r = r } -> trues l + (if x then 1 else 0) + trues r
+let rec feed m l =
+  match l with [] -> m.state | h :: t -> feed { m with state = m.step m.state h } t
+let push x s = { items = x :: s.items; size = s.size + 1 }
+
+let t_construct () = if get (make true) then get (make 5) else 0      (* 5 *)
+let t_update_type () = (relabel (make 1) [4; 5]).n + sum (relabel (make true) [4; 5]).v  (* 10 *)
+let t_update_same () = (count (count (make true))).n                  (* 3 *)
+let t_pattern_param () = let p = flip { fst = 3; snd = true } in      (* 3 *)
+  if p.fst then p.snd else 0
+let t_alias_record () = open_box { v = 4; n = 2 }                     (* 6 *)
+let t_tree () = size (insert 1 (insert 9 (insert 5 Leaf)))            (* 3 *)
+let t_tree_map () =                                                   (* 2 *)
+  trues (tree_map (fun n -> n > 4) (insert 1 (insert 9 (insert 5 Leaf))))
+let t_function_field () =                                             (* 32 *)
+  feed { state = 0; step = fun s b -> if b then s + 10 else s + 1 }
+       [true; false; true; true; false]
+let t_function_field_2 () =                                           (* 6 *)
+  sum (feed { state = []; step = fun s x -> x :: s } [1; 2; 3])
+let t_nested () = (get (get (make (make 8)))) + (make (make 8)).v.n   (* 9 *)
+let t_stack () = let s = push true (push false { items = []; size = 0 }) in  (* 2 *)
+  match s.items with a :: _ -> if a then s.size else 0 | [] -> 0
+let t_nested_pattern () =                                             (* 7 *)
+  match { fst = Some 7; snd = [true] } with
+  | { fst = Some x; snd = b :: _ } -> if b then x else 0
+  | { fst = _; snd = _ } -> 1
+
+(* --- groups and local functions --- *)
+let rec evens l = match l with [] -> [] | h :: t -> h :: odds t
+and odds l = match l with [] -> [] | _ :: t -> evens t
+let t_group () = sum (evens [1; 2; 3; 4]) + length (odds [true; false; true])  (* 5 *)
+let t_let_lambda () = let id = fun x -> x in if id true then id 4 else 0  (* 4 *)
+let t_capture () = adding 10                                          (* 32 *)
+let adding k =
+  let rec len l = match l with [] -> k | _ :: t -> 1 + len t in
+  let tag x = (x, k) in
+  let (b, _) = tag true in
+  let (n, m) = tag (len [1; 2]) in
+  if b then n + m + len [] else 0
+let t_local_group () =                                                (* 11 *)
+  let base = 10 in
+  let rec up l = match l with [] -> base | _ :: t -> down t
+  and down l = match l with [] -> base + 1 | _ :: t -> up t in
+  up [true] + up [1; 2] - down [[1]; [2]] + 1
+let t_value () =                                                      (* 3 *)
+  let k = 1 in
+  let keep x = let _ = k in x in
+  sum (map keep [2]) + length (map keep [true])
+let t_captured_result () =                                            (* 8 *)
+  let p = both [1; 2] true in
+  let f = fun x -> let (l, b) = p in if b then sum l + x else 0 in f 5
+let t_function_argument () =                                          (* 11 *)
+  let id = fun x -> x in
+  let h = id (fun y -> y + 1) in
+  let twice f x = f (f x) in
+  if twice (id (fun b -> if b then false else true)) (id true)
+  then h 3 + twice h 5 else 0
+let t_nested_local () =                                               (* 14 *)
+  let k = 4 in
+  let outer x =
+    let inner = fun y -> let _ = k in (x, y) in
+    let (_, b) = inner true in
+    let (_, n) = inner k in
+    if b then (x, n) else (x, 0) in
+  let (l, a) = outer [1; 5] in
+  let (t, _) = outer true in
+  if t then sum l + a + k else 0
+let t_ref_through_two () =                                            (* 6 *)
+  let r = ref [] in
+  let push x = r := x :: !r in
+  let both y = push y; push (y + 1) in
+  both 1; both 0; sum !r + length !r - 2
+
+(* --- loops --- *)
+let times f x n = for i = 0 to n do f x done
+let t_loop_hof () =                                                   (* 9 *)
+  let r = ref 0 in
+  times (fun b -> if b then r := !r + 1 else ()) true 3;
+  times (fun k -> r := !r + k) 2 3;
+  !r
+let t_loop_capture () =                                               (* 6 *)
+  let p = both [1] true in
+  let r = ref 0 in
+  for i = 0 to 3 do
+    let (l, b) = p in
+    if b then r := !r + sum l + i else ()
+  done;
+  !r
+let t_loop_local () =                                                 (* 7 *)
+  let r = ref [] in
+  let push x = r := x :: !r in
+  for i = 1 to 4 do push i done;
+  sum !r + (match !r with [] -> 0 | _ :: t -> length t - 1)
+
+(* --- unit as a type argument --- *)
+let use f x = f x
+let run f = f ()
+let t_unit_id () = id (); 1                                           (* 1 *)
+let t_unit_option () = match Some () with Some u -> let _ = id u in 2 | None -> 0  (* 2 *)
+let t_unit_list () = length [(); (); ()] + length (map (fun x -> ()) [1; 2])  (* 5 *)
+let t_unit_record () = (make ()).n + { what = (); code = 4 }.code     (* 5 *)
+let t_unit_event () = match Got () with Tick -> 0 | Got _ -> 3       (* 3 *)
+let t_unit_function () = use (fun () -> 5) () + use (fun x -> 6) ()  (* 11 *)
+let t_unit_function_2 () = run (fun x -> 3) + run (fun () -> 4) + run t_id  (* 14 *)
+let t_unit_map () = sum (map (fun () -> 2) [(); ()])                  (* 4 *)
+let t_unit_effect () =                                                (* 5 *)
+  let r = ref 0 in
+  let l = map (fun n -> r := !r + n) [2; 3] in
+  let _ = l in
+  !r

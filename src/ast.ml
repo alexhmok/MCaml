@@ -162,7 +162,7 @@ type def =
   | Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list (* Phase D: type t = A | B of int | ...; G4: param names in decl order, [] for non-parameterized decls (§13.11 decision 4) *)
-  | RecordDecl of string * (string * typ) list (* D8: type t = { x : int; ... } — fields in decl order; no ctor_info entry *)
+  | RecordDecl of string * string list * (string * typ) list (* D8: type t = { x : int; ... } — name, type parameters, fields in decl order; no ctor_info entry *)
   | TypeAlias of string * string list * typ  (* type t = int; expanded by desugar.ml *)
   | Do of pattern * expr                     (* let () = e, let _ = e; desugar.ml gathers them into one function *)
   | TypeRec of def list                      (* type a = ... and b = ...: declarations that may mention each other *)

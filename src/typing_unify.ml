@@ -54,13 +54,23 @@ let tvar_name (r : typ option ref) : string =
   match List.find_opt (fun (r', _) -> r' == r) !tvar_names with
   | Some (_, n) -> n
   | None ->
-      let i = List.length !tvar_names in
-      let n =
-        if i < 26 then Printf.sprintf "'%c" (Char.chr (Char.code 'a' + i))
-        else Printf.sprintf "'t%d" i
+      let rec unused i =
+        let n =
+          if i < 26 then Printf.sprintf "'%c" (Char.chr (Char.code 'a' + i))
+          else Printf.sprintf "'t%d" i
+        in
+        if List.exists (fun (_, n') -> n' = n) !tvar_names then unused (i + 1)
+        else n
       in
+      let n = unused 0 in
       tvar_names := (r, n) :: !tvar_names;
       n
+
+(* The variable an annotation's ['name] stands for, shown by that name. *)
+let named_tvar (name : string) : typ =
+  let r = ref None in
+  tvar_names := (r, "'" ^ name) :: !tvar_names;
+  TVar r
 
 let rec string_of_typ (t : typ) : string =
   match resolve t with
@@ -105,23 +115,23 @@ let rec occurs (r : typ option ref) (t : typ) : bool =
 exception Unify_fail of typ * typ
 
 (* §13.10 amendment (discovered in E2): a tvar may only bind to a type
-   whose runtime value is ONE scoreboard int — TInt/TFloat/TBool and the
-   handle types TList/TTuple/TAdt (or another tvar). Binding to TArrDyn
-   (a base+len vreg PAIR), TArrStatic/TMat (compile-time storage, and
-   the monomorphize template trigger), TRef (global slot, second-class),
-   or TUnit/TSelector/TPos would let a polymorphic function silently
+   whose runtime value is ONE scoreboard int — TInt/TFloat/TBool, the
+   handle types TList/TTuple/TAdt/TFun (or another tvar), and TUnit,
+   whose slot holds anything because nothing can look at it. Binding to
+   TArrDyn (a base+len vreg PAIR), TArrStatic/TMat (compile-time storage,
+   and the monomorphize template trigger), TRef (global slot,
+   second-class), or TSelector/TPos would let a polymorphic function silently
    miscompile — e.g. a generalized `let pair_up x = (x, 0)` applied to
    a darr would drop the length vreg. Non-uniform params keep requiring
    explicit annotations, exactly as they do today. *)
 let tvar_bindable (t : typ) : string option =
   match t with
   | TInt | TFloat | TBool | TList _ | TTuple _ | TAdt _ | TVar _
-  | TFun _ -> None
+  | TFun _ | TUnit -> None
   | TArrDyn _ -> Some "darr"
   | TArrStatic _ -> Some "static array"
   | TMat _ -> Some "matrix"
   | TRef _ -> Some "ref"
-  | TUnit -> Some "unit"
   | TSelector -> Some "selector"
   | TPos -> Some "pos"
   (* G4: unreachable in practice — unify's TParam intercept (below)
@@ -181,6 +191,12 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
       List.iter2 unify args_a args_b
   | TFun (p1, r1), TFun (p2, r2) when List.length p1 = List.length p2 ->
       List.iter2 unify p1 p2; unify r1 r2
+  (* [unit -> t] has no parameters, but ['a -> t] at 'a = unit has one.
+     They are the same type: a call through a closure may stage an
+     argument that is not read, or leave out one that is, since the
+     content of a unit slot never matters. *)
+  | TFun ([a], r1), TFun ([], r2) | TFun ([], r1), TFun ([a], r2) ->
+      unify a TUnit; unify r1 r2
   | _ -> raise (Unify_fail (t1, t2))
 
 (* Unify with a legacy error message: every type check that predates
@@ -217,7 +233,7 @@ let unify_pair (t1 : typ) (t2 : typ) (msg : string)
    writer; the result contains no TVar at any depth. *)
 let rec zonk_default (t : typ) : typ =
   match resolve t with
-  | TVar r -> r := Some TInt; TInt
+  | TVar r -> set_tvar r (Some TInt); TInt
   | TList t -> TList (zonk_default t)
   | TArrDyn t -> TArrDyn (zonk_default t)
   | TRef t -> TRef (zonk_default t)
@@ -304,6 +320,20 @@ let rec subst_typarams (mapping : (string * typ) list) (t : typ) : typ =
       TFun (List.map (subst_typarams mapping) ps, subst_typarams mapping ret)
   | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> t
 
+(* A declared type applied to fresh variables. *)
+let fresh_instance (name : string) : typ =
+  TAdt (name, List.map (fun _ -> fresh_tvar ())
+                (Option.value (type_params name) ~default:[]))
+
+(* The fields of record type [name], in declaration order, for a value of
+   type [TAdt (name, args)]. *)
+let record_fields_at (name : string) (args : typ list) : (string * typ) list =
+  let (params, fields) = Hashtbl.find record_decls name in
+  if params = [] then fields
+  else
+    let m = List.combine params args in
+    List.map (fun (f, t) -> (f, subst_typarams m t)) fields
+
 (* ---- E3: generalization (scan-the-env, §13.10 decision 1) ----------- *)
 
 (* Unbound tvar refs reachable from [t], deduped by ref identity. *)
@@ -331,13 +361,10 @@ let scheme_free_tvars (acc : typ option ref list) (s : scheme)
    linking the two defs would silently evaporate at instantiation. *)
 let global_free_tvars ~(except : string) () : typ option ref list =
   let acc =
-    (* A lambda lifted (possibly through nested lambdas) out of
-       [except] only shares tvars with it via its captures: it is
-       typed after [except] and called only through its closure, so its
-       signature does not pin [except]'s tvars. (A __for helper's does:
-       for bodies are not typed on their own, so a captured HOF param
-       is constrained only through call sites — the parent stays
-       monomorphic in it.) *)
+    (* A helper lifted (possibly through nested ones) out of [except]
+       only shares tvars with it via its captures, and is used only
+       inside it. A lambda is typed after [except], which is then
+       generalized again (type_fun_def). *)
     let rec lifted_lambda_of n =
       match Hashtbl.find_opt lambda_parent n with
       | Some p -> p = except || lifted_lambda_of p
@@ -359,7 +386,15 @@ let rec is_value (e : expr) : bool =
   | Record fs -> List.for_all (fun (_, e) -> is_value e) fs
   | Cons (h, t) -> is_value h && is_value t
   | App (f, args) when Hashtbl.mem ctor_info f -> List.for_all is_value args
+  (* A lambda; only the second attempt has typed its body by then. *)
+  | Closure _ -> !general
   | _ -> false
+
+(* The variables of [ts] that are not in [outside]. *)
+let quantify ~(outside : typ option ref list) (ts : typ list)
+    : typ option ref list =
+  List.filter (fun r -> not (List.memq r outside))
+    (List.fold_left free_tvars [] ts)
 
 let generalize (env : (string * scheme) list) (name : string) (t : typ)
     : scheme =

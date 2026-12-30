@@ -344,7 +344,7 @@ let set_result (dest : string option) (assign : kexpr) : kexpr =
    own empty-fields failwith — the two error strings differ. *)
 let record_decl_of_field (f0 : string) =
   let (owner, _, _) = Hashtbl.find Typing.record_fields f0 in
-  Hashtbl.find Typing.record_decls owner
+  snd (Hashtbl.find Typing.record_decls owner)
 
 (* Normalize an expression, writing the result to 'dest' if provided *)
 (* Last source line a KMark was emitted for (MCAML_DEBUG_INFO only);

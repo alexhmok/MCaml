@@ -1274,7 +1274,7 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
           ctors
       in
       group (text (kw ^ " " ^ ps ^ n ^ " =") ^^ nest 2 (concat ds))
-  | RecordDecl (n, fs) ->
+  | RecordDecl (n, params, fs) ->
       let starts =
         match k with
         | Some k -> (
@@ -1291,7 +1291,7 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
             sep ^^ text (f ^ " : " ^ typ_s t ^ if i < nf - 1 then ";" else ""))
           (List.combine fs starts)
       in
-      group (text (kw ^ " " ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")
+      group (text (kw ^ " " ^ tyvars_s params ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")
 
 (* ------------------------------------------------------------------ *)
 (* Driver.                                                             *)

@@ -119,7 +119,7 @@ type def =
     Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list
-  | RecordDecl of string * (string * typ) list
+  | RecordDecl of string * string list * (string * typ) list
   | TypeAlias of string * string list * typ
   | Do of pattern * expr   (* let () = e, let _ = e; gone after desugar *)
   | TypeRec of def list

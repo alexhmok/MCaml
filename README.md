@@ -81,15 +81,15 @@ tick behaviour, each rule tied to the test that pins it — are in
 [docs/SPEC.md](docs/SPEC.md).
 
 A program is a sequence of top-level declarations, read from stdin:
-`type` declarations and `let` definitions of functions and globals. Declarations
-must appear before use (source order matters for types and for
-polymorphic functions). Comments are OCaml-style `(* … *)`.
+`type` declarations and `let` definitions of functions and globals. Types
+must be declared before use; functions may come in any order. Comments are OCaml-style `(* … *)`.
 
 ### Functions, bindings, control flow
 
 ```ocaml
 let add (a : int) (b : int) : int = a + b     (* annotations optional — *)
 let id x = x                            (* full HM inference; id : 'a -> 'a *)
+let first (x : 'a) (y : 'b) : 'a = x    (* type variables work in annotations *)
 
 let demo (n : int) : int =
   let x = add n 1 in       (* let-in binding *)
@@ -244,7 +244,8 @@ Type declarations can be parameterized: `type 'a box = Box of 'a`,
 `type ('a, 'b) either = Left of 'a | Right of 'b`. Application is
 postfix — `int box`, `int box box`, `(int * int) box` — with the
 parenthesized comma form for multi-argument types: `(int, bool) either`.
-Records cannot be parameterized yet. `type score = int` is an alias,
+Records take parameters too: `type ('a, 'b) pair = { fst : 'a; snd : 'b }`.
+`type score = int` is an alias,
 `type a = … and b = …` declares mutually recursive types, and
 `'a option` (`None | Some of 'a`) is predefined.
 
