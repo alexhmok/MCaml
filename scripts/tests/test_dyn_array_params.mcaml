@@ -2,8 +2,8 @@
    for-loops over dyn arrays. Exercises the paths that required
    [normalize_fun] to seed [dyn_env] for TArrDyn params:
 
-     - [sum_darr] takes `a: darr` and `n: int`, reads via array_get
-     - [fill_darr] takes `a: darr` and `n: int`, writes via array_set
+     - [sum_array] takes `a: int array` and `n: int`, reads via Array.get
+     - [fill_array] takes `a: int array` and `n: int`, writes via Array.set
      - every entry point's for-loop body is lifted by for_lift into a
        synthetic helper whose [a] free variable must type as TArrDyn
        TInt so normalize_fun seeds dyn_env for it.
@@ -13,38 +13,38 @@
      test_cross_func_fill  ->  45   (0+1+...+9)
      test_for_loop_rw      ->  30   (0+2+4+6+8+10) *)
 
-let sum_darr (a : darr) (n : int) : int =
+let sum_array (a : int array) (n : int) : int =
   let acc = ref 0 in
   for j = 0 to n do
-    acc := !acc + array_get a j
+    acc := !acc + a.(j)
   done;
   !acc
 
-let fill_darr (a : darr) (n : int) : int =
+let fill_array (a : int array) (n : int) : int =
   for i = 0 to n do
-    array_set a i i
+    a.(i) <- i
   done;
   0
 
 let test_cross_func_sum () : int =
-  let a = array_make 3 0 in
-  array_set a 0 10;
-  array_set a 1 20;
-  array_set a 2 30;
-  sum_darr a 3
+  let a = Array.make 3 0 in
+  a.(0) <- 10;
+  a.(1) <- 20;
+  a.(2) <- 30;
+  sum_array a 3
 
 let test_cross_func_fill () : int =
-  let a = array_make 10 0 in
-  let _ = fill_darr a 10 in
-  sum_darr a 10
+  let a = Array.make 10 0 in
+  let _ = fill_array a 10 in
+  sum_array a 10
 
 let test_for_loop_rw () : int =
-  let a = array_make 6 0 in
+  let a = Array.make 6 0 in
   for i = 0 to 6 do
-    array_set a i (i + i)
+    a.(i) <- i + i
   done;
   let acc = ref 0 in
   for j = 0 to 6 do
-    acc := !acc + array_get a j
+    acc := !acc + a.(j)
   done;
   !acc

@@ -7,7 +7,7 @@ open Typing_core
 open Typing_unify
 
 (* ADT ctor fields must be single-scoreboard-int values (§12.1 uniform
-   representation): scalars and handles. TArrDyn is a (base, len) vreg
+   representation): scalars and handles. TArray is a (base, len) vreg
    PAIR per §3.4 so it doesn't fit one cell field — rejected in v1. *)
 (* G4: arity + type-variable-scope validator (§13.11 decision 6). A
    SEPARATE walk from check_field_type/check_record_field_type (which
@@ -39,7 +39,7 @@ let rec check_typ_ok (allowed_params : string list) (t : typ) : unit =
   | TParam p ->
       if not (List.mem p allowed_params) then
         raise (Error (Printf.sprintf "unbound type variable '%s" p))
-  | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+  | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
       check_typ_ok allowed_params t
   | TTuple ts -> List.iter (check_typ_ok allowed_params) ts
   | TFun (ps, ret) ->
@@ -55,7 +55,7 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
          representable cell fields — so accepting it here is sound.
          Decl-time fields are always annotation-concrete anyway. *)
   | TInt | TFloat | TBool -> ()
-  | TList _ -> ()   (* single int handle *)
+  | TList _ | TArray _ -> ()   (* single int handle *)
   | TParam _ -> ()
       (* G4: a decl-side type var is representable by construction
          (every instantiation is one int, §13.1); scope (is this name
@@ -75,11 +75,6 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
            it before this type (v1 has no forward references between \
            type declarations)" decl cname n))
       else List.iter (check_field_type decl cname) args
-  | TArrDyn _ ->
-      raise (Error (Printf.sprintf
-        "type %s, constructor %s: darr fields are not supported in v1 \
-         (a dynamic array is a base+len pair, not a single handle)"
-        decl cname))
   | TUnit | TSelector | TPos ->
       raise (Error (Printf.sprintf
         "type %s, constructor %s: field type is not representable as an \
@@ -87,7 +82,7 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
   | TArrStatic _ | TMat _ ->
       raise (Error (Printf.sprintf
         "type %s, constructor %s: static arrays/matrices are compile-time \
-         storage, not first-class values — use a darr-free encoding or \
+         storage, not first-class values — use Array.make or \
          a list" decl cname))
   | TRef _ ->
       raise (Error (Printf.sprintf
@@ -144,7 +139,7 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
     : unit =
   match resolve ft with
   | TVar _ -> ()   (* Phase E: see check_field_type's TVar note *)
-  | TInt | TFloat | TBool | TList _ -> ()
+  | TInt | TFloat | TBool | TList _ | TArray _ -> ()
   | TParam _ -> ()
       (* G4: representable in isolation; parameterized records are
          deferred (decision 5), so check_typ_ok — called alongside
@@ -159,11 +154,6 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
            this type (v1 has no forward references between type \
            declarations)" decl fname n))
       else List.iter (check_field_type decl fname) args
-  | TArrDyn _ ->
-      raise (Error (Printf.sprintf
-        "type %s, field %s: darr fields are not supported in v1 \
-         (a dynamic array is a base+len pair, not a single handle)"
-        decl fname))
   | TUnit | TSelector | TPos ->
       raise (Error (Printf.sprintf
         "type %s, field %s: field type is not representable as a \
@@ -273,7 +263,7 @@ let register_ground_sigs (prog : program) : unit =
   let rec ground (t : typ) : bool =
     match t with
     | TInt | TFloat | TBool | TUnit | TSelector | TPos -> true
-    | TArrStatic (e, _) | TArrDyn e | TRef e | TList e -> ground e
+    | TArrStatic (e, _) | TArray e | TRef e | TList e -> ground e
     | TMat (e, _, _) -> ground e
     | TAdt (_, args) -> List.for_all ground args
     | TTuple ts -> List.for_all ground ts

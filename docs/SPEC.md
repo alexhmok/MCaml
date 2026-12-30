@@ -30,6 +30,7 @@ If you change a rule, change its test in the same commit.
 | `RG:name` | `scripts/tests/regression_optimizer_closures.mcaml` | `tools/sim_check_regression.py` |
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
 | `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
+| `AR:name` | `scripts/tests/test_arrays.mcaml` | `tools/sim_check_arrays.py` |
 | `OF:name` | `scripts/tests/test_ocaml_functions.mcaml` | `tools/sim_check_ocaml_functions.py` |
 | `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
@@ -135,7 +136,7 @@ identifier is a constructor; anything else is a variable or function
 name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
 type names are keywords: `let rec and in if then else fun function pub val
 cmd! ref for to downto while do done begin end int float bool unit sel
-pos arr mat list darr region type match with when as of land lor lxor
+pos arr mat list array region type match with when as of land lor lxor
 lsl lsr asr lnot true false`. `P-rej:keyword_not_identifier`
 (`let pos = 1` is a parse error).
 
@@ -157,7 +158,7 @@ selector: write `xs @ a`. `SX:t_append`.
 
 2.9. **Operators and punctuation**: `+ - * / %` (int), `+. -. *. /.`
 (float), `~-.`, `= != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
-`@` (list append), `land lor lxor lsl lsr asr lnot` (bitwise, §7.5),
+`@` (list append), `<-` (array store), `land lor lxor lsl lsr asr lnot` (bitwise, §7.5),
 `|>`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. There is no
 `<>` and no `==`; equality is `=`.
 
@@ -189,9 +190,9 @@ typ        ::= typ_atom ("*" typ_atom)*                 (tuple if 2+)
 typ_atom   ::= "int" | "float" | "bool" | "unit" | "sel" | "pos"
              | "arr" "[" ("int"|"float") "," INT "]"
              | "mat" "[" ("int"|"float") "," INT "," INT "]"
-             | "list" | "darr" | "int" "ref" | "bool" "ref"
+             | "list" | "int" "ref" | "bool" "ref"
              | ID | TYVAR | "(" typ ")"
-             | typ_atom ID | typ_atom "list"           (postfix application)
+             | typ_atom ID | typ_atom ("list" | "array")           (postfix application)
              | "(" typ "," {typ ","} ")" ID
 
 seq_expr   ::= expr | expr ";" seq_expr
@@ -210,6 +211,7 @@ expr       ::= simple | simple simple simple*             (call, `f x y`)
              | "ref" simple | expr ":=" expr
              | "for" ID "=" expr ("to" | "downto") expr "do" seq_expr "done"
              | "while" seq_expr "do" seq_expr "done"
+             | expr "<-" expr                          (array element)
              | "region" "(" "fun" "(" ")" "->" seq_expr ")"
              | "fun" params "->" expr
              | "match" seq_expr "with" "|"? arm ("|" arm)*
@@ -222,7 +224,7 @@ simple     ::= INT | FLOAT | "true" | "false" | STRING | ID
              | "{" simple "with" ID "=" expr (";" ID "=" expr)* "}"
              | "[" "]" | "[" {expr ";"} "]" | "[|" {expr ";"}? "|]"
              | "!" simple | "~-." simple | simple "." ID
-             | simple"[" expr "]" | simple"[" expr "," expr "]"
+             | simple "." "(" seq_expr ")"             (array element)
 arm        ::= pattern ("when" expr)? "->" expr
 pattern    ::= cpat ("|" cpat)* | pattern "as" ID
 cpat       ::= bpat ("::" cpat)?
@@ -233,10 +235,10 @@ apat       ::= INT | "-" INT | ID | "[" "]"
 ```
 
 3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
-< `|` < `let`/`if` bodies < `:=` (right) < `||` < `&&` <
+< `|` < `let`/`if` bodies < `:= <-` (right) < `||` < `&&` <
 `= != < > <= >= |>` (left) < `@` (right) < `::` (right) < `+ - +. -.`
 (left) < `* / % *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
-prefix `-` < calls `f x`, `ref x`, `lnot x` < postfix `[ ]` and `.` <
+prefix `-` < calls `f x`, `ref x`, `lnot x` < postfix `.( )` and `.` <
 prefix `!` and `~-.`. These are OCaml's levels, so `!r.x` is `(!r).x`
 (`OF:t_deref_field`), `- f x` negates the call (`OF:t_neg_call`),
 `ref f x` is an error (`C:ref takes one operand`), and `r := x |> f`
@@ -266,9 +268,9 @@ and `f(x, y)` pass one argument (`OF:t_tuple_arg`, `OF:t_glued`). Giving
 it to a function of two is an error that says so:
 `C:tuple for two arguments`, `C:tuple, unannotated`.
 
-**The space before `[` matters**, the one place where MCaml differs:
-touching a name or a closing bracket, `xs[0]` is an index; after a space,
-`f [1; 2]` passes a list (`OF:t_index`, `OF:t_list_arg`).
+`[` always starts a list, with or without a space: `f [1; 2]` and `f[1; 2]`
+pass one (`OF:t_list_arg`); an element is `xs.(0)`, also as an argument:
+`f xs.(0)` (`OF:t_index`).
 
 `x |> f a b` is `f a b x`: `S:t60_pipe`, `OF:t_pipe_last`,
 `OF:t_pipe_paren_last`, `OF:t_tuple_pipe`.
@@ -292,7 +294,8 @@ destructure through `match`): `D:d21_destructuring_let`,
 4.2. **Static arrays and matrices**: `arr[int, N]`, `arr[float, N]`,
 `mat[int, M, N]`, `mat[float, M, N]`. Length is part of the type. §10.
 
-4.3. **Dynamic arrays**: `darr`, a runtime-sized array of `int`. §10.4.
+4.3. **Arrays**: `t array`, as in OCaml: a mutable array of any element
+type but `unit`, its length set at run time. §10.6.
 
 4.4. **Lists**: `t list`, polymorphic (`'a list`); the bare keyword
 `list` means `int list`. `E:e19_len_three_elem_types`,
@@ -358,10 +361,11 @@ is no structural equality): `E-rej:bool_comparison_rejected`,
 `P-rej:eq_on_bool_rejected`, `P-rej:eq_on_adt_rejected`. `&&`/`||`
 take `bool`. `if` conditions must be `bool`: `P-rej:if_cond_must_be_bool`.
 
-5.5. **Types that cannot be inferred**: static arrays, matrices,
-`darr` and refs passed as parameters must be annotated (a type variable
-never binds to them): `E-rej:tvar_uniform_restriction_darr`,
-`E:e35_darr_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
+5.5. **Types that cannot be inferred**: static arrays, matrices and
+refs passed as parameters must be annotated (a type variable never binds
+to them; it does bind to a `t array`, `AR:t_inferred`, `AR:t_poly`):
+`E-rej:tvar_uniform_restriction_static_array`,
+`E:e35_array_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
 
 5.6. **Calling a local.** Any local of function type can be called,
 wherever its value came from: a parameter (annotated or not), a pattern
@@ -378,7 +382,7 @@ the wrong arity reports the expected arity. *Arity message unpinned.*
 ## 6. Evaluation
 
 MCaml is strict and call-by-value. Values are immutable except refs,
-static arrays, global `val` arrays and `darr` contents.
+static arrays, global `val` arrays and `t array` contents.
 
 6.1. **Order.** Binary operands evaluate left to right
 (`P:sp01_eval_order_binop`); call arguments left to right
@@ -401,7 +405,7 @@ caller's live locals survive the call (§19.4): `S:t15_call_chain`,
 `S:t16_fib_nontail`, `ST:S7` (3000-deep non-tail recursion). Mutual
 recursion works (non-tail): `ST2:U3`. Heap values and arrays are
 passed by handle, so the callee's writes are visible to the caller:
-`S:t35_darr_cross_func`, `ST:S4` (static array written through a
+`S:t35_array_cross_func`, `ST:S4` (static array written through a
 parameter).
 
 6.6. **Tail calls.** A self-recursive call in tail position becomes a
@@ -495,14 +499,21 @@ slot check.
 
 ## 10. Arrays and matrices
 
+There are two kinds. A `t array` made by `Array.make` is an ordinary
+value (§10.6). A literal `[| … |]` is a **static array**: fixed storage
+chosen at compile time, faster to index, but not a value.
+
 10.1. **Static arrays are not first-class.** `let a = [| … |]` binds
 `a` to a compile-time storage location. A bare array literal must be
 the right-hand side of a `let` (it cannot be returned or passed
 directly), and an array variable cannot be aliased:
 `P-rej:bare_array_literal`, `P-rej:array_alias_rejected`.
 
-10.2. Reads `a[i]` and writes `a[i] := v` take any int index;
-matrices use `m[i, j]`. `S:t23_arr_static_get` … `S:t31_mat_dyn`
+10.2. Reads `a.(i)` and writes `a.(i) <- v` take any int index;
+matrices use `m.(i).(j)` (a whole row `m.(i)` is not a value:
+`C:matrix row`). `Array.length a` works on both kinds of array:
+`AR:t_literal`. The older `a[i]` is an error that names the new form:
+`C:bracket index`, `C:element assigned with :=`. `S:t23_arr_static_get` … `S:t31_mat_dyn`
 (static and dynamic indices, read-modify-write, non-constant literal
 elements `S:t28_arr_lit_dyn`, floats `S:t29_float_arr`).
 
@@ -518,24 +529,36 @@ storage: `S:t32_dotp_mono_a`, `S:t33_dotp_mono_b`,
 
 10.5. **Out-of-range indices are not checked** at compile time or
 runtime; vanilla's NBT-path rules decide (measured on a 26.3 server,
-2026-12-08). A read past either end yields 0 (the `data get` fails and
+2026-12-08 and, for `t array`, 2026-12-29). A read past either end yields 0 (the `data get` fails and
 its `execute store` writes 0). A negative index `-k` with `k <= n`
-counts from the end like an NBT path (`a[-1]` is the last element). A
-write past either end changes nothing. A `darr` index is an offset into
-the shared scratch pool, so an out-of-range `darr` access may read or
-write a neighbouring array's cell. Pinned by
+counts from the end like an NBT path (`a.(-1)` is the last element). A
+write past either end changes nothing. A `t array` behaves the same and
+never touches another array: `AR:t_oob2`. (OCaml raises
+`Invalid_argument`.) Pinned by
 `verify/tests/oob_arrays.mcaml` (`oob_all`, run by
 `tools/test_sim_semantics.py`) and the `t_s_*` cases in
 `verify/tests/sim_semantics/`; whether the compiler should reject
 constant out-of-range indices is open (D11).
 
-10.6. **Dynamic arrays (`darr`)**: `let a = array_make n 0`,
-`array_get a i`, `array_set a i v`. `array_make` must be the
-direct right-hand side of a `let`, and its initializer must be the
-literal 0: `P-rej:array_make_let_rhs`, `P-rej:array_make_zero_init`.
-`S:t34_darr_rw`, `S:t35_darr_cross_func`, `ST:S8` (a `darr`
-threaded through a tail-recursive loop across ticks). Elements are
-`int` only (`array_get` on another type: `E-rej:tvar_uniform_restriction_darr`).
+10.6. **Arrays (`t array`)**, OCaml's `Array`:
+`Array.make n x`, `Array.length a`, `a.(i)`, `a.(i) <- v`, and
+`Array.get a i` / `Array.set a i v` for the last two.
+- An array is a heap value: a name is a reference to it, so it can be
+  aliased (`AR:t_alias`), returned (`AR:t_return`), stored in data, refs
+  and closures (`AR:t_record`, `AR:t_ctor`, `AR:t_ref`, `AR:t_closure`)
+  and passed to polymorphic functions (`AR:t_poly`).
+- The element type is any type but `unit` (`C:array of units`), arrays
+  included: `AR:t_nested`. `Array.make` puts the same `x` in every slot,
+  so `Array.make 2 (Array.make 3 0)` has one shared row, as in OCaml:
+  `AR:t_shared_rows`.
+- `n` may be computed (`AR:t_make_13`); `n <= 0` gives an empty array
+  (`AR:t_make_neg`; OCaml raises for a negative length). Every evaluation
+  makes a new array, in recursive functions too: `AR:t_recursion`.
+- `a.(i) <- v` evaluates `a`, `i`, then `v`: `AR:t_order`.
+- A static array cannot be used where a `t array` is expected:
+  `P-rej:array_alias_rejected`.
+- `Array.make` and the others are built in: they need all their arguments
+  (`C:array arity`); wrap one in a `fun` to pass it on.
 
 ## 11. `for` loops
 
@@ -743,7 +766,13 @@ sequential regions), `ST:S1`, `ST:S2`, `ST2:U5` (three nested levels).
 - at most 4 nested levels: `P-rej:region_nesting_limit`;
 - the result may not be an ADT, tuple, record, closure or a list of
   anything but `int`: `P-rej:region_adt_return`,
-  `P-rej:region_list_walker_int_only`.
+  `P-rej:region_list_walker_int_only`;
+- code run inside a region, in its body or in a function it calls, may not
+  store a heap value (list, array, tuple, record, ADT, closure) into a ref
+  or an array element that may outlive the region, since the cell is freed
+  when the region ends. Refs and arrays made inside the region are fine:
+  `AR:t_region`, `C:list kept past its region by a ref`,
+  `C:list kept past its region by a callee`.
 
 ## 16. Floats (Q16.16 fixed point)
 
@@ -812,29 +841,28 @@ text. Under `MCAML_NESTED_FILES=1` helper files move into folders
 | `$ref_<name>_<N>` | user refs (§9) and compiler loop carriers (`$ref_sr_…`) | `P-abi:` ref slot |
 | `$tick_iters_<f>` | per-loop tick budget counter (§20.1) | `MR` |
 | `$arr_result`, `$arr_set_val` | scratch for macro array getters/setters | `S:t24_arr_dyn_get`, `S:t26_arr_dyn_set` |
-| `$objpool_next`, `$scratch_next`, `$permheap_next` | heap bump pointers | `tools/sim_check_phase_d.py`/`_e.py` (`$objpool_next = 0` after a run) |
+| `$objpool_next` | heap bump pointer | `tools/sim_check_phase_d.py`/`_e.py` (`$objpool_next = 0` after a run) |
 | `$c256`, `$c65536`, `$fmul_t` | float-lowering constants/scratch | `U:test_codegen_helpers/"FMult pre-shift sequence"` |
 | `$region_save_<k>_*`, `$apply_arg_<i>` | region snapshots, closure-dispatch arguments | `S:run_all` r01–r04, `ST:S3` |
 
 19.2. **Values.** Every value is one int: `int`/`bool`/`float` as
 above, `unit` as 0, and every heap value (list, tuple, record, ADT,
-closure, `darr`) as a **handle** — an index into a storage list. `[]`
+closure, `t array`) as a **handle** — an index into a storage list. `[]`
 is the handle −1: `P:sp20_nil_handle`. Heap cells are compounds in
 `mcaml:objpool cells` (`{tag:…, h:…, t:…}` for cons, `{tag:…, f0:…, …}`
-for ADTs/tuples/records); constructor tags are decl-order indices.
+for ADTs/tuples/records, `{a:[…]}` for an array); constructor tags are decl-order indices.
 *Cell layout unpinned beyond the nil sentinel.*
 
 19.3. **Storage.**
 - `mcaml:heap <aid>` — static arrays (`arr3`, …) and globals
   (`__g_<name>`): `U:test_codegen_helpers/"primitive builders"`,
   `P-abi:` global val check, `GR`.
-- `mcaml:objpool cells`, `mcaml:scratch cells`, `mcaml:permheap cells` —
-  the heap pools (`darr` contents live in `scratch`).
+- `mcaml:objpool cells` — the heap.
 - `mcaml:stk frames` — call frames (§19.4).
 - `mcaml:tmp args` — macro arguments (`args.idx`) for dynamic indexing.
 - `mcaml:tmp cell` — a copy of the heap cell being read; valid only until
   the next call or cell copy: `U:test_cell_share`.
-- `mcaml:region_tmp objpool|scratch` — region copy-out staging.
+- `mcaml:region_tmp objpool` — region copy-out staging.
 
 19.4. **Calls.** A call is `function mcaml:<f>` after setting
 `param_N`. Physical `$rN` slots are shared, so a non-tail call whose
@@ -851,10 +879,9 @@ itself, to another function or through a closure, push no frame: they are
 19.5. **Public entries and the heap reset.** A *public entry* is a
 top-level function that no other function calls (after inlining).
 When the program uses the dynamic heap anywhere, every public entry
-empties `mcaml:objpool` and `mcaml:scratch` (and zeroes their bump
-pointers) before returning, so a heap handle returned to chat is
-dangling: entry points should return primitives. `permheap` is never
-reset. The `$objpool_next = 0` post-run assertion in
+empties `mcaml:objpool` (and zeroes its bump
+pointer) before returning, so a heap handle returned to chat is
+dangling: entry points should return primitives. The `$objpool_next = 0` post-run assertion in
 `tools/sim_check_phase_d.py` and `tools/sim_check_phase_e.py`.
 
 19.6. **Loading.** `tools/pack_datapack.py` writes `init.mcfunction`
@@ -973,11 +1000,10 @@ behaviour looks unintended. None was changed by this document.
   function writes `$ret` on exit; a `unit` function whose result comes
   from `cmd!` (`let u () : unit = cmd! "say x"`) leaves `$ret` untouched,
   while one ending in `()` writes 0.
-- **D11. Static out-of-range indices** (`let a = [| 1; 2 |] in a[5]`)
+- **D11. Static out-of-range indices** (`let a = [| 1; 2 |] in a.(5)`)
   compile without complaint and evaluate as §10.5 describes (0 for a
   read). `sim/sim.py` now models vanilla here (it used to crash with
   `IndexError`); rejecting constant out-of-range indices at compile
   time is an open frontend question.
-- **D12. An aliased `darr` cannot be used.**
-  `let n = a in array_get n 1` (with `a` from `array_make`) is
-  rejected: "the array must be named directly" (`C:aliased darr`).
+- **D12.** *(Closed: arrays from `Array.make` can be aliased, stored
+  and returned.)*

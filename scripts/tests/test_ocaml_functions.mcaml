@@ -35,11 +35,11 @@ let t_annotated () : int = sub 1 2                                    (* -1 *)
 let t_later_def () = later 6 7                                        (* 42 *)
 let later (a : int) (b : int) : int = a * b
 
-(* --- spaces decide between an index and a list, --- *)
+(* --- indexes and lists as arguments; the space before `[` is optional --- *)
 let t_index () =                                                      (* 32 *)
   let xs = [| 10; 20; 30 |] in
-  inc xs[0] + inc xs[1]
-let t_list_arg () = sum [1; 2; 3] + sum [4]                           (* 10 *)
+  inc xs.(0) + inc xs.(1)
+let t_list_arg () = sum [1; 2; 3] + sum[4]                            (* 10 *)
 
 (* --- currying --- *)
 let adder (x : int) = fun (y : int) -> x + y
@@ -133,7 +133,7 @@ let t_loop () =                                                       (* 20 *)
   for i = 0 to 5 do r := add !r (double i) done;
   !r
 let dot (a : arr[int, 3]) (b : arr[int, 3]) =
-  a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  a.(0) * b.(0) + a.(1) * b.(1) + a.(2) * b.(2)
 let t_array_params () =                                               (* 32 *)
   let u = [| 1; 2; 3 |] in
   let v = [| 4; 5; 6 |] in

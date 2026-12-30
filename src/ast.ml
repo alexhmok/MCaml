@@ -1,7 +1,7 @@
 type coord_part = Abs of float | Rel of float option | Local of float option
 type typ = TInt | TFloat | TBool | TUnit | TSelector | TPos
          | TArrStatic of typ * int    (* static array: element type, compile-time length *)
-         | TArrDyn of typ             (* dynamic array: element type; length is runtime *)
+         | TArray of typ             (* `t array`: a heap value, one int handle *)
          | TMat of typ * int * int    (* element type, rows, cols *)
          | TRef of typ                (* ref cell holding T *)
          | TList of typ               (* cons list: element type; handle at runtime *)
@@ -48,7 +48,6 @@ type binop = Add | Sub | Mult | Div | Mod
 
 (* Phase A: dynamic-heap pool tag. Lives in ast.ml (not cfg.ml) so that
    codegen_helpers — which is built before cfg.ml — can reference it. *)
-type heap_pool = PoolScratch | PoolPermheap
 
 (* Bitwise operators (surface only; desugar.ml lowers them). *)
 type bitop = Land | Lor | Lxor | Lsl | Lsr | Asr
@@ -68,10 +67,8 @@ type expr =
   | App of string * expr list
   | Seq of expr * expr
   | Array of expr list                     (* [| e1; e2; ...; eN |] — flat; nested becomes matrix in typing *)
-  | Index1 of expr * expr                  (* a[i] *)
-  | Index2 of expr * expr * expr           (* m[i, j] *)
-  | IndexSet1 of expr * expr * expr        (* a[i] := v — unit-typed *)
-  | IndexSet2 of expr * expr * expr * expr (* m[i, j] := v — unit-typed *)
+  | Index1 of expr * expr                  (* a.(i); a matrix element is a.(i).(j) *)
+  | IndexSet1 of expr * expr * expr        (* a.(i) <- v — unit-typed *)
   | Unit                                   (* unit literal () *)
   | Ref of expr                            (* ref e — allocate cell *)
   | Deref of expr                          (* !r — read cell *)
@@ -194,9 +191,8 @@ let sub_exprs (e : expr) : expr list =
   | Command _ | Unit | Nil -> []
   | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
   | Let (_, a, b) -> [a; b]
-  | If (a, b, c) | Index2 (a, b, c) | IndexSet1 (a, b, c)
+  | If (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) -> [a; b; c]
-  | IndexSet2 (a, b, c, d) -> [a; b; c; d]
   | App (_, es) | Array es | Tuple es | Closure (_, es) -> es
   | Ref a | Deref a | Region (_, a) | Field (a, _) | Loc (_, a)
   | Lambda (_, a) -> [a]
@@ -273,9 +269,7 @@ let rec strip_locs (e : expr) : expr =
   | Seq (a, b) -> Seq (r a, r b)
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> Index1 (r a, r i)
-  | Index2 (a, i, j) -> Index2 (r a, r i, r j)
   | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
-  | IndexSet2 (a, i, j, v) -> IndexSet2 (r a, r i, r j, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> RefSet (r a, r b)

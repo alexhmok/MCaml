@@ -222,14 +222,19 @@ def print_expr(n):
         return f"(!{a[0]})"
     if k == "assign":                    # a = (refname,), c = [e]
         return f"({a[0]} := {P(c[0])})"
+    if k == "letheap":                   # a = (name,), c = [length, init, body]
+        make = print_call("Array.make", c[:2])
+        return f"(let {a[0]} = {make} in {P(c[2])})"
+    if k == "alen":
+        return f"(Array.length {a[0]})"
     if k == "aget":                      # a = (arr,), c = [idx]
-        return f"{a[0]}[{P(c[0])}]"
+        return f"{a[0]}.({P(c[0])})"
     if k == "aset":                      # a = (arr,), c = [idx, v]
-        return f"({a[0]}[{P(c[0])}] := {P(c[1])})"
+        return f"({a[0]}.({P(c[0])}) <- {P(c[1])})"
     if k == "mget":
-        return f"{a[0]}[{P(c[0])}, {P(c[1])}]"
+        return f"{a[0]}.({P(c[0])}).({P(c[1])})"
     if k == "mset":
-        return f"({a[0]}[{P(c[0])}, {P(c[1])}] := {P(c[2])})"
+        return f"({a[0]}.({P(c[0])}).({P(c[1])}) <- {P(c[2])})"
     if k == "for":                       # a = (var,), c = [lo, hi, body]
         return f"(for {a[0]} = {P(c[0])} to {P(c[1])} do {P(c[2])} done)"
     if k == "ctor":                      # a = (C,), c = fields

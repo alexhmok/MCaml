@@ -40,7 +40,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES = os.path.join(REPO, "verify", "tests", "sim_semantics")
-OOB_ALL = -117749801      # oob_all() on the 26.3 server, default and O0
+OOB_ALL = -117732994      # oob_all() on the 26.3 server, default and O0
 REC_RE = re.compile(r'^# @(\d+): cost=(\d+) ents=(\d+) scores=(\{.*?\}) say=(\[.*\])$')
 
 

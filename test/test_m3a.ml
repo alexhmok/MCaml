@@ -37,7 +37,7 @@ let check_dce_keeps_effects () =
       ICall (Some "x3", "g", [ "v" ]);
       ICall (None, "g", []);
       IApply (Some "x4", "v", [ "i" ]);
-      IHeapSet (PoolScratch, "i", "i", "v") ]
+      IArraySet ("i", "i", "v") ]
   in
   let pure =
     [ IConst ("d1", 1); ICopy ("d2", "v"); IBinOp ("d3", Ast.Add, "v", "v");

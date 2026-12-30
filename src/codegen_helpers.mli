@@ -11,12 +11,15 @@ val macro_helper_body : string -> string
 val cmd_arr_set_static : string -> int -> string -> string
 val cmd_arr_set : string -> string -> string -> string list
 val macro_setter_body : string -> string
-val pool_name : Ast.heap_pool -> string
-val pool_get_body : Ast.heap_pool -> string
-val pool_set_body : Ast.heap_pool -> string
-val cmd_heap_alloc_const : string -> Ast.heap_pool -> int -> string list
-val cmd_heap_get : string -> Ast.heap_pool -> string -> string -> string list
-val cmd_heap_set : Ast.heap_pool -> string -> string -> string -> string list
+val cmd_array_const : string -> int -> int -> string list
+val cmd_array_make : string -> string -> string -> string list
+val cmd_array_get : string -> string -> string -> string list
+val cmd_array_set : string -> string -> string -> string list
+val cmd_array_len : string -> string -> string list
+val array_get_body : string
+val array_set_body : string
+val array_len_body : string
+val array_make_files : (string * string list) list
 val cmd_cons : string -> string -> string -> string list
 val cmd_cons_head : string -> string -> string list
 val cmd_cons_tail : string -> string -> string list
@@ -48,5 +51,4 @@ val cmd_region_exit_primitive : int -> string list
 val cmd_region_exit_list_int : int -> string -> string list
 val region_walker_list_stash_body : string list
 val region_walker_list_rebuild_body : string list
-val region_truncate_scratch_body : int -> string list
 val region_truncate_objpool_body : int -> string list

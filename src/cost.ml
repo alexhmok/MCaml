@@ -49,6 +49,11 @@ let is_comparison = Codegen_helpers.is_comparison
    - [IArrLitDyn] emits one init line plus two lines per element.
    - [IArrGet] (dynamic) is the canonical 3-command sequence
      (set arg / call macro getter / read $arr_result). *)
+(* Rounds of `array_cell_fill` assumed in a price: one per binary digit of
+   the length, here up to 2^16 elements. *)
+let array_fill_rounds = 16
+let array_make_cost = 10 + 9 * array_fill_rounds
+
 let estimate (i : instr) : int =
   match i with
   | IConst _                    -> 1
@@ -68,12 +73,13 @@ let estimate (i : instr) : int =
   | IArrGet _                   -> 3
   | IArrSetStatic _             -> 1
   | IArrSet _                   -> 3
-  (* Dynamic-heap ops per §5.3–5.5. Sizes for constant-n alloc depend
-     on n (n append lines); this is the conservative per-iteration cost. *)
-  | IHeapAllocConst (_, _, n)   -> 2 + n
-  | IHeapAlloc _                -> 3
-  | IHeapGet _                  -> 5
-  | IHeapSet _                  -> 6
+  (* Arrays. [IArrayMake] adds the builder it calls, which runs once per
+     binary digit of the length: priced for up to 2^16 elements. *)
+  | IArrayConst _               -> 3
+  | IArrayMake _                -> 4 + array_make_cost
+  | IArrayGet _                 -> 4
+  | IArraySet _                 -> 4
+  | IArrayLen _                 -> 3
   (* Phase B cons ops per §5.1–5.2: ICons is the 5-command inline
      sequence; IHead/ITail each lower to 3 commands via a per-field
      macro helper (1 or 3 lines when Cell_share shares a copy). *)
@@ -86,12 +92,11 @@ let estimate (i : instr) : int =
   | IAdtAlloc (_, _, args)      -> 3 + List.length args
   | ITagGet _                   -> 3
   | IFieldGet _                 -> 3
-  (* Phase C region brackets. Enter is two score ops (save scratch +
-     objpool). Exit for primitive return is: call region_truncate_<k>
-     helper (1 cmd) + restore two bump counters (2 cmds). Heap returns
+  (* Phase C region brackets. Enter saves the bump
+     counter. Exit for primitive return calls region_truncate_<k>. Heap returns
      add the walker cost but that lands with C5 — primitive-return
      placeholder estimate here is 3 for the exit. *)
-  | IRegionEnter _              -> 2
+  | IRegionEnter _              -> 1
   | IRegionExit _               -> 3
   (* Phase F closure ops (F5). IClosureMake now has a real, exactly-known
      lowering (cmd_closure_make) whenever an instance survives to
@@ -238,6 +243,7 @@ let sum_lines (weigh : string -> int) (lines : string list) : int =
    checkpoint), that file's cost, recursively, once per call. *)
 let cost_table ?(mult = fun _ -> 1) (tbl : (string, string list) Hashtbl.t)
     ~(stop : string -> bool) : string list -> int =
+  let mult g = if g = "array_cell_fill" then array_fill_rounds else mult g in
   let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
   let rec lines_cost lines =
     sum_lines (fun l ->
