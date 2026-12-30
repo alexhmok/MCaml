@@ -29,7 +29,7 @@ fun tour_arith(): int =
 
 (* ---- 2. tail recursion compiles to an in-place loop ------------
    No stack frames; the self-call becomes a jump with rewritten
-   params, and tick_guard budgets it against the per-tick limit. *)
+   params, and the scheduler budgets it against the per-tick limit. *)
 fun fib(n: int, a: int, b: int): int =
   if n = 0 then a else fib(n - 1, b, a + b)
 

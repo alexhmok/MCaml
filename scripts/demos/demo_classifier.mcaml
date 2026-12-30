@@ -108,15 +108,6 @@ fun score_one(
 (* -------- main entry point -------- *)
 
 fun main(x: int): int =
-  (* Reset the global tick_guard counter. $tick_iters is a single
-     shared scoreboard slot across every guarded loop in the program,
-     and scoreboard state persists across /function invocations — so a
-     stale value from a previous run can cause the for-helper below to
-     yield on its very first iteration, leaving the vote refs at zero
-     and the fingerprint computed as 0. Zeroing it at the top of main
-     makes the loop start clean on every entry. *)
-  cmd! "scoreboard players set $tick_iters vars 0";
-
   (* Four sample vectors, one bias vector, three class weight vectors.
      Every [let x = [| … |]] allocates a fresh compile-time aid. *)
   let sample0 = [| 3; 7; 2; 5 |] in
@@ -133,7 +124,7 @@ fun main(x: int): int =
      form $ref_<alpha-renamed-binder>, so the for-loop body (which
      for_lift hoists into a tail-recursive helper) can reference them
      directly by name without needing them as helper parameters. Survive
-     every tick_guard yield point because scoreboard state persists
+     every pause because scoreboard state persists
      across ticks. *)
   let votes_a = ref 0 in
   let votes_b = ref 0 in

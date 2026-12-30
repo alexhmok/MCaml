@@ -16,3 +16,6 @@ val env_entries : unit -> string list
 
 (* Chain limit from MCAML_CHAIN_LIMIT (Failure if not a valid limit). *)
 val env_chain_limit : unit -> int option
+
+(* Fails on MCAML_YIELD_UNWIND=0 (the removed tick guard). *)
+val reject_removed_settings : unit -> unit

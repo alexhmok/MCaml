@@ -46,8 +46,8 @@ Every pass has an environment-variable kill switch for A/B measurement
 
 Two correctness mechanisms protect the server regardless of
 optimization level: **tick_split** fans oversized files into
-`schedule`-chained continuations, and **tick_guard** gives every
-compiled loop a per-tick iteration budget so long-running work spreads
+continuations, and the **scheduler** gives every run a per-tick command
+budget, pausing it at any call depth so long-running work spreads
 across ticks instead of stalling one.
 
 ### Example
@@ -426,10 +426,10 @@ Every top-level function is callable from chat:
 2. Run it: `/function mcaml:<name>`.
 3. Read the result: `/scoreboard players get $ret vars`.
 
-`$ret` is only guaranteed until the next function call. If a
-computation spreads across ticks (a long loop under tick_guard), store
-the final result in a `ref` inside the program and read its
-`$ref_result_<N>` slot instead — see `scripts/demos/demo_classifier.mcaml`
+`$ret` is only guaranteed until the next function call. A long
+computation spreads across ticks: `$busy` is 1 until it is done, and
+`$ret` is final after that. To keep a result for longer, store it in a
+`ref` inside the program and read its `$ref_result_<N>` slot — see `scripts/demos/demo_classifier.mcaml`
 for the pattern.
 
 ### Example programs
@@ -463,7 +463,7 @@ once with `MCAML_O0`.
 
 | Variable | Disables |
 | --- | --- |
-| `MCAML_O0=1` | **All seven** pass flags below at once — the unoptimized baseline. Monomorphization, tick_split, and tick_guard still run: they are correctness mechanisms, not optimizations. |
+| `MCAML_O0=1` | **All seven** pass flags below at once — the unoptimized baseline. Monomorphization, tick_split, and the scheduler still run: they are correctness mechanisms, not optimizations. |
 | `MCAML_NO_INLINE=1` | Leaf-call inliner (whole-program Phase 2). |
 | `MCAML_NO_CLOSURE_SPEC=1` | Closure specialization (rewriting closure dispatch to direct calls). |
 | `MCAML_NO_M3A=1` | The scalar fixed point: constant folding, copy propagation, local CSE, DCE (both sweeps). |
@@ -489,10 +489,9 @@ once with `MCAML_O0`.
 | `MCAML_NO_TICK_GUARD=1` | off | Skip per-tick budgets entirely: no run ever pauses. |
 | `--chain-limit N`, `MCAML_CHAIN_LIMIT=N` | 65536 | The target world's command-chain limit (`maxCommandChainLength` / `max_command_sequence_length`). The two budgets below scale with it. The flag wins over the variable. |
 | `MCAML_TICK_BUDGET=N` | 50000/65536 of the chain limit | Chain cost (called functions included) above which a function is split. |
-| `MCAML_YIELD_UNWIND=0` | on | Use the legacy per-loop guard instead of the scheduler. |
-| `MCAML_SPLIT_BY_LINES=1` | off | Split by line count, as before the scheduler (A/B only). |
-| `MCAML_TICK_COMMANDS=N` | 60000/65536 of the chain limit | Per-tick command budget of the scheduler (and of the legacy guard). |
-| `MCAML_LOOP_ITER_LIMIT=N` | — | Legacy override: a uniform per-tick iteration limit for every guarded loop, ignoring per-iteration cost. |
+| `MCAML_SPLIT_BY_LINES=1` | off | Split by line count instead of chain cost (A/B only). |
+| `MCAML_TICK_COMMANDS=N` | 60000/65536 of the chain limit | Per-tick command budget of the scheduler. |
+| `MCAML_LOOP_ITER_LIMIT=N` | — | Testing: price every checkpoint at budget / N, so about N loop iterations run per tick whatever they cost. |
 
 The compiler keeps each tick's chain under the limit you give it: work
 is priced at vanilla's own rates, and a run that needs more pauses and
@@ -581,11 +580,12 @@ players (slots):
 
 | Slot | Role |
 | --- | --- |
-| `$ret` | Return value of the most recent call. Every function writes it on exit, so it is only valid until the next call — and **not across tick boundaries**. For results that must survive ticks, use a `ref` and read its slot. |
+| `$ret` | Return value of the most recent call. Every function writes it on exit, so it is only valid until the next call, and only once `$busy` is not 1. For results that must last longer, use a `ref` and read its slot. |
 | `param_0`, `param_1`, … | Call arguments; set these before `/function mcaml:<name>`. |
 | `$r0`, `$r1`, … | Register-allocated locals, per-function pool. |
 | `$ref_<name>_<N>` | User `ref` cells. Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
-| `$tick_iters_<fname>` | Per-loop iteration counter used by tick_guard (one per guarded loop, so nested loops don't share a budget). |
+| `$busy` | 1 while a run is paused; once it is not 1, `$ret` is final. |
+| `$budget`, `$budget_…` | The scheduler's per-tick command budget. Reserved. |
 | `$arr_result`, `$arr_set_val` | Scratch slots for dynamic array indexing helpers. Reserved. |
 | `$objpool_next` | Bump pointer for heap-cell allocation. |
 
@@ -613,30 +613,7 @@ and modulo are floor-semantics, exactly matching scoreboard `/=` and
 `%=` (verified in-game). `sim/sim.py` and the constant folder implement
 the same rules, so folded and runtime results always agree.
 
-**Legacy hazard (`MCAML_YIELD_UNWIND=0` only): calling a long-running
-loop from a wrapper.** When a tick_guard-instrumented loop yields mid-run (`return run function <f>__yield`,
-which schedules the loop for the next tick),
-Minecraft returns control to the *immediate caller* — one level, not
-the whole chain. A wrapper entry point that plain-calls such a loop
-therefore resumes right away: it reads a partial `$ret`, and — worse —
-its own end-of-invocation heap reset then wipes `mcaml:scratch` /
-`mcaml:objpool` while the loop's scheduled continuation still depends
-on that state next tick (confirmed by direct repro; the full
-adjudication lives in a comment block in `src/main.ml`). There is
-deliberately no compiler check for this: every self-recursive loop
-gets the yield machinery whether or not it will ever exceed its budget
-for real inputs, so a static rejection cannot tell "structurally has a
-loop" from "will actually span ticks" and broke working programs when
-it was tried. The safe pattern (`stress_test.mcaml`'s S8): make the
-self-tail loop itself the sole public entry — fold one-time setup into
-a first-iteration guard inside it — and store results that must
-survive ticks in a `ref`, reading its `$ref_result_<N>` slot from
-chat. Loops that stay comfortably under the per-tick budget
-(`MCAML_TICK_COMMANDS / body cost` iterations) never yield and are
-safe to call from wrappers.
-
-The default scheduler (`MCAML_YIELD_UNWIND`, on unless set to `0`)
-removes this hazard: any loop, recursion or tick_split chunk that runs
+**Pausing.** Any loop, recursion or tick_split chunk that runs
 out of the tick's budget pauses the whole call chain, and the scheduler
 resumes every caller after the call it was in on a later tick, so a
 wrapper's code after the loop runs with the loop's real result. One
@@ -656,7 +633,7 @@ source
   Phase 2  (whole program)  inline → closure specialization → monomorphize
   Phase 3  (per function)   optimize → register allocation → command emission
   Phase 4  tick_split   (fan oversized files into scheduled continuation chains)
-  Phase 5  tick_guard   (per-tick iteration budgets at every self-loop entry)
+  Phase 5  yield_unwind (per-tick command budget; pause and resume at any call depth)
 ```
 
 Phase 3's `optimize` is itself two fixed-point sweeps of the scalar
@@ -674,7 +651,7 @@ Module map (`src/`):
 | Loop analysis | `dominators`, `loop_detect`, `liveness` |
 | Optimizations | `optimize` (driver), `const_fold`, `copy_prop`, `local_cse`, `dce`, `licm`, `unroll`, `sroa`, `strength_reduce` |
 | Backend | `regalloc_cfg` (linear scan), `codegen_cfg`, `codegen_helpers`, `codegen` |
-| Tick safety | `cost` (per-command cost model), `tick_split`, `tick_guard` |
+| Tick safety | `cost` (per-command cost model), `tick_split`, `yield_unwind` (the scheduler), `tick_budget` |
 | Driver | `main` |
 
 A distinctive IR detail: CFG blocks carry a **guard chain** — the stack

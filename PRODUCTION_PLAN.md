@@ -82,8 +82,7 @@ this file tracks the larger program of work.
   the fallback silently accepted ill-typed programs, e.g. a bool result
   of an unannotated HOF param used as an int; now a type error.
   `scripts/tests/test_hof_inference.mcaml` is a canary suite._
-- **2b. `$ret` cross-tick hazard.** CLOSED by 3d (it remains only with
-  `MCAML_YIELD_UNWIND=0`). Was: documented (README tick-hazard
+- **2b. `$ret` cross-tick hazard.** CLOSED by 3d. Was: documented (README tick-hazard
   section, compile-time rejection tried and reverted — `main.ml:323-387`).
   Revisit only with a design that tracks "value produced by a guarded
   loop" through the CFG.
@@ -124,9 +123,9 @@ this file tracks the larger program of work.
   Long-running programs allocating outside a region grow without bound.
   Upgrade path per the plan: tracing GC over the same objpool IR.
 
-- **3d. Pausing at any call depth — DONE** (default; `MCAML_YIELD_UNWIND=0`
-  restores tick_guard)**.**
-  tick_guard's yield returns one level, so a loop called from anything
+- **3d. Pausing at any call depth — DONE** (the old
+  tick_guard was removed 2026-12-29)**.**
+  tick_guard's yield returned one level, so a loop called from anything
   but the top breaks its caller (README hazard, 2b), and per-loop
   budgets let nested loops overrun a tick. The scheduler unwinds the
   whole stack through function return values (`execute if function`),

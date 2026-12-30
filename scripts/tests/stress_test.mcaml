@@ -6,7 +6,7 @@
    several features at once, at a scale the per-feature unit tests
    don't reach, to catch bugs that only show up from cross-pass
    interaction (inline + closure_spec + monomorphize + strength_reduce
-   all firing on the same function; heap state surviving tick_guard
+   all firing on the same function; heap state surviving scheduler
    yields; a hand-written TCO'd loop indexing a flattened matrix; the
    F5 escaping-closure apply-dispatch runtime under multi-hop/self-
    tail-forward/ambiguous-merge shapes).
@@ -74,7 +74,7 @@
                                       loop threading a darr PARAMETER
                                       across the self-tail back-edge,
                                       spanning ~10 ticks under the
-                                      default tick_guard budget; the
+                                      default per-tick budget; the
                                       one-time darr allocation is
                                       folded into the i=1 iteration —
                                       see the S8 section for why) *)
@@ -308,7 +308,7 @@ fun sum_to_tco (n: int, acc: int) : int =
   if n = 0 then acc else sum_to_tco(n - 1, acc + n)
 
 (* sum_to_tco's iteration count is capped well under the default
-   tick_guard budget (1024 iters/tick) so this whole check still
+   per-tick budget so this whole check still
    completes synchronously within run_stress's single tick — a
    5000-iteration version would need multiple ticks to finish, like
    S8 below. *)
@@ -365,32 +365,12 @@ fun run_stress () : int =
    or test_tick_stress) across its own self-tail back-edge, alongside
    a running sum, a running mod-hash, a periodic array
    read-after-write, and a periodic non-tail helper call. Spans ~5
-   ticks under the default tick_guard budget (1024 iters/tick).
+   ticks under the default per-tick budget.
 
-   IMPORTANT SHAPE, found by this stress suite: `stress_loop` is
-   invoked DIRECTLY as the public entry (seed param_0=1, param_1=5000,
-   the rest 0, then `/function mcaml:stress_loop`) — there is
-   deliberately NO separate `stress_start` wrapper that allocates the
-   darr and then calls this function. A wrapper would call it via a
-   plain synchronous `ICall` (tco.ml only loop-ifies SELF-recursive
-   tail calls — see CLAUDE.md — a call to a DIFFERENT function is
-   never `return run`-dispatched), and Minecraft's `function` command
-   returns control to the CALLER the moment the callee's tick_guard
-   first yields via `return 0`, not when the callee truly finishes.
-   The wrapper's own §4.4 end-of-invocation reset (mandatory on every
-   public-entry function once any dynamic-heap feature is used
-   anywhere in the program) would then fire immediately after that
-   first yield — wiping `mcaml:scratch`/`mcaml:objpool` while
-   `stress_loop` is still mid-flight and has 4000+ iterations left,
-   corrupting the darr this function keeps reading/writing every
-   iteration. `mc_test_suite.mcaml`'s async_start -> async_sum has
-   this exact wrapper shape too, and is subject to the same hazard in
-   principle; it never surfaces there only because async_sum's loop
-   body touches nothing but scoreboard ints, so a mid-loop pool wipe
-   is unobservable. Folding the one-time setup into `stress_loop`
-   itself (guarded on `i = 1`) makes this function the sole public
-   entry, so its reset epilogue only ever runs after the loop's TRUE
-   completion. *)
+   `stress_loop` is invoked directly as the public entry (seed
+   param_0=1, param_1=5000, the rest 0, then `/function
+   mcaml:stress_loop`), with its one-time setup guarded on `i = 1`. The
+   removed tick_guard needed that shape; the scheduler does not. *)
 
 fun helper13 (x: int) : int = x * 2
 

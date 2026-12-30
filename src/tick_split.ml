@@ -16,9 +16,9 @@
    so scoreboards and [storage mcaml:heap]/[storage mcaml:stk] all
    carry state across the split automatically.
 
-   Loop-aware splitting (per-iteration budget guarding for TCO'd
-   self-loops; plan §1.6) is a follow-up session; this file handles
-   only straight-line overflow. *)
+   This file handles only straight-line overflow; loops and recursion get
+   the scheduler's checkpoints (yield_unwind.ml), which also turn every
+   cut made here into one. *)
 
 (* 50000 at the default chain limit (Cost.chain_limit). *)
 let default_budget () = max 2 (Cost.share_of_chain_limit 50000)
@@ -122,13 +122,9 @@ let is_comment (c : string) : bool = String.length c > 0 && c.[0] = '#'
 
    Cutting around a call is safe only because the scheduler
    (yield_unwind) turns a cut into a checkpoint that pauses every caller
-   and lets no other entry point in meanwhile. The legacy tick_guard cut
-   returns to the caller at once, so MCAML_YIELD_UNWIND=0 keeps the
-   historical one-per-line weights ([weigh_lines]) and its exact output;
-   MCAML_SPLIT_BY_LINES=1 selects them with the scheduler on (A/B). *)
-let by_lines () =
-  not (Yield_unwind.enabled ())
-  || Sys.getenv_opt "MCAML_SPLIT_BY_LINES" = Some "1"
+   and lets no other entry point in meanwhile. MCAML_SPLIT_BY_LINES=1
+   selects one-per-line weights ([weigh_lines]) for A/B. *)
+let by_lines () = Sys.getenv_opt "MCAML_SPLIT_BY_LINES" = Some "1"
 
 type weigh = string -> int
 

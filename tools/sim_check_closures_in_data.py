@@ -111,13 +111,9 @@ def main() -> int:
     wanted = re.findall(r"^fun (t_\w+)\(\)[^\n]*?\(\* (-?\d+) \*\)$", text, re.M)
     declared = re.findall(r"^fun (t_\w+)\(", text, re.M)
     assert [n for n, _ in wanted] == declared, "an entry has no expected value"
-    # The old tick guard does not promise $ret after a pause.
-    legacy = os.environ.get("MCAML_YIELD_UNWIND") == "0"
     for name, want in wanted:
         got, ticks = call(name)
         if name == "t_pause":
-            if legacy:
-                continue
             check("t_pause pauses", ticks > 0, True)
         check(name, got, int(want))
 

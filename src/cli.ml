@@ -103,6 +103,14 @@ let env_entries () : string list =
   | Some v -> entry_names "MCAML_ENTRIES" v
 
 (* MCAML_CHAIN_LIMIT: unset or empty = not given. *)
+(* Ignoring it would silently build with the other scheduler. *)
+let reject_removed_settings () : unit =
+  if Sys.getenv_opt "MCAML_YIELD_UNWIND" = Some "0" then
+    failwith
+      "mcaml: MCAML_YIELD_UNWIND=0 is no longer supported: the old tick \
+       guard was removed. Unset it, or set MCAML_NO_TICK_GUARD=1 for a \
+       build that never pauses."
+
 let env_chain_limit () : int option =
   match Sys.getenv_opt "MCAML_CHAIN_LIMIT" with
   | None | Some "" -> None

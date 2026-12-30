@@ -2,7 +2,7 @@
 
    `for_lift.ml` rewrites every `for` into a synthesized top-level
    tail-recursive helper. Those helpers carry self-TTail terminators
-   exactly like hand-written loops, so tick_guard.ml's "every function
+   exactly like hand-written loops, so yield_unwind.ml's "every function
    with a self-TTail gets a guard" rule covers them with no special
    case. main_for sums 1..30 via a for loop, then squares it via
    another for loop, then stores the difference of the two in a third

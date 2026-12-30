@@ -19,7 +19,7 @@ save). Each run:
 
 Vanilla has no command that lists scheduled functions, only `schedule
 clear`, which tells whether there was one. So a `schedule` that is not the
-compiler's own resume (a cmd!, or a MCAML_YIELD_UNWIND=0 build's yields) is
+compiler's own resume (a cmd!) is
 looked for by clearing it after each tick and scheduling it again for the
 rest of its delay (the shortest one written for that function).
 

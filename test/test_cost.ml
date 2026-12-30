@@ -89,12 +89,9 @@ let check_split_by_chain_cost () =
      leaves 6 before the cut line: two per chunk. By lines all six fit. *)
   let files = [ ("main", List.init 6 guarded) ] in
   Alcotest.(check int) "chunks" 3 (List.length (split 7 files));
-  List.iter (fun k ->
-    let v = if k = "MCAML_YIELD_UNWIND" then "0" else "1" in
-    (* restore the default: "" is neither "0" nor "1" *)
-    Alcotest.(check int) (k ^ ": by lines") 1
-      (List.length (with_env k v (fun () -> split 7 files))))
-    [ "MCAML_SPLIT_BY_LINES"; "MCAML_YIELD_UNWIND" ]
+  Alcotest.(check int) "by lines" 1
+    (List.length
+       (with_env "MCAML_SPLIT_BY_LINES" "1" (fun () -> split 7 files)))
 
 let check_callees_counted () =
   let say n = List.init n (fun i -> Printf.sprintf "say %d" i) in

@@ -22,8 +22,7 @@ Also checked:
     stream, heap) of an unguarded, unsplit reference build.
 
 Builds always use the default optimizer and scheduler (MCAML_O0,
-MCAML_NO_*, MCAML_YIELD_UNWIND are ignored): the legacy tick_guard
-prices loops by line count and does not meet this bound.
+MCAML_NO_* are ignored).
 
     python3 tools/sim_check_ticks.py
 """
@@ -56,7 +55,7 @@ def build(label, sources, env=None):
             if not k.startswith(("MCAML_TICK", "MCAML_LOOP_ITER",
                                  "MCAML_CHAIN_LIMIT",
                                  "MCAML_NO_", "MCAML_O0",
-                                 "MCAML_YIELD_UNWIND", "MCAML_SPLIT_BY_LINES"))}
+                                 "MCAML_SPLIT_BY_LINES"))}
     r = subprocess.run([MCAML, "-o", out], input=src,
                        capture_output=True, env=dict(keep, **(env or {})))
     if r.returncode != 0:
