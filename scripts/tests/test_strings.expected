@@ -1,0 +1,103 @@
+## t_hello
+Hello, world!
+## t_literals
+quote " backslash \ dollar $ $(x) tab	end
+AB Cé😀 é 日本 joined
+one
+two
+
+four
+
+## t_like_commands
+run function mcaml:t_hello
+function mcaml:t_hello
+function mcaml:t_hello if score $ret vars matches 1 run return fail
+return run schedule function mcaml:x 1t
+{"text":"json"} [1,2] '\' @a param_0 $r0 #comment
+## t_concat
+abc"d\abc"d\-ab
+abc"d\abc"d\-ab|abc"d\abc"d\-ab|ab
+
+xyzab
+15
+## t_length
+0 3 5 5
+## t_equal
+yes yes no no yes yes no no no no 
+## t_compare
+0falsetruefalsetrue -1truetruefalsefalse 1falsefalsetruetrue -1truetruefalsefalse 1falsefalsetruetrue 
+-1truetruefalsefalse 1falsefalsetruetrue -1truetruefalsefalse -1truetruefalsefalse -1truetruefalsefalse 
+1falsefalsetruetrue -1truetruefalsefalse -1truetruefalsefalse 
+## t_compare_others
+-1 0 1 -1 1 1 1 -1 true true true false
+## t_get
+h"\$ zb34
+## t_sub
+[hello] ["world\] [] [hello "world\]
+hello "world\|ello "world\|llo "world\|lo "world\|
+## t_make
+[==========] ["""] [\\] 1000
+[q] []
+## t_chars
+c 10 '" \
+352
+## t_loops
+HELLO, "WORLD"!
+\ desserts
+3, 2, 1, done
+## t_of_values
+0 -45 2147483647
+42 2 true false
+-7 42
+## t_parse
+0;42;-17;none;none;none;none;none;1;123;none;
+## t_patterns
+0 1 1 2 34 100 -1 -1 
+vowel letter zero quote other 
+k
+## t_tokens
+<let> <x> 1 = ( 40 + 2 ) * <y> . 
+## t_data
+Ada! A 36; Bob 36
+,a,bc,,d
+a, bc, , d
+[]
+left r
+thing
+-middle-
+started!
+## t_sort
+ Zoo apple fig figs pear
+## t_generic
+same
+5cf
+4
+## t_functions
+ab
+>xy
+123xyz
+Ann is 3
+Ann is 4
+1+2
+(7)(8) 4 cde
+prefix
+ab
+## t_printf
+5% -3 s c true false|
+no arguments
+abc4-d
+held back1
+x=10;x=10;
+two
+lines 2
+and a half.
+## t_effects
+1231
+## t_long
+1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 
+171
+## t_hanoi
+A->C A->B C->B A->C B->A B->C A->C A->B C->B C->A B->A C->B A->C A->B C->B 
+15 moves
+## t_recursion
+1.2.3.4.5

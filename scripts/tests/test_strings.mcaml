@@ -1,0 +1,338 @@
+(* Strings, chars and printing. This file is also an OCaml program: every
+   function prints, and test_strings.expected is what OCaml prints
+   (tools/sim_check_strings.py). *)
+
+let t_hello () = print_endline "Hello, world!"
+
+let t_literals () =
+  print_endline "quote \" backslash \\ dollar $ $(x) tab\tend";
+  print_endline "\065\x42 \u{43}\u{e9}\u{1F600} é 日本 \
+                 joined";
+  print_string "one\ntwo\n\nfour\n";
+  print_endline ""
+
+let t_like_commands () =
+  let s = "function mcaml:t_hello" in
+  print_endline "run function mcaml:t_hello";
+  print_endline s;
+  print_endline (s ^ " if score $ret vars matches 1 run return fail");
+  Printf.printf "return run schedule function mcaml:%s 1t\n" "x";
+  print_endline "{\"text\":\"json\"} [1,2] '\\' @a param_0 $r0 #comment"
+
+let t_concat () =
+  let a = "ab" and b = "c\"d\\" in
+  let c = a ^ b in
+  let d = c ^ c ^ "-" ^ a in
+  print_endline d;
+  print_endline (d ^ "|" ^ d ^ "|" ^ "" ^ a);
+  print_endline ("" ^ "");
+  print_endline (("x" ^ "y") ^ ("z" ^ a));
+  print_int (String.length d);
+  print_newline ()
+
+let t_length () =
+  Printf.printf "%d %d %d %d\n" (String.length "") (String.length "abc")
+    (String.length ("abc" ^ "de")) (String.length "a\"\\\n\t")
+
+let yes b = print_string (if b then "yes " else "no ")
+
+let same (a : string) b = a = b
+
+let t_equal () =
+  let a = "abc" in
+  let b = "ab" ^ "c" in
+  let c = String.sub "xabcx" 1 3 in
+  yes (a = b); yes (b = c); yes (c <> a); yes (a = "abd"); yes (a <> "abd");
+  yes (same "" ""); yes (same "a" "a "); yes (same "A" "a");
+  yes (same "\"" "\\"); yes (same "é" "e");
+  print_newline ()
+
+let sign n = if n < 0 then -1 else if n > 0 then 1 else 0
+
+let cmp (a : string) b =
+  Printf.printf "%d%b%b%b%b " (sign (compare a b)) (a < b) (a <= b) (a > b) (a >= b)
+
+let t_compare () =
+  cmp "" ""; cmp "" "a"; cmp "a" ""; cmp "abc" "abd"; cmp "abd" "abc";
+  print_newline ();
+  cmp "ab" "abc"; cmp "abc" "ab"; cmp "Z" "a"; cmp "a\"" "a\\"; cmp "10" "9";
+  print_newline ();
+  cmp "the quick brown fox" "the quick brown fix"; cmp "x\n" "x "; cmp "~" "é";
+  print_newline ()
+
+let t_compare_others () =
+  Printf.printf "%d %d %d " (compare 1 2) (compare 2 2) (compare 3 2);
+  Printf.printf "%d %d " (compare 'a' 'b') (compare 'b' 'a');
+  Printf.printf "%d %d %d " (compare true false) (compare 1.5 1.25)
+    (compare (-1.0) 2.0);
+  Printf.printf "%b %b %b %b\n" ('a' < 'b') ('a' = 'a') (true > false) (1.5 <> 1.5)
+
+let t_get () =
+  let s = "h\"\\$ z" in
+  let i = ref 0 in
+  while !i < 5 do print_char s.[!i]; i := !i + 1 done;
+  print_char s.[String.length s - 1];
+  print_char "abc".[1];
+  print_int (Char.code s.[1]);
+  print_newline ()
+
+let t_sub () =
+  let s = "hello \"world\\" in
+  Printf.printf "[%s] [%s] [%s] [%s]\n" (String.sub s 0 5) (String.sub s 6 7)
+    (String.sub s 13 0) (String.sub s 0 (String.length s));
+  let n = String.length s in
+  let rec tails i =
+    if i < 4 then begin
+      print_string (String.sub s i (n - i));
+      print_char '|';
+      tails (i + 1)
+    end in
+  tails 0;
+  print_newline ()
+
+let t_make () =
+  let bar c n = String.make n c in
+  Printf.printf "[%s] [%s] [%s] %d\n" (bar '=' 10) (bar '"' 3) (bar '\\' 2)
+    (String.length (bar 'x' 1000));
+  Printf.printf "[%s] [%s]\n" (String.make 1 'q') (String.make 0 'q')
+
+let t_chars () =
+  let c = Char.chr (Char.code 'a' + 2) in
+  Printf.printf "%c %d %c%c %c\n" c (Char.code '\n') '\'' '"' '\\';
+  print_int (Char.code '\255' + Char.code '\x41' + Char.code ' ');
+  print_newline ()
+
+let upper c =
+  if c >= 'a' && c <= 'z' then Char.chr (Char.code c - 32) else c
+
+let map f s =
+  let rec go i acc =
+    if i >= String.length s then acc
+    else go (i + 1) (acc ^ String.make 1 (f s.[i])) in
+  go 0 ""
+
+let rev s =
+  let r = ref "" and i = ref 0 in
+  while !i < String.length s do
+    r := String.make 1 s.[!i] ^ !r;
+    i := !i + 1
+  done;
+  !r
+
+let t_loops () =
+  print_endline (map upper "Hello, \"World\"!");
+  print_endline (rev "stressed \\");
+  let n = ref 0 in
+  String.length "abc" |> (fun k -> n := k);
+  while !n > 0 do print_int !n; print_string ", "; n := !n - 1 done;
+  print_endline "done"
+
+let t_of_values () =
+  print_endline (string_of_int 0 ^ " " ^ string_of_int (-45) ^ " "
+                 ^ string_of_int 2147483647);
+  let n = 6 * 7 in
+  let s = string_of_int n in
+  Printf.printf "%s %d %s %s\n" s (String.length s) (string_of_bool (n > 1))
+    (string_of_bool (n < 1));
+  print_int (-7); print_char ' '; print_int n; print_newline ()
+
+let show_parse s =
+  match int_of_string_opt s with
+  | Some n -> Printf.printf "%d;" n
+  | None -> print_string "none;"
+
+let t_parse () =
+  show_parse "0"; show_parse "42"; show_parse "-17"; show_parse "";
+  show_parse "x"; show_parse "4x"; show_parse " 4"; show_parse "2.5";
+  show_parse "1" ; show_parse ("1" ^ "2" ^ "3"); show_parse "\"";
+  print_newline ()
+
+let classify = function
+  | "" -> 0
+  | "one" | "un" -> 1
+  | "two" -> 2
+  | "\"" -> 34
+  | s when String.length s > 5 -> 100
+  | _ -> -1
+
+let kind = function
+  | 'a' | 'e' | 'i' | 'o' | 'u' -> "vowel"
+  | '0' -> "zero"
+  | '"' -> "quote"
+  | c when c >= 'a' && c <= 'z' -> "letter"
+  | _ -> "other"
+
+let t_patterns () =
+  let show s = print_int (classify s); print_char ' ' in
+  show ""; show "one"; show ("u" ^ "n"); show "two"; show "\"";
+  show "a longer one"; show "three"; show "One";
+  print_newline ();
+  let s = "ab0\"!" in
+  let rec go i =
+    if i < String.length s then begin
+      print_string (kind s.[i]);
+      print_string " ";
+      go (i + 1)
+    end in
+  go 0;
+  print_newline ();
+  match ("k", 'c', 3) with
+  | ("k", 'd', _) -> print_endline "no"
+  | (k, 'c', 3) -> print_endline k
+  | _ -> print_endline "neither"
+
+type person = { name : string; initial : char; age : int }
+
+type token = Word of string | Num of int | Sym of char | End
+
+let show_token = function
+  | Word w -> "<" ^ w ^ ">"
+  | Num n -> string_of_int n
+  | Sym c -> String.make 1 c
+  | End -> "."
+
+let is_letter c = c >= 'a' && c <= 'z'
+let is_digit c = c >= '0' && c <= '9'
+
+(* the end of the run of characters [f] accepts that starts at [i] *)
+let rec run_end f s i =
+  if i < String.length s && f s.[i] then run_end f s (i + 1) else i
+
+let rec tokens s i =
+  if i >= String.length s then [ End ]
+  else
+    let c = s.[i] in
+    if c = ' ' then tokens s (i + 1)
+    else if is_letter c then
+      let j = run_end is_letter s i in
+      Word (String.sub s i (j - i)) :: tokens s j
+    else if is_digit c then
+      let j = run_end is_digit s i in
+      let n = match int_of_string_opt (String.sub s i (j - i)) with
+        | Some n -> n
+        | None -> 0 in
+      Num n :: tokens s j
+    else Sym c :: tokens s (i + 1)
+
+let rec iter f l = match l with [] -> () | h :: t -> (f h; iter f t)
+
+let t_tokens () =
+  iter (fun t -> print_string (show_token t ^ " ")) (tokens "let x1 = (40+2)*y" 0);
+  print_newline ()
+
+let rec fold f acc l = match l with [] -> acc | h :: t -> fold f (f acc h) t
+
+let t_data () =
+  let p = { name = "Ada" ^ "!"; initial = 'A'; age = 36 } in
+  let q = { p with name = "Bob" } in
+  Printf.printf "%s %c %d; %s %d\n" p.name p.initial p.age q.name q.age;
+  let words = [ "a"; "b" ^ "c"; "" ] @ [ "d" ] in
+  print_endline (fold (fun acc w -> acc ^ "," ^ w) "" words);
+  print_endline (String.concat ", " words);
+  print_endline ("[" ^ String.concat "; " [] ^ "]");
+  let (a, b) = ("left", 'r') in
+  Printf.printf "%s %c\n" a b;
+  let o = Some "thing" in
+  (match o with Some s -> print_endline s | None -> print_endline "nothing");
+  let cells = Array.make 3 "-" in
+  cells.(1) <- "mid" ^ "dle";
+  print_endline (cells.(0) ^ cells.(1) ^ cells.(2));
+  let r = ref "start" in
+  r := !r ^ "ed";
+  r := !r ^ "!";
+  print_endline !r
+
+let rec sort cmp l =
+  let rec insert x l =
+    match l with
+    | [] -> [ x ]
+    | h :: t -> if cmp x h <= 0 then x :: l else h :: insert x t in
+  match l with [] -> [] | h :: t -> insert h (sort cmp t)
+
+let t_sort () =
+  let l = sort (fun (a : string) b -> compare a b)
+      [ "pear"; "fig"; "apple"; "figs"; "Zoo"; "" ] in
+  print_endline (String.concat " " l)
+
+let id x = x
+let first (a, _) = a
+let rec length l = match l with [] -> 0 | _ :: t -> 1 + length t
+
+let t_generic () =
+  print_endline (id "same");
+  print_int (id 5); print_char (id 'c');
+  print_endline (first ("f", 1));
+  print_int (length [ "a"; "b" ] + length [ 1 ] + length [ 'c' ]);
+  print_newline ()
+
+let t_functions () =
+  let join = ( ^ ) in
+  print_endline (join "a" "b");
+  print_endline (fold ( ^ ) ">" [ "x"; "y" ]);
+  iter print_int [ 1; 2; 3 ];
+  iter print_string [ "x"; "y" ];
+  iter print_endline [ "z" ];
+  let greet = Printf.printf "%s is %d\n" in
+  greet "Ann" 3;
+  let ann = greet "Ann" in
+  ann 4;
+  let show = Printf.sprintf "%d+%d" 1 in
+  print_endline (show 2);
+  iter (Printf.printf "(%d)") [ 7; 8 ];
+  let len = String.length in
+  let sub = String.sub "abcdef" in
+  let two = sub 2 in
+  Printf.printf " %d %s\n" (len "four") (two 3);
+  let prefix = ( ^ ) "pre" in
+  "fix" |> prefix |> print_endline;
+  print_endline @@ "a" ^ "b"
+
+let t_printf () =
+  Printf.printf "%d%% %i %s %c %b %B|\n" 5 (-3) "s" 'c' true false;
+  Printf.printf "no arguments\n";
+  Printf.printf "%s%s%s\n" "a" ("b" ^ "c") (Printf.sprintf "%d-%s" 4 "d");
+  print_string "held "; print_string "back"; print_int 1; print_newline ();
+  let s = Printf.sprintf "%s=%d;" "x" 10 in
+  print_endline (s ^ s);
+  Printf.printf "two\nlines %d\nand a half" 2;
+  print_endline "."
+
+let order s = print_string s; s
+
+let t_effects () =
+  let a = order "1" in
+  let b = order "2" in
+  let _ = a ^ b in
+  let n = String.length (order "3") in
+  print_int n;
+  print_newline ()
+
+let count n =
+  let rec go i acc =
+    if i > n then acc else go (i + 1) (acc ^ string_of_int i ^ " ") in
+  go 1 ""
+
+let t_long () =
+  let s = count 60 in
+  print_endline s;
+  print_int (String.length s);
+  print_newline ()
+
+let rec hanoi n a b c =
+  if n = 0 then 0
+  else begin
+    let k = hanoi (n - 1) a c b in
+    Printf.printf "%s->%s " a b;
+    k + 1 + hanoi (n - 1) c b a
+  end
+
+let t_hanoi () =
+  let n = hanoi 4 "A" "B" "C" in
+  Printf.printf "\n%d moves\n" n
+
+let rec digits n = if n < 10 then string_of_int n else digits (n / 10) ^ "." ^ string_of_int (n mod 10)
+
+let t_recursion () = print_endline (digits 12345)
+
+let () =
+  t_hello (); t_literals ()
