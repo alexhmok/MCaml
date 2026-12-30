@@ -169,8 +169,12 @@ class Gen:
                 self.add_plain()
             elif r < 0.65:
                 self.add_fuel_rec()
-            elif r < 0.85:
+            elif r < 0.8:
                 self.add_tail_loop()
+            elif r < 0.86:
+                self.add_reentry()
+            elif r < 0.9:
+                self.add_factory()
             else:
                 self.add_mutual()
         for _ in range(self.rng.randint(1, 2)):
@@ -331,8 +335,105 @@ class Gen:
         if not ctx.used_self:
             # force at least one recursive call
             step = self.wrap_selfcall(ctx, ret, step)
+        if self.chance(0.5):
+            def again(c):
+                args = [ctx.selfcall[1].copy()] + [
+                    c.arg_for(t, None) for _, t in params[1:]]
+                return None if None in args else Node("call", ret, (name,), args)
+            if again(ctx) is not None:
+                step = self.around(ctx, again, ret)
         cond = Node("bin", "bool", ("<=",), [Node("var", "int", (n,)), Node("int", "int", (0,))])
         f.body = Node("if", ret, (), [cond, base, step])
+
+    def around(self, ctx, call, ret):
+        """`let r = ref e in let k = <call> in .. !r .. k`: a ref or array
+        in use while the function may be entered again. [call] makes the
+        call from a context."""
+        v, k = self.fresh(), self.fresh("k")
+        sub = ctx.child()
+        array = self.chance(0.4)
+        first = [ctx.expr("int", 1)]
+        if array:
+            first.append(ctx.leaf("int"))
+            sub.env.append((v, ("arr", 2), "arr"))
+            at = Node("int", "int", (self.rng.randint(0, 1),))
+            read = Node("aget", "int", (v,), [at])
+            write = lambda e: Node("aset", "unit", (v,), [at.copy(), e])
+        else:
+            sub.env.append((v, ("ref", "int"), "ref"))
+            read = Node("deref", "int", (v,))
+            write = lambda e: Node("assign", "unit", (v,), [e])
+        before = write(sub.expr("int", 1)) if self.chance(0.4) else None
+        made = call(sub)
+        sub.env.append((k, ret, "val"))
+        kv = Node("var", ret, (k,))
+        if ret == "int":
+            end = Node("bin", "int", (self.pick(["+", "-"]),), [read, kv])
+        elif ret == "bool":
+            small = Node("bin", "bool", ("<",), [read, Node("int", "int", (3,))])
+            end = Node("bin", "bool", (self.pick(["&&", "||"]),), [kv, small])
+        else:
+            end = Node("cons", "list", (), [read, kv])
+        if self.chance(0.4):
+            end = Node("seq", ret, (), [write(sub.expr("int", 1)), end])
+        body = Node("let", ret, (k,), [made, end])
+        if before is not None:
+            body = Node("seq", ret, (), [before, body])
+        return Node("letarr" if array else "letref", ret, (v,), first + [body])
+
+    def add_reentry(self):
+        """h f n calls f around a ref of its own; q calls h; u calls h with
+        q, which so runs h inside h."""
+        h, q, u = self.fresh("h"), self.fresh("f"), self.fresh("f")
+        t = ("fn", 1)
+
+        def define(name, params, body):
+            f = Func(name, params, "int", None, "plain")
+            self.begin(f)
+            ctx = Ctx(self, f)
+            for pn, pt in params:
+                ctx.bind_param(pn, pt)
+            f.body = body(ctx)
+            self.add_func(f)
+
+        fv, n, x, a, b = (self.fresh("a") for _ in range(5))
+        define(h, [(fv, t), (n, "int")], lambda ctx: self.around(
+            ctx, lambda c: Node("callv", "int", (fv,), [c.expr("int", 1)]), "int"))
+        define(q, [(a, "int"), (b, "int")], lambda ctx: Node(
+            "call", "int", (h,), [ctx.lambda_(t, 1), ctx.expr("int", 1)]))
+        define(u, [(x, "int")], lambda ctx: self.around(ctx, lambda c: Node(
+            "call", "int", (h,), [Node("pa", t, (q,), [c.expr("int", 1)]),
+                                  c.expr("int", 1)]), "int"))
+
+    def add_factory(self):
+        """A function that returns a closure over a ref of its own, and one
+        that uses two of them."""
+        mk, use = self.fresh("mk"), self.fresh("f")
+        n, r, y, a, b, x = (self.fresh("a") for _ in range(6))
+        t = ("fn", 1)
+        f = Func(mk, [(n, "int")], t, None, "plain")
+        self.begin(f)
+        ctx = Ctx(self, f)
+        ctx.bind_param(n, "int")
+        ctx.env.append((r, ("ref", "int"), "ref"))
+        ctx.env.append((y, "int", "val"))
+        ctx.in_lambda = True
+        f.body = Node("letref", t, (r,), [Node("var", "int", (n,)), Node(
+            "lam", t, (y,), [Node("seq", "int", (), [
+                Node("assign", "unit", (r,), [ctx.expr("int", 2)]),
+                Node("deref", "int", (r,))])])])
+        self.add_func(f)
+        g = Func(use, [(x, "int")], "int", None, "plain")
+        self.begin(g)
+        ctx = Ctx(self, g)
+        ctx.bind_param(x, "int")
+        call = lambda v: Node("callv", "int", (v,), [ctx.expr("int", 1)])
+        make = lambda: Node("call", t, (mk,), [ctx.expr("int", 1)])
+        total = Node("bin", "int", ("-",), [
+            Node("bin", "int", ("+",), [call(a), call(b)]), call(a)])
+        g.body = Node("letfn", "int", (a,), [make(), Node(
+            "letfn", "int", (b,), [make(), total])])
+        self.add_func(g)
 
     def wrap_selfcall(self, ctx, ret, step):
         f, dec = ctx.selfcall
@@ -407,7 +508,10 @@ class Gen:
             base = ctx.expr(ret, 2)
             dec = Node("bin", "int", ("-",), [Node("var", "int", (n,)), Node("int", "int", (1,))])
             call = Node("call", ret, (other.name,), [dec, ctx.expr("int", 2)])
-            if self.chance(0.5):
+            if self.chance(0.3):
+                step = self.around(ctx, lambda c: Node(
+                    "call", ret, (other.name,), [dec, c.expr("int", 1)]), ret)
+            elif self.chance(0.5):
                 step = call                                   # tail
             elif ret == "int":
                 step = Node("bin", "int", (self.pick(["+", "-", "*"]),), [ctx.expr("int", 2), call])
@@ -791,16 +895,24 @@ class Ctx:
             rt = g.pick(["int", "int", "bool", "list"])
             init = self.expr(rt, d - 1)
             sub.env.append((v, ("ref", rt), "ref"))
-            return Node("letref", t, (v,), [init, sub.body(t, d - 1)])
+            return Node("letref", t, (v,), [init, self.aliased(sub, v, ("ref", rt), t, d)])
         if r < 0.8:
             n = g.pick([1, 2, 3, 4, 5, 8])
             els = [self.expr("int", d - 2) for _ in range(n)]
             sub.env.append((v, ("arr", n), "arr"))
-            return Node("letarr", t, (v,), els + [sub.body(t, d - 1)])
+            return Node("letarr", t, (v,), els + [self.aliased(sub, v, ("array", n), t, d)])
         rows, cols = g.pick([(2, 2), (2, 3), (3, 2)])
         els = [self.expr("int", d - 2) for _ in range(rows * cols)]
         sub.env.append((v, ("mat", rows, cols), "arr"))
         return Node("letmat", t, (v, rows, cols), els + [sub.body(t, d - 1)])
+
+    def aliased(self, sub, v, vt, t, d):
+        """The body of a binding of [v], sometimes with a second name."""
+        if not self.g.chance(0.25):
+            return sub.body(t, d - 1)
+        w = self.g.fresh()
+        sub.env.append(bound(w, vt))
+        return Node("let", t, (w,), [Node("var", vt, (v,)), sub.body(t, d - 1)])
 
     def arg_for(self, t, bound, d=1, callee=None):
         g = self.g
