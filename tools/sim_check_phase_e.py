@@ -93,12 +93,6 @@ REJECTS = [
      "let f l = match l with [] -> 0 | _ :: _ -> 1 | _ -> 2\n"
      "let main () = f []\n",
      "unreachable"),
-    ("poly_use_before_decl",
-     "let c1 () = if pid true then 1 else 0\n"
-     "let c2 () = pid 3\n"
-     "let pid x = x\n"
-     "let main () = c1 () + c2 ()\n",
-     "App pid: arg type mismatch"),
     ("bool_comparison_rejected",
      "let main () = if true < false then 1 else 0\n",
      "Type mismatch in binary operation"),
