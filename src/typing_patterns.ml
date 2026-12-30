@@ -26,6 +26,23 @@ let rec string_of_pattern (p : pattern) : string =
               (List.map (fun (f, p) -> f ^ " = " ^ string_of_pattern p)
                  fields)
       ^ "}"
+  | POr ps -> "(" ^ String.concat " | " (List.map string_of_pattern ps) ^ ")"
+  | PAs (p, x) -> "(" ^ string_of_pattern p ^ " as " ^ x ^ ")"
+
+(* The rows [p] adds to a usefulness matrix: one per alternative, names
+   erased (they never affect what matches). *)
+let matrix_rows (p : pattern) : pattern list list =
+  let rec plain p =
+    match p with
+    | PWild | PVar _ | PInt _ | PNil -> p
+    | PCtor (c, ps) -> PCtor (c, List.map plain ps)
+    | PTuple ps -> PTuple (List.map plain ps)
+    | PRecord fs -> PRecord (List.map (fun (f, p) -> (f, plain p)) fs)
+    | PCons (a, b) -> PCons (plain a, plain b)
+    | POr ps -> POr (List.map plain ps)
+    | PAs (p, _) -> plain p
+  in
+  List.map (fun p -> [p]) (expand_or (plain p))
 
 (* Validate a pattern against the scrutinee type; return its binders.
    Duplicate binders inside one pattern are caught in alpha.ml
@@ -35,6 +52,20 @@ let rec check_pattern (t : typ) (p : pattern) : (string * typ) list =
   match p with
   | PWild -> []
   | PVar x -> [(x, t)]
+  | PAs (p, x) -> check_pattern t p @ [(x, t)]
+  | POr [] -> []
+  | POr (p :: ps) ->
+      let binds = check_pattern t p in
+      List.iter (fun q ->
+        List.iter (fun (x, tx) ->
+          match List.assoc_opt x binds with
+          | Some t0 ->
+              Srcloc.at_name x (fun () ->
+                unify_msg tx t0 (Printf.sprintf
+                  "variable '%s' has different types on the two sides of a \
+                   `|` pattern" (Srcloc.user_var x)))
+          | None -> ()) (check_pattern t q)) ps;
+      binds
   | PInt _ ->
       unify_msg t TInt (Printf.sprintf
         "int literal pattern %s requires an int scrutinee"
@@ -160,7 +191,7 @@ let rec check_tuple_elem (ty : typ) : unit =
          cell field. This is what keeps a tuple-polymorphic swap
          (E8) typeable without a representability hole. *)
   | TInt | TFloat | TBool -> ()
-  | TList _ -> ()
+  | TList _ | TArray _ -> ()
   | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter check_tuple_elem ts
   | TAdt (n, args) ->
@@ -169,10 +200,6 @@ let rec check_tuple_elem (ty : typ) : unit =
         raise (Error (Printf.sprintf
           "tuple element of unknown type '%s'" n))
       else List.iter check_tuple_elem args
-  | TArrDyn _ ->
-      raise (Error
-        "tuple element: darr is not supported in v1 (a dynamic array \
-         is a base+len pair, not a single handle)")
   | TUnit | TSelector | TPos ->
       raise (Error
         "tuple element type is not representable as an objpool cell \
@@ -184,10 +211,7 @@ let rec check_tuple_elem (ty : typ) : unit =
   | TRef _ ->
       raise (Error "tuple element: ref fields would break purity — \
                     rejected")
-  | TFun _ ->
-      raise (Error "tuple element: closures cannot be stored in a \
-                    tuple in v1 — pass as a function argument, \
-                    let-bind it, or return it instead")
+  | TFun _ -> ()
 
 let wilds n = List.init n (fun _ -> PWild)
 
@@ -206,7 +230,7 @@ let specialize_ctor (c : string) (ar : int) (matrix : pattern list list) =
     match row with
     | PCtor (c', ps) :: rest -> if c' = c then Some (ps @ rest) else None
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PNil | PCons _ | PTuple _ | PRecord _) :: _ -> None
+    | (PInt _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
     | [] -> None) matrix
 
 let specialize_int (i : int) (matrix : pattern list list) =
@@ -214,7 +238,7 @@ let specialize_int (i : int) (matrix : pattern list list) =
     match row with
     | PInt j :: rest -> if i = j then Some rest else None
     | (PWild | PVar _) :: rest -> Some rest
-    | (PCtor _ | PNil | PCons _ | PTuple _ | PRecord _) :: _ -> None
+    | (PCtor _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
     | [] -> None) matrix
 
 (* D7: tuple column. Tuples are a single always-present "ctor" of
@@ -224,7 +248,7 @@ let specialize_tuple (ar : int) (matrix : pattern list list) =
     match row with
     | PTuple ps :: rest -> Some (ps @ rest)
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PCtor _ | PNil | PCons _ | PRecord _) :: _ -> None
+    | (PInt _ | PCtor _ | PNil | PCons _ | PRecord _ | POr _ | PAs _) :: _ -> None
     | [] -> None) matrix
 
 (* D8: expand a record pattern's field list to a full decl-order
@@ -244,7 +268,7 @@ let specialize_record (decl : (string * typ) list)
     match row with
     | PRecord fields :: rest -> Some (record_row decl fields @ rest)
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PCtor _ | PNil | PCons _ | PTuple _) :: _ -> None
+    | (PInt _ | PCtor _ | PNil | PCons _ | PTuple _ | POr _ | PAs _) :: _ -> None
     | [] -> None) matrix
 
 (* D6: TList column specializations. The list signature is the fixed
@@ -255,7 +279,7 @@ let specialize_nil (matrix : pattern list list) =
     match row with
     | PNil :: rest -> Some rest
     | (PWild | PVar _) :: rest -> Some rest
-    | (PInt _ | PCtor _ | PCons _ | PTuple _ | PRecord _) :: _ -> None
+    | (PInt _ | PCtor _ | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
     | [] -> None) matrix
 
 let specialize_cons (matrix : pattern list list) =
@@ -263,7 +287,7 @@ let specialize_cons (matrix : pattern list list) =
     match row with
     | PCons (ph, pt) :: rest -> Some (ph :: pt :: rest)
     | (PWild | PVar _) :: rest -> Some (PWild :: PWild :: rest)
-    | (PInt _ | PCtor _ | PNil | PTuple _ | PRecord _) :: _ -> None
+    | (PInt _ | PCtor _ | PNil | PTuple _ | PRecord _ | POr _ | PAs _) :: _ -> None
     | [] -> None) matrix
 
 let default_matrix (matrix : pattern list list) =
@@ -366,6 +390,8 @@ let rec useful (tys : typ list) (matrix : pattern list list)
            rebuild_cons
              (useful (elem :: TList elem :: trest)
                 (specialize_cons matrix) (ph :: pt :: qrest))
+       | POr _ | PAs _ ->
+           raise (Error "internal error: or/as pattern in match analysis")
        | PWild | PVar _ ->
            let head_ctor_names =
              List.filter_map (fun row ->

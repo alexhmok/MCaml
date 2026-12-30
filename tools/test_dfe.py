@@ -20,7 +20,7 @@ For every canary suite (verify_canary.SUITES) this builds the default
   * one build with a small entry set (the first two runnable functions).
 
 Plus fixed cases: lib/math.mcaml + a one-function user program (the
-MineTorch LUT bloat: only sigmoid's LUT may survive), `pub fun` ==
+MineTorch LUT bloat: only sigmoid's LUT may survive), `pub let` ==
 `-e`, MCAML_ENTRIES == `-e`, and unknown-entry / template-entry errors.
 
 Usage:  python3 tools/test_dfe.py [--quick] [--full]
@@ -49,8 +49,11 @@ from verify_canary import SUITES  # noqa: E402
 
 MCAML = os.path.join(REPO, "mcaml")
 REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
-FUN = re.compile(r"^(?:pub\s+)?fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)",
-                 re.M)
+CODE = re.compile(rb"\{tag:-2,code:(\d+)")
+# `let f a (b : int) =` at the start of a line, `let rec`/`and` included.
+FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+([a-z_][A-Za-z0-9_]*)"
+                 r"((?:\s+[a-z_][A-Za-z0-9_]*|\s*\([^)]*\))+)[^=\n]*=", re.M)
+PARAM = re.compile(r"\(([^)]*)\)|([a-z_][A-Za-z0-9_]*)")
 SHRINKS = {"__globals_init", "apply", "rt/apply"}
 # The scheduler rewrites every call that may reach a pause, and
 # pruning can make a function stop pausing (e.g. `apply` once the lambdas
@@ -85,16 +88,27 @@ def read_files(outdir: str) -> dict:
 
 
 def dangling(files: dict) -> list:
-    return sorted({(f, m.group(1).decode()) for f, body in files.items()
-                   for m in REF.finditer(body)
-                   if m.group(1).decode() not in files})
+    """References to missing files. The closure dispatcher's
+    `function mcaml:apply_dispatch_$(code)` needs the file of every code
+    a kept file can put into a closure cell."""
+    bad = {(f, m.group(1).decode()) for f, body in files.items()
+           for m in REF.finditer(body)
+           if m.group(1).decode() not in files}
+    jumps = {(f, n) for f, n in bad if n.endswith("apply_dispatch_")}
+    for f, base in jumps:
+        bad.discard((f, base))
+        bad |= {(g, base + m.group(1).decode()) for g, body in files.items()
+                for m in CODE.finditer(body)
+                if base + m.group(1).decode() not in files}
+    return sorted(bad)
 
 
 def user_funs(src: str):
     """[(name, runnable_param_values or None, is_template)]"""
     out = []
     for m in FUN.finditer(src):
-        name, params = m.group(1), m.group(2).strip()
+        name = m.group(1)
+        params = ",".join(a or b for a, b in PARAM.findall(m.group(2)))
         vals, runnable, template = [], True, False
         if params:
             for p in params.split(","):
@@ -324,8 +338,8 @@ def check_program(src_bytes, label, checker, quick, tmp, env=None,
 
 
 MATH_USER = b"""
-fun act (x: int) : int = to_int(sigmoid_fixed(to_float(x)))
-fun main () : int = act(2) + act(0 - 1)
+let act (x : int) : int = to_int (sigmoid_fixed (to_float x))
+let main () : int = act 2 + act (0 - 1)
 """
 
 
@@ -369,15 +383,15 @@ def fixed_cases(tmp):
     if not fns or not fns <= set(read_files(dbg_dir)):
         fail(f"math: debuginfo.json lists pruned functions {sorted(fns)}")
 
-    # MCAML_ENTRIES and `pub fun` give the same build as -e.
+    # MCAML_ENTRIES and `pub let` give the same build as -e.
     env_dir = os.path.join(tmp, "m_env")
     build(src, env_dir, env={"MCAML_ENTRIES": "main"})
     if read_files(env_dir) != pr:
         fail("MCAML_ENTRIES=main differs from -e main")
     pub_dir = os.path.join(tmp, "m_pub")
-    rc, err = build(src.replace(b"\nfun main", b"\npub fun main"), pub_dir)
+    rc, err = build(src.replace(b"\nlet main", b"\npub let main"), pub_dir)
     if rc != 0 or read_files(pub_dir) != pr:
-        fail(f"pub fun main differs from -e main (rc={rc}) {err}")
+        fail(f"pub let main differs from -e main (rc={rc}) {err}")
 
     # Errors: exit 2, a clear message, no files.
     for args, env, needle in [
@@ -423,12 +437,12 @@ def fixed_cases(tmp):
     inc = os.path.join(tmp, "inc")
     os.makedirs(inc, exist_ok=True)
     with open(os.path.join(inc, "lib1.mcaml"), "w") as f:
-        f.write("pub fun libf (x: int) : int = x + 1\n")
+        f.write("pub let libf (x : int) : int = x + 1\n")
     with open(os.path.join(inc, "e.mcaml"), "w") as f:
-        f.write('include "lib1.mcaml"\nfun main () : int = libf(2)\n')
+        f.write('include "lib1.mcaml"\nlet main () : int = libf 2\n')
     with open(os.path.join(inc, "e2.mcaml"), "w") as f:
-        f.write('include "lib1.mcaml"\npub fun main () : int = libf(2)\n'
-                'fun dead () : int = 7\n')
+        f.write('include "lib1.mcaml"\npub let main () : int = libf 2\n'
+                'let dead () : int = 7\n')
     for prog, via_stdin in (("e.mcaml", False), ("e.mcaml", True)):
         d = os.path.join(inc, "o_e")
         shutil.rmtree(d, ignore_errors=True)
@@ -451,12 +465,12 @@ def fixed_cases(tmp):
     # A cmd! naming a compiler helper of an otherwise unreachable
     # function (tick_split continuation) must not be kept with its
     # owner's globals dropped: it is rejected.
-    bypass = b"""val tbl = [|10;20;30;40|]
-fun g (i: int) : int =
-  let a = tbl[i] in let b = tbl[i+1] in let c = a + b in
+    bypass = b"""let tbl = [|10;20;30;40|]
+let g (i : int) : int =
+  let a = tbl.(i) in let b = tbl.(i+1) in let c = a + b in
   let d = c * a in let e = d - b in let h = e * c in
   h + a + b + c + d + e
-fun f (x: int) : int = cmd! "function mcaml:g__cont1"; 3
+let f (x : int) : int = cmd! "function mcaml:g__cont1"; 3
 """
     tb = {"MCAML_TICK_BUDGET": "6"}
     d = os.path.join(tmp, "m_bypass")

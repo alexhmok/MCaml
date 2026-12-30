@@ -304,10 +304,16 @@ TICK_DRIVEN = {"stress_loop", "async_sum"}
 
 def canary_entries(checker_src: str) -> list[str]:
     """Entry functions a tools/sim_check_*.py checker runs: literal
-    `run_function(w, "x")` calls plus `("x", <int>)` expectation tuples."""
+    `run_function w "x"` calls plus `("x", <int>)` expectation tuples.
+    A checker with a SOURCE program runs all its `let t_NAME ()`."""
     names = re.findall(r'run_function\(\s*\w+,\s*"([A-Za-z0-9_]+)"', checker_src)
     names += re.findall(r'\("([A-Za-z0-9_]+)",\s*(?:\(\),\s*)?-?[\d_]+[,)]',
                         checker_src)
+    m = re.search(r'^SOURCE = os\.path\.join\(REPO, (.*)\)$', checker_src, re.M)
+    if m:
+        path = os.path.join(REPO, *re.findall(r'"([^"]+)"', m.group(1)))
+        with open(path, encoding="utf-8") as f:
+            names += re.findall(r"^let (t_\w+) \(\)", f.read(), re.M)
     out = []
     for n in names:
         if n != "__globals_init" and n not in out:

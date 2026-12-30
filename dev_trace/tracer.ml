@@ -30,7 +30,7 @@ let rec s_typ (t : typ) : string =
   | TInt -> "TInt" | TFloat -> "TFloat" | TBool -> "TBool" | TUnit -> "TUnit"
   | TSelector -> "TSelector" | TPos -> "TPos"
   | TArrStatic (t, n) -> Printf.sprintf "TArrStatic(%s, %d)" (s_typ t) n
-  | TArrDyn t -> Printf.sprintf "TArrDyn(%s)" (s_typ t)
+  | TArray t -> Printf.sprintf "TArray(%s)" (s_typ t)
   | TMat (t, r, c) -> Printf.sprintf "TMat(%s, %d, %d)" (s_typ t) r c
   | TRef t -> Printf.sprintf "TRef(%s)" (s_typ t)
   | TList t -> Printf.sprintf "TList(%s)" (s_typ t)
@@ -81,11 +81,8 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Seq (a, b) -> Printf.sprintf "Seq(\n%s)" (children [a; b])
   | Array es -> Printf.sprintf "Array [\n%s]" (children es)
   | Index1 (a, i) -> Printf.sprintf "Index1(\n%s)" (children [a; i])
-  | Index2 (a, i, j) -> Printf.sprintf "Index2(\n%s)" (children [a; i; j])
   | IndexSet1 (a, i, v) ->
       Printf.sprintf "IndexSet1(\n%s)" (children [a; i; v])
-  | IndexSet2 (a, i, j, v) ->
-      Printf.sprintf "IndexSet2(\n%s)" (children [a; i; j; v])
   | Ref e -> Printf.sprintf "Ref(\n%s)" (children [e])
   | Deref e -> Printf.sprintf "Deref(\n%s)" (children [e])
   | RefSet (r, v) -> Printf.sprintf "RefSet(\n%s)" (children [r; v])
@@ -105,13 +102,20 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Field (e, f) -> Printf.sprintf "Field(%S,\n%s)" f (children [e])
   | Region (_, e) -> Printf.sprintf "Region(\n%s)" (children [e])
   | Coord _ -> "Coord(...)"
+  | When (g, b) -> Printf.sprintf "When(\n%s)" (children [g; b])
+  | LetFun (recursive, fs, b) ->
+      Printf.sprintf "LetFun(%s[%s],\n%s)" (if recursive then "rec " else "")
+        (String.concat "; " (List.map (fun (n, _, _, _) -> n) fs))
+        (children (List.map (fun (_, _, _, b) -> b) fs @ [b]))
+  | Apply _ -> "Apply(...)"
+  | Sugar _ -> "Sugar(...)"   (* gone after stage 1b *)
   | Loc (_, e) -> s_expr ind e   (* locations are diagnostics-only; print through *)
 
 let s_params ps =
   String.concat "; "
     (List.map (fun (n, t) -> Printf.sprintf "(%S, %s)" n (s_typ t)) ps)
 
-let s_def (d : def) : string =
+let rec s_def (d : def) : string =
   match d with
   | Fun (name, params, ret, body) ->
       Printf.sprintf "Fun(%S,\n  params = [%s],\n  ret = %s,\n  body =\n    %s\n)"
@@ -119,6 +123,8 @@ let s_def (d : def) : string =
   | Val (n, e) -> Printf.sprintf "Val(%S,\n  %s)" n (s_expr 2 e)
   | TypeDecl (n, _, _) -> Printf.sprintf "TypeDecl(%S, ...)" n
   | RecordDecl (n, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
+  | TypeAlias (n, _, t) -> Printf.sprintf "TypeAlias(%S, %s)" n (s_typ t)
+  | TypeRec ds -> String.concat "\n" ("TypeRec" :: List.map s_def ds)
 
 let dump_program tag (prog : program) : unit =
   banner tag;
@@ -270,15 +276,14 @@ let () =
   dump_program "STAGE 1: raw AST (include-spliced, Parser.prog Lexer.read)"
     program;
 
+  let program = Desugar.run program in
+  dump_program "STAGE 1b: after Desugar.run (surface forms -> core)" program;
+
   let program = List.map (Alpha.h Alpha.M.empty) program in
   dump_program "STAGE 2: after Alpha.h (unique binders)" program;
 
-  List.iter (function
-    | TypeDecl (name, params, ctors) ->
-        Typing.register_type_decl name params ctors
-    | RecordDecl (name, fields) -> Typing.register_record_decl name fields
-    | _ -> ()
-  ) program;
+  Typing.register_types program;
+  Typing.register_ground_sigs program;
 
   let program = Partial_app.run program in
   dump_program
@@ -312,9 +317,11 @@ let () =
   List.iter (function
     | Fun (name, params, ret, body)
       when not (For_lift.is_synthetic_name name) ->
-        Typing.type_fun_def name params ret body
+        Typing.type_fun_def ~extra_env:(For_lift.ref_captures_of name)
+          name params ret body
     | _ -> ()
   ) program;
+  Region_check.check program;
   let program =
     List.map (function
       | Fun (name, params, ret, body) ->
@@ -338,7 +345,7 @@ let () =
   let fn_order : string list ref = ref [] in
   List.iter (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ -> ()
+    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, params, _, body) ->
         banner (Printf.sprintf "STAGE 5 [%s]: knormal -> tco -> cfg_build"
                   name);
@@ -370,7 +377,7 @@ let () =
     fn_order;
 
   let closure_layout = Closure_layout.compute fn_table in
-  Cost.k_max_captured := closure_layout.Closure_layout.k_max_captured;
+  Cost.apply_overhead := Closure_layout.max_overhead closure_layout;
 
   (* Phase 3, per function: optimize (pass-by-pass) -> liveness ->
      regalloc -> codegen. Unless MCAML_NO_INLINE2=1, main.ml optimizes

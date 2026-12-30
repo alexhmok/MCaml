@@ -1,4 +1,3 @@
-type heap_pool = Ast.heap_pool = PoolScratch | PoolPermheap
 type kexpr =
     KUnit
   | KInt of int
@@ -21,10 +20,11 @@ type kexpr =
   | KArrGet of string * string * string
   | KArrSetStatic of string * int * string
   | KArrSet of string * string * string
-  | KDynAllocConst of string * heap_pool * int
-  | KDynAlloc of string * heap_pool * string
-  | KHeapGet of string * heap_pool * string * string
-  | KHeapSet of heap_pool * string * string * string
+  | KArrayConst of string * int * int
+  | KArrayMake of string * string * string
+  | KArrayGet of string * string * string
+  | KArraySet of string * string * string
+  | KArrayLen of string * string
   | KCons of string * string * string
   | KHead of string * string
   | KTail of string * string

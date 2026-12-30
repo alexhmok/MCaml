@@ -1,10 +1,6 @@
 (* knormal.ml *)
 open Ast
 
-(* Phase A dynamic-heap pool tag. Shared with [Cfg.heap_pool] via
-   [Ast.heap_pool] (defined in ast.ml so the pre-cfg codegen_helpers can
-   reference it too). *)
-type heap_pool = Ast.heap_pool = PoolScratch | PoolPermheap
 
 type kexpr =
   | KUnit
@@ -35,16 +31,16 @@ type kexpr =
   | KArrSetStatic of string * int * string
   (* KArrSet(id, idx_temp, val_temp) — storage[id][idx] := val, idx runtime *)
   | KArrSet of string * string * string
-  (* --- Phase A dynamic-heap primitives --- *)
-  (* KDynAllocConst(base_dest, pool, n) — compile-time known-size sibling
-     of KDynAlloc; codegen straight-lines the append sequence. *)
-  | KDynAllocConst of string * heap_pool * int
-  (* KDynAlloc(base_dest, pool, n_vreg) — runtime-sized variant. *)
-  | KDynAlloc of string * heap_pool * string
-  (* KHeapGet(dest, pool, base_vreg, idx_vreg) — dest := pool[base+idx] *)
-  | KHeapGet of string * heap_pool * string * string
-  (* KHeapSet(pool, base_vreg, idx_vreg, val_vreg) — pool[base+idx] := val *)
-  | KHeapSet of heap_pool * string * string * string
+  (* --- arrays (heap values: one handle, elements in an objpool cell) --- *)
+  (* KArrayConst(d, n, k) — d := a new array of n copies of the constant k *)
+  | KArrayConst of string * int * int
+  (* KArrayMake(d, n, x) *)
+  | KArrayMake of string * string * string
+  (* KArrayGet(d, a, i) *)
+  | KArrayGet of string * string * string
+  (* KArraySet(a, i, x) *)
+  | KArraySet of string * string * string
+  | KArrayLen of string * string
   (* --- Phase B cons-list primitives --- *)
   (* KCons(d, h_vreg, t_vreg) — d := cons(h, t); objpool append. *)
   | KCons of string * string * string
@@ -108,23 +104,11 @@ let new_arr_id () = incr arr_counter; Printf.sprintf "arr%d" !arr_counter
 let str_of_coord p =
   match p with Abs f -> string_of_float f | Rel None -> "~" | Rel (Some f) -> "~" ^ string_of_float f | Local None -> "^" | Local (Some f) -> "^" ^ string_of_float f
 
-(* Phase A: compile-time side-channel for TArrDyn-typed binders. Maps the
-   user binder name (alpha-renamed) to the companion length vreg. The base
-   handle is carried in an ordinary vreg sharing the binder's name, so all
-   downstream passes (regalloc/inline/unroll/...) see the base as a plain
-   int vreg. Disjoint from [arr_env] — TArrDyn bindings never touch it, so
-   the static path is bit-identical on static-only programs. *)
-let dyn_env : (string, string) Hashtbl.t = Hashtbl.create 16
-
-(* Phase F: names known (from a TFun-typed param, seeded by
-   [normalize_fun] below) to hold a closure handle. A closure handle IS
-   just one scalar int at the CFG level (decision 1) — cfg_build's `_`
-   prelude arm already copies it from param_i with no edit needed — but
-   ACTUALLY CALLING one requires runtime dispatch through the closure
-   cell's code field, which lands in F3/F4/F5. This table exists so
-   that call, specifically, fails loudly at compile time instead of
-   silently emitting a bogus KCall against a nonexistent global
-   function named after the local vreg. *)
+(* Names known to hold a closure handle: TFun parameters, seeded by
+   [normalize_fun], and locals [value_is_closure] recognizes. A closure is
+   one scalar int; a call through it is a [KApply]. Any other local that
+   is called is lowered the same way (the App arm), so this only has to
+   be right, not complete. *)
 let closure_env : (string, unit) Hashtbl.t = Hashtbl.create 8
 
 (* Refs known to hold a closure handle (§13.12 decision-8 follow-up):
@@ -176,16 +160,16 @@ let arr_env : (string, string) Hashtbl.t = Hashtbl.create 16
 
 (* Dimension info for array-bound names. For a 1D array of length n we store
    (n, None); for a matrix of shape (rows, cols) we store (rows, Some cols).
-   The column count is needed by Index2 to compute the flat index. *)
+   The column count is needed by m.(i).(j) to compute the flat index. *)
 let arr_dims : (string, int * int option) Hashtbl.t = Hashtbl.create 16
 
-(* Phase G: globals (top-level `val name = [| ... |]` array literals).
+(* Phase G: globals (top-level `let name = [| ... |]` array literals).
    Distinct from [arr_env] because globals persist across functions:
    they're populated once by the synthesized __globals_init.mcfunction
    at datapack load time, and every function that references a global
    val name reads from the same stable aid `__g_<name>`. [normalize]
    and [normalize_fun] CLEAR arr_env/arr_dims per function but re-seed
-   from these tables so the lookup in the App / Index1 / Index2 arms
+   from these tables so the lookup in the App / Index1 arms
    finds globals alongside per-function locals. *)
 let global_arr_env : (string, string) Hashtbl.t = Hashtbl.create 4
 let global_arr_dims : (string, int * int option) Hashtbl.t = Hashtbl.create 4
@@ -237,13 +221,11 @@ let rec seed_refs_expr (e : expr) : unit =
   | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> ()
   | BinOp (_, a, b) | Let (_, a, b) | Seq (a, b) | Cons (a, b)
-  | RefSet (a, b) | Index1 (a, b) ->
+  | RefSet (a, b) | Index1 (a, b) | When (a, b) ->
       seed_refs_expr a; seed_refs_expr b
-  | If (a, b, c) | Index2 (a, b, c) | IndexSet1 (a, b, c)
+  | If (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) ->
       seed_refs_expr a; seed_refs_expr b; seed_refs_expr c
-  | IndexSet2 (a, b, c, d) ->
-      seed_refs_expr a; seed_refs_expr b; seed_refs_expr c; seed_refs_expr d
   | App (_, es) | Array es | Tuple es | Closure (_, es) ->
       List.iter seed_refs_expr es
   | Ref e1 | Deref e1 | Region (_, e1) | Field (e1, _) | Lambda (_, e1) ->
@@ -253,12 +235,14 @@ let rec seed_refs_expr (e : expr) : unit =
       List.iter (fun (_, body) -> seed_refs_expr body) arms
   | Record fields ->
       List.iter (fun (_, fe) -> seed_refs_expr fe) fields
+  | LetFun _ | Sugar _ | Apply _ -> ()   (* gone since for_lift / desugar *)
 
 let seed_ref_env (program : Ast.program) : unit =
   List.iter (function
     | Ast.Fun (_, _, _, body) -> seed_refs_expr body
     | Ast.Val (_, e) -> seed_refs_expr e
-    | Ast.TypeDecl _ | Ast.RecordDecl _ -> ()) program
+    | Ast.TypeDecl _ | Ast.RecordDecl _ | Ast.TypeAlias _ | Ast.TypeRec _ ->
+        ()) program
 
 (* Is every element of this expression list a constant Int? *)
 let rec all_ints (es : expr list) : int list option =
@@ -295,9 +279,27 @@ let seq_alloc (dest : string option) (ks : kexpr list)
   | None -> seq KUnit
   | Some d -> seq (KLet (d, KUnit, mk d))
 
-(* Indexing shape (Index1/Index2/IndexSet1/IndexSet2): resolve the base
+(* The name of an array literal or `arr[...]` / `mat[...]` parameter. *)
+let static_array (e : expr) : string option =
+  match strip_loc e with
+  | Var a when Hashtbl.mem arr_env a -> Some a
+  | _ -> None
+
+(* `m.(i)` for a matrix m: the first half of `m.(i).(j)`. *)
+let matrix_row (e : expr) : (expr * expr) option =
+  match strip_loc e with
+  | Index1 (m, i) ->
+      (match Option.map (Hashtbl.find_opt arr_dims) (static_array m) with
+       | Some (Some (_, Some _)) -> Some (strip_loc m, i)
+       | _ -> None)
+  | _ -> None
+
+(* Longest `Array.make n k` written out as one literal cell. *)
+let max_literal_array = 4096
+
+(* Static indexing: resolve the base
    expression to its user-level name and compile-time storage id. [tag]
-   is the source-level form of the access (`a[i]`, `m[i, j] := v`, …),
+   is the source-level form of the access (`a.(i)`, `m.(i).(j) <- v`, …),
    used as the error-message prefix. *)
 let resolve_arr_base (tag : string) (base : expr) : string * string =
   at_expr base @@ fun () ->
@@ -323,7 +325,7 @@ let resolve_arr_base (tag : string) (base : expr) : string * string =
   in
   (name, id)
 
-(* Matrix shape (Index2/IndexSet2): column count for flat-index math. *)
+(* Matrix shape (m.(i).(j)): column count for flat-index math. *)
 let matrix_cols (tag : string) (name : string) : int =
   match Hashtbl.find_opt arr_dims name with
   | Some (_, Some c) -> c
@@ -332,7 +334,7 @@ let matrix_cols (tag : string) (name : string) : int =
         (Printf.sprintf "internal error: %s: '%s' has no matrix shape" tag
            (Srcloc.user_var name))
 
-(* Unit-typed store shape (IndexSet1/IndexSet2/dyn array_set): the write
+(* Unit-typed store shape (a.(i) <- v): the write
    is the whole result; a provided ambient dest is still bound to
    unit (=0) after the write runs. *)
 let set_result (dest : string option) (assign : kexpr) : kexpr =
@@ -355,13 +357,6 @@ let last_mark : Srcloc.t option ref = ref None
 (* Shapes the let-rhs arms of [normalize_to] cannot lower. *)
 let check_let_rhs (x : string) (rhs : expr) : unit =
   match rhs with
-  | App ("array_make", [n; v]) ->
-      (match v with
-       | Int 0 -> ()
-       | _ -> at_expr v (fun () -> failwith
-                 "array_make(n, v): only the initial value 0 is \
-                  supported — write array_make(n, 0) and fill the \
-                  elements with array_set"))
   | Array elems ->
       (* A matrix's rows must be literals: a named array used as an
          element is compile-time storage, not a value that can be
@@ -385,7 +380,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      their parser Loc wrapper. Errors about the rhs itself are raised
      here, at its own position; the arms' other errors come from
      subexpressions, which carry theirs. *)
-  | Let (x, Loc (l, (App ("array_make", _) | Ref _ | Array _ as e1)), e2) ->
+  | Let (x, Loc (l, (Ref _ | Array _ as e1)), e2) ->
       Srcloc.with_loc l (fun () -> check_let_rhs x e1);
       normalize_to dest (Let (x, e1, e2))
   | Loc (l, e) ->
@@ -438,6 +433,15 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
        | Some d -> KLet(d, KUnit, KAdtAlloc(d, tag, []))
        | None -> KUnit)
 
+  | Var x when Hashtbl.mem arr_env x ->
+      Srcloc.at_name x @@ fun () ->
+      failwith (Printf.sprintf
+        "the array literal '%s' is compile-time storage, not a value: it \
+         can be indexed or passed to an `arr[...]` parameter, but not \
+         aliased, returned, stored or chosen by an `if`. Build the array \
+         with Array.make n x for that"
+        (Srcloc.user_var x))
+
   | Var x ->
       bind_or_unit dest (KVar x)
 
@@ -467,30 +471,6 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
 
   | Unit ->
       bind_or_unit dest (KInt 0)
-
-  | Let (x, App ("array_make", [n_expr; v_expr]), e2) ->
-      (* Phase A dynamic-heap allocation.
-         v1 scope: requires v_expr = Int 0 (non-zero init needs a runtime
-         fill loop, deferred to a later session). *)
-      check_let_rhs x (App ("array_make", [n_expr; v_expr]));
-      let len_slot = "$dyn_len_" ^ x in
-      Hashtbl.replace dyn_env x len_slot;
-      let k_body = normalize_to dest e2 in
-      (match n_expr with
-       | Int k ->
-           (* Const-n path: straight-line append in codegen. The length slot
-              is still materialized as a vreg so downstream users (none in
-              A4/A5, but future cross-function helpers) can read it. *)
-           let alloc = KDynAllocConst(x, PoolScratch, k) in
-           KLet(len_slot, KInt k, KSeq(alloc, k_body))
-       | _ ->
-           let t_n = new_temp () in
-           let k_n = normalize_to (Some t_n) n_expr in
-           let alloc = KDynAlloc(x, PoolScratch, t_n) in
-           KLet(t_n, KUnit,
-             KSeq(k_n,
-               KLet(len_slot, KVar t_n,
-                 KSeq(alloc, k_body)))))
 
   | Let (x, Ref e1, e2) ->
       (* Allocate a stable ref slot for x. The slot name uses the alpha-
@@ -559,7 +539,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       at_expr r @@ fun () ->
       failwith
         "the left side of `:=` must be a name bound by `let r = ref ... \
-         in` (or an array element `a[i]`) — bind the ref cell first and \
+         in` (or an array element `a.(i)`) — bind the ref cell first and \
          write `r := v`"
 
   | For _ ->
@@ -652,8 +632,28 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          cannot be returned, passed inline or used inside an expression \
          — bind it first and pass or index the name"
 
+  | Index1 (row, j) when matrix_row row <> None ->
+      let (base, i) = Option.get (matrix_row row) in
+      matrix_get dest base i j
+
+  | IndexSet1 (row, j, v) when matrix_row row <> None ->
+      let (base, i) = Option.get (matrix_row row) in
+      matrix_set dest base i j v
+
+  | Index1 (a, i) when static_array a = None ->
+      let (temps, ks) = normalize_each [a; i] in
+      seq_alloc dest ks (fun d ->
+        KArrayGet (d, List.nth temps 0, List.nth temps 1))
+
+  | IndexSet1 (a, i, v) when static_array a = None ->
+      let (temps, ks) = normalize_each [a; i; v] in
+      let store =
+        KArraySet (List.nth temps 0, List.nth temps 1, List.nth temps 2) in
+      set_result dest
+        (List.fold_right (fun k acc -> KSeq (k, acc)) ks store)
+
   | Index1 (base, idx) ->
-      let (_, id) = resolve_arr_base "a[i]" base in
+      let (_, id) = resolve_arr_base "a.(i)" base in
       (match dest with
        | None ->
            (* Pure read with discarded result — no-op. *)
@@ -667,36 +667,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
                 KLet(t_idx, KUnit,
                   KSeq(k_idx, KLet(d, KUnit, KArrGet(d, id, t_idx))))))
 
-  | Index2 (base, i, j) ->
-      let (name, id) = resolve_arr_base "m[i, j]" base in
-      let cols = matrix_cols "m[i, j]" name in
-      (match dest with
-       | None -> KUnit
-       | Some d ->
-           (match i, j with
-            | Int ki, Int kj ->
-                let flat = ki * cols + kj in
-                KLet(d, KUnit, KArrGetStatic(d, id, flat))
-            | _ ->
-                (* Normalize i and j to temps, then compute flat = i*cols + j. *)
-                let t_i = new_temp () in
-                let t_j = new_temp () in
-                let t_cols = new_temp () in
-                let t_mul = new_temp () in
-                let t_flat = new_temp () in
-                let k_i = normalize_to (Some t_i) i in
-                let k_j = normalize_to (Some t_j) j in
-                KLet(t_i, KUnit,
-                  KSeq(k_i,
-                    KLet(t_j, KUnit,
-                      KSeq(k_j,
-                        KLet(t_cols, KInt cols,
-                          KLet(t_mul, KBinOp(Mult, t_i, t_cols),
-                            KLet(t_flat, KBinOp(Add, t_mul, t_j),
-                              KLet(d, KUnit, KArrGet(d, id, t_flat)))))))))))
-
   | IndexSet1 (base, idx, v) ->
-      let (_, id) = resolve_arr_base "a[i] := v" base in
+      let (_, id) = resolve_arr_base "a.(i) <- v" base in
       let assign =
         match idx with
         | Int k ->
@@ -715,68 +687,32 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
       in
       set_result dest assign
 
-  | IndexSet2 (base, i, j, v) ->
-      let (name, id) = resolve_arr_base "m[i, j] := v" base in
-      let cols = matrix_cols "m[i, j] := v" name in
-      let assign =
-        match i, j with
-        | Int ki, Int kj ->
-            let flat = ki * cols + kj in
-            let tv = new_temp () in
-            let kv = normalize_to (Some tv) v in
-            KLet(tv, KUnit, KSeq(kv, KArrSetStatic(id, flat, tv)))
-        | _ ->
-            let t_i = new_temp () in
-            let t_j = new_temp () in
-            let t_cols = new_temp () in
-            let t_mul = new_temp () in
-            let t_flat = new_temp () in
-            let tv = new_temp () in
-            let k_i = normalize_to (Some t_i) i in
-            let k_j = normalize_to (Some t_j) j in
-            let kv = normalize_to (Some tv) v in
-            KLet(t_i, KUnit,
-              KSeq(k_i,
-                KLet(t_j, KUnit,
-                  KSeq(k_j,
-                    KLet(t_cols, KInt cols,
-                      KLet(t_mul, KBinOp(Mult, t_i, t_cols),
-                        KLet(t_flat, KBinOp(Add, t_mul, t_j),
-                          KLet(tv, KUnit,
-                            KSeq(kv, KArrSet(id, t_flat, tv))))))))))
-      in
-      set_result dest assign
+  | App ("Array.get", [a; i]) -> normalize_to dest (Index1 (a, i))
+  | App ("Array.set", [a; i; v]) -> normalize_to dest (IndexSet1 (a, i, v))
 
-  | App ("array_get", [Var a; i_expr]) when Hashtbl.mem dyn_env a ->
-      (* Phase A dyn-array read. Base handle lives in the vreg named [a];
-         length slot exists in dyn_env but isn't needed for the read. *)
-      (match dest with
-       | None -> KUnit
-       | Some d ->
-           let t_i = new_temp () in
-           let k_i = normalize_to (Some t_i) i_expr in
-           KLet(t_i, KUnit,
-             KSeq(k_i,
-               KLet(d, KUnit, KHeapGet(d, PoolScratch, a, t_i)))))
+  | App ("Array.length", [a]) when static_array a <> None ->
+      let (n, _) = Hashtbl.find arr_dims (Option.get (static_array a)) in
+      bind_or_unit dest (KInt n)
 
-  | App ("array_set", [Var a; i_expr; v_expr]) when Hashtbl.mem dyn_env a ->
-      (* Phase A dyn-array write. Unit-typed, side-effecting. *)
-      let t_i = new_temp () in
-      let t_v = new_temp () in
-      let k_i = normalize_to (Some t_i) i_expr in
-      let k_v = normalize_to (Some t_v) v_expr in
-      let assign =
-        KLet(t_i, KUnit,
-          KSeq(k_i,
-            KLet(t_v, KUnit,
-              KSeq(k_v, KHeapSet(PoolScratch, a, t_i, t_v)))))
-      in
-      set_result dest assign
+  | App ("Array.length", [a]) ->
+      let t = new_temp () in
+      seq_alloc dest [normalize_to (Some t) a] (fun d -> KArrayLen (d, t))
 
-  | App ("array_make", _) ->
-      failwith
-        "array_make(...) must be bound directly with let: write `let a \
-         = array_make(n, 0) in ...` and use the name a"
+  | App ("Array.make", [n; v]) ->
+      let constant =
+        match strip_loc n, strip_loc v with
+        | Int n, ((Int _ | Bool _ | Float _ | Nil) as v)
+          when n >= 0 && n <= max_literal_array ->
+            (match normalize_to (Some "") v with
+             | KLet (_, KInt k, KUnit) -> Some (n, k)
+             | _ -> None)
+        | _ -> None in
+      (match constant with
+       | Some (n, k) -> seq_alloc dest [] (fun d -> KArrayConst (d, n, k))
+       | None ->
+           let (temps, ks) = normalize_each [n; v] in
+           seq_alloc dest ks (fun d ->
+             KArrayMake (d, List.nth temps 0, List.nth temps 1)))
 
   | Match (scrut, arms) ->
       (* Phase D / D5: decision-tree pattern compilation (Maranget).
@@ -791,7 +727,10 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
          two commands per match vs. a trap arm). *)
       let t_s = new_temp () in
       let k_s = normalize_to (Some t_s) scrut in
-      let rows = List.map (fun (p, body) -> ([p], [], body)) arms in
+      (* An or-pattern is one row per alternative, sharing the body. *)
+      let rows =
+        List.concat_map (fun (p, body) ->
+          List.map (fun p -> ([p], [], body)) (expand_or p)) arms in
       KLet (t_s, KUnit, KSeq (k_s, compile_match dest [t_s] rows))
 
   | Region (tr, body) ->
@@ -818,6 +757,9 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      (§13.12 F1 sub-decision 3). Kept only for match exhaustiveness /
      defensive correctness; a loud failure here means for_lift missed
      a case, which is itself a bug worth surfacing loudly. *)
+  | When _ -> failwith "internal error: `when` outside a match arm"
+  | LetFun _ | Sugar _ | Apply _ ->
+      failwith "internal error: local function or surface syntax reached knormal"
   | Lambda (_, _) ->
       failwith "internal error: raw Lambda reached knormal — for_lift \
                 should have converted it to Closure"
@@ -986,7 +928,8 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      codegen_cfg's loud F5-deferred stub. The apply always runs
      (mirrors App's own None-dest case below) since dispatching through
      a closure may have effects even when the result is unused. *)
-  | App (f, args) when Hashtbl.mem closure_env f ->
+  | App (f, args) when Hashtbl.mem closure_env f
+                       || not (Hashtbl.mem Typing.fun_sigs f) ->
       let rec bind_args args acc = match args with
         | [] -> KApply (dest, f, List.rev acc)
         | h :: t ->
@@ -994,32 +937,6 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
             KSeq (normalize_to (Some tmp) h, bind_args t (tmp :: acc))
       in
       bind_args args []
-
-  | App (f, _args) when not (Hashtbl.mem Typing.fun_sigs f) ->
-      (* Defensive: [f] is neither a registered top-level function/
-         lambda-helper nor a closure_env-tracked local. After the
-         decision-8 follow-up, lambda literals, TFun params, HOF-factory
-         returns, closure-holding ref derefs, and plain aliases of any
-         of those all seed closure_env — what remains here is a local
-         TFun-typed binding knormal still can't prove closure-typed
-         without a real type environment (e.g. the result of calling a
-         closure that itself returns a closure, or a polymorphic
-         function instantiated at TFun). Fail loudly rather than
-         silently emitting a bogus KCall against a nonexistent global
-         function named after a local vreg. *)
-      let u = Srcloc.user_var f in
-      Srcloc.at_name f @@ fun () ->
-      failwith (Printf.sprintf
-        "cannot call '%s': the compiler cannot tell which function it \
-         holds. A local can be called when it is bound to a lambda, is a \
-         function parameter, is the result of a function whose declared \
-         return type is a function, is `!r` of a ref holding a function, \
-         or is an alias of one of these; calling the function returned \
-         by another local closure (e.g. `let h = g(1) in h(2)` where g \
-         is itself a local) is not supported — write a named top-level \
-         function with annotated parameter and return types that \
-         returns the closure, and call that"
-        u)
 
   | App (f, args) ->
       let rec bind_args args acc = match args with
@@ -1066,6 +983,67 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
    The 1-cmd [execute if score ... matches <k>] form is the same
    future peephole B7 documented for is_nil. *)
 (* ---- shared arm shapes that recurse into [normalize_to] ---- *)
+
+(* `m.(i).(j)` of a matrix: one flat index, i * columns + j. *)
+and matrix_get dest base i j =
+  let (name, id) = resolve_arr_base "m.(i).(j)" base in
+  let cols = matrix_cols "m.(i).(j)" name in
+  (match dest with
+   | None -> KUnit
+   | Some d ->
+       (match i, j with
+        | Int ki, Int kj ->
+            let flat = ki * cols + kj in
+            KLet(d, KUnit, KArrGetStatic(d, id, flat))
+        | _ ->
+            (* Normalize i and j to temps, then compute flat = i*cols + j. *)
+            let t_i = new_temp () in
+            let t_j = new_temp () in
+            let t_cols = new_temp () in
+            let t_mul = new_temp () in
+            let t_flat = new_temp () in
+            let k_i = normalize_to (Some t_i) i in
+            let k_j = normalize_to (Some t_j) j in
+            KLet(t_i, KUnit,
+              KSeq(k_i,
+                KLet(t_j, KUnit,
+                  KSeq(k_j,
+                    KLet(t_cols, KInt cols,
+                      KLet(t_mul, KBinOp(Mult, t_i, t_cols),
+                        KLet(t_flat, KBinOp(Add, t_mul, t_j),
+                          KLet(d, KUnit, KArrGet(d, id, t_flat)))))))))))
+
+and matrix_set dest base i j v =
+  let (name, id) = resolve_arr_base "m.(i).(j) <- v" base in
+  let cols = matrix_cols "m.(i).(j) <- v" name in
+  let assign =
+    match i, j with
+    | Int ki, Int kj ->
+        let flat = ki * cols + kj in
+        let tv = new_temp () in
+        let kv = normalize_to (Some tv) v in
+        KLet(tv, KUnit, KSeq(kv, KArrSetStatic(id, flat, tv)))
+    | _ ->
+        let t_i = new_temp () in
+        let t_j = new_temp () in
+        let t_cols = new_temp () in
+        let t_mul = new_temp () in
+        let t_flat = new_temp () in
+        let tv = new_temp () in
+        let k_i = normalize_to (Some t_i) i in
+        let k_j = normalize_to (Some t_j) j in
+        let kv = normalize_to (Some tv) v in
+        KLet(t_i, KUnit,
+          KSeq(k_i,
+            KLet(t_j, KUnit,
+              KSeq(k_j,
+                KLet(t_cols, KInt cols,
+                  KLet(t_mul, KBinOp(Mult, t_i, t_cols),
+                    KLet(t_flat, KBinOp(Add, t_mul, t_j),
+                      KLet(tv, KUnit,
+                        KSeq(kv, KArrSet(id, t_flat, tv))))))))))
+  in
+  set_result dest assign
 
 (* Normalize each expression into its own fresh temp. Mints ALL the
    temps first, then normalizes via List.map2 — exactly the order the
@@ -1123,6 +1101,37 @@ and macro_read (dest : string option) (e : expr)
         KSeq(k,
           KLet(d, KUnit, mk d t)))
 
+(* Join neighbours whose rows are the very same (possible only when the
+   alternatives of one or-pattern lead there), so the shared body is
+   lowered once. [None] = never joined. *)
+and group_same_rows :
+    'k. ('k * (Ast.pattern list * (string * string) list * Ast.expr) list
+              option) list
+    -> 'k list list = fun l ->
+  let same a b =
+    List.compare_lengths a b = 0
+    && List.for_all2 (fun (ps, bs, e) (ps', bs', e') ->
+         e == e' && ps = ps' && bs = bs') a b in
+  List.fold_right (fun (k, rows) acc ->
+    match rows, acc with
+    | Some r, (ks, Some r') :: rest when same r r' -> (k :: ks, rows) :: rest
+    | _ -> ([k], rows) :: acc) l []
+  |> List.map fst
+
+(* [body t] with [t] true when [occ] equals one of [ks]. *)
+and test_any (occ : string) (ks : int list) (body : string -> kexpr) : kexpr =
+  let eq k cont =
+    let t_c = new_temp () in
+    let t_b = new_temp () in
+    KLet (t_c, KInt k, KLet (t_b, KBinOp (Ast.Eq, occ, t_c), cont t_b)) in
+  let rec more t = function
+    | [] -> body t
+    | k :: ks ->
+        eq k (fun t' ->
+          let t_o = new_temp () in
+          KLet (t_o, KBinOp (Ast.Or, t, t'), more t_o ks)) in
+  eq (List.hd ks) (fun t -> more t (List.tl ks))
+
 and compile_match (dest : string option) (occs : string list)
     (rows : (Ast.pattern list * (string * string) list * Ast.expr) list)
     : kexpr =
@@ -1134,13 +1143,28 @@ and compile_match (dest : string option) (occs : string list)
        test. *)
     | Ast.PInt _ | Ast.PCtor _ | Ast.PNil | Ast.PCons _
     | Ast.PTuple _ | Ast.PRecord _ -> false
+    | Ast.POr _ | Ast.PAs _ -> assert false
+  in
+  (* `p as x` binds x to the column's occurrence and leaves p. *)
+  let rows =
+    if List.exists (fun (ps, _, _) ->
+         List.exists (function Ast.PAs _ -> true | _ -> false) ps) rows
+    then
+      List.map (fun (ps, binds, body) ->
+        let binds = ref binds in
+        let rec strip o = function
+          | Ast.PAs (p, x) -> binds := (x, o) :: !binds; strip o p
+          | p -> p in
+        let ps = List.map2 strip occs ps in
+        (ps, !binds, body)) rows
+    else rows
   in
   match rows with
   | [] ->
       failwith
         "internal error: match lowering: empty pattern matrix — typing \
          exhaustiveness invariant broken"
-  | (ps, binds, body) :: _ when List.for_all is_irrefutable ps ->
+  | (ps, binds, body) :: below when List.for_all is_irrefutable ps ->
       (* First row matches unconditionally: discharge its binders
          against the occurrence vregs and emit the arm body. *)
       let binds =
@@ -1149,7 +1173,21 @@ and compile_match (dest : string option) (occs : string list)
              match p with Ast.PVar x -> (x, o) :: acc | _ -> acc)
           binds ps occs
       in
-      let k_body = normalize_to dest body in
+      let k_body =
+        match body with
+        | When (guard, e) ->
+            (* A failed guard goes on with the arms below, which still
+               cover every value: typing counts no guarded arm. Not with
+               this arm's other alternatives: like OCaml, the first one
+               that matches decides. *)
+            let below = List.filter (fun (_, _, b) -> b != body) below in
+            let t_g = new_temp () in
+            let k_g = normalize_to (Some t_g) guard in
+            let k_then = normalize_to dest e in
+            KLet (t_g, KUnit,
+              KSeq (k_g, KIf (t_g, k_then, compile_match dest occs below)))
+        | body -> normalize_to dest body
+      in
       List.fold_left
         (fun acc (x, o) -> KSeq (KLet (x, KVar o, KUnit), acc))
         k_body binds
@@ -1220,15 +1258,15 @@ and compile_match (dest : string option) (occs : string list)
                 typing exhaustiveness invariant broken";
            let else_k = compile_match dest occs_rest default_rows in
            List.fold_right
-             (fun lit acc ->
-                let t_c = new_temp () in
-                let t_b = new_temp () in
-                KLet (t_c, KInt lit,
-                  KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
-                    KIf (t_b,
-                         compile_match dest occs_rest (specialize_int lit),
-                         acc))))
-             lits else_k
+             (fun group acc ->
+                test_any occ group (fun t_b ->
+                  KIf (t_b,
+                       compile_match dest occs_rest
+                         (specialize_int (List.hd group)),
+                       acc)))
+             (group_same_rows
+                (List.map (fun k -> (k, Some (specialize_int k))) lits))
+             else_k
        | Ast.PCtor (c0, _) ->
            (* ADT column: read the tag ONCE, then an Eq-chain over the
               ctors present. Complete signature → last ctor's subtree
@@ -1255,6 +1293,23 @@ and compile_match (dest : string option) (occs : string list)
                  | Ast.PCtor (c', subs) when c' = c -> Some subs
                  | _ -> None)
            in
+           (* Constructors an or-pattern sends to the same rows without
+              looking inside (`A | B -> e`) share one test and one branch. *)
+           let blind_rows c =
+             let mine =
+               List.filter_map (fun row ->
+                 let (p, rest, binds, body) = split_row row in
+                 match p with
+                 | Ast.PCtor (c', subs) when c' = c ->
+                     Some (List.for_all (( = ) Ast.PWild) subs,
+                           (Ast.PWild :: rest, binds, body))
+                 | Ast.PCtor _ -> None
+                 | p -> Some (true, (p :: rest, binds, body))) rows in
+             if List.for_all fst mine then Some (List.map snd mine) else None
+           in
+           let heads =
+             group_same_rows (List.map (fun c -> (c, blind_rows c)) heads) in
+           let branch_for group = branch_for (List.hd group) in
            let tests, else_k =
              if complete then
                match List.rev heads with
@@ -1276,13 +1331,11 @@ and compile_match (dest : string option) (occs : string list)
              let t_tag = new_temp () in
              let chain =
                List.fold_right
-                 (fun c acc ->
-                    let (_, _, tag) = Hashtbl.find Typing.ctor_info c in
-                    let t_c = new_temp () in
-                    let t_b = new_temp () in
-                    KLet (t_c, KInt tag,
-                      KLet (t_b, KBinOp (Ast.Eq, t_tag, t_c),
-                        KIf (t_b, branch_for c, acc))))
+                 (fun group acc ->
+                    let tag c =
+                      let (_, _, tag) = Hashtbl.find Typing.ctor_info c in tag in
+                    test_any t_tag (List.map tag group) (fun t_b ->
+                      KIf (t_b, branch_for group, acc)))
                  tests else_k
              in
              KLet (t_tag, KUnit, KSeq (KTagGet (t_tag, occ), chain))
@@ -1414,7 +1467,7 @@ and compile_match (dest : string option) (occs : string list)
            KLet (t_c, KInt (-1),
              KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
                KIf (t_b, then_k, else_k)))
-       | Ast.PWild | Ast.PVar _ -> assert false)
+       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ -> assert false)
 
 (* Shared tail of the three component-unfolding columns (PCtor fields,
    PTuple, PRecord — always-complete signatures whose components unfold
@@ -1475,7 +1528,6 @@ let normalize e =
   region_depth := 0;
   Hashtbl.clear arr_env;
   Hashtbl.clear arr_dims;
-  Hashtbl.clear dyn_env;
   Hashtbl.clear closure_env;
   (* Phase G: seed globals after clearing so per-function locals still
      have a fresh slate but global val names resolve. *)
@@ -1494,9 +1546,8 @@ let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
   region_depth := 0;
   Hashtbl.clear arr_env;
   Hashtbl.clear arr_dims;
-  Hashtbl.clear dyn_env;
   Hashtbl.clear closure_env;
-  (* Phase G: seed globals so `fun f () = global_lut[i]` resolves. *)
+  (* Phase G: seed globals so `let f () = global_lut.(i)` resolves. *)
   reseed_globals ();
   List.iteri (fun i (name, ty) ->
     match ty with
@@ -1508,19 +1559,6 @@ let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
         let sentinel = Printf.sprintf "#param%d" i in
         Hashtbl.replace arr_env name sentinel;
         Hashtbl.replace arr_dims name (rows, Some cols)
-    | TArrDyn _ ->
-        (* Phase A deferred follow-up: the handle itself is a scalar
-           int that cfg_build lowers with a normal `ICopy(name,
-           param_i)` prelude (the `_` arm in [of_kexpr]); the only
-           extra state knormal needs is a [dyn_env] entry so
-           [array_get]/[array_set] inside this body route to
-           KHeapGet/KHeapSet instead of failing the fallthrough. The
-           length slot is unused for per-op lowering in v1 — no
-           length() primitive yet — but we still mint a stable name
-           so any future consumer (bounds check, for-loop upper
-           bound) has something to look up. *)
-        let _ = i in
-        Hashtbl.replace dyn_env name ("$dyn_len_param_" ^ name)
     | TFun _ -> Hashtbl.replace closure_env name ()
     | _ -> ()
   ) params;
@@ -1530,7 +1568,6 @@ let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
 let reset () : unit =
   counter := 0;
   arr_counter := 0;
-  Hashtbl.reset dyn_env;
   Hashtbl.reset closure_env;
   Hashtbl.reset closure_ref_env;
   Hashtbl.reset arr_env;

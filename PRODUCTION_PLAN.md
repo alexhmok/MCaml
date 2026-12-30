@@ -42,7 +42,7 @@ this file tracks the larger program of work.
   itself. Literals still take the enclosing expression's position.
 - **1b. Errors after typing — DONE.** Lowering errors point at the
   offending name or let right-hand side; errors only the CFG passes can
-  raise (regions, `array_make` length) and errors about declarations
+  raise (regions, `Array.make` length) and errors about declarations
   (types, vals, function names) used to have no position and now do.
 - **1c. Internal-sounding messages.** ~140 `failwith` sites in
   alpha/knormal/codegen/closure_layout read like compiler internals
@@ -171,7 +171,7 @@ this file tracks the larger program of work.
 - **4d. Standard library.** Only `lib/math.mcaml`. Lists/options/arrays
   helpers would follow 4a (otherwise every helper bloats every pack).
 - **4e. Deferred language items** (from the 2026-07-11 limitations
-  report): strings as a feature, closures in data fields, G4c,
+  report): strings as a feature, closures in data fields (DONE), G4c,
   region-in-non-entry.
 
 ## 5. Verification

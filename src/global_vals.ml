@@ -36,7 +36,7 @@ let collect program : (string * typ * int list) list =
             | Int i -> i
             | Float f ->
                 (* Apply the same Q16.16 encoding knormal uses for
-                   float literals so a `val lut = [| 1.5; 2.5 |]`
+                   float literals so a `let lut = [| 1.5; 2.5 |]`
                    produces the expected encoded ints in storage. *)
                 let scaled = Float.round (f *. 65536.0) in
                 if scaled < -2147483648.0 || scaled > 2147483647.0 then
@@ -62,7 +62,7 @@ let collect program : (string * typ * int list) list =
                "global val '%s': a top-level val must be an array \
                 literal `[| ... |]` of int or float literals — for any \
                 other value, use a function" name)
-      | Fun _ | TypeDecl _ | RecordDecl _ -> None
+      | Fun _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> None
     ) program
   in
   List.iter (fun (name, ty, ints) ->

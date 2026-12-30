@@ -15,4 +15,6 @@ type resolved_param = {
 }
 val run : (string, Cfg.cfg_func) Hashtbl.t -> unit
 val check_hot_loop : Cfg.cfg_func -> unit
-val print_report : unit -> unit
+(* [extra f]: the commands a dispatched call of [f] costs beyond a direct
+   one (Closure_layout.extra_per_call). *)
+val print_report : extra:(string -> int option) -> unit

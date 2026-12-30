@@ -112,10 +112,57 @@ let check_callees_counted () =
   Alcotest.(check int) "loop body not cut" 1
     (List.length (split 15 [ ("lp", loop) ]))
 
+(* The dispatcher's files, for [n] lambdas of 2 captures and 1 argument. *)
+let check_dispatch_cost () =
+  let n = 5 in
+  let shape code =
+    { Closure_layout.code; fname = Printf.sprintf "lam%d" code;
+      n_captured = 2; n_args = 1 } in
+  let by_code = Array.init n shape in
+  let shapes = Hashtbl.create 8 in
+  Array.iter (fun s ->
+    Hashtbl.replace shapes s.Closure_layout.fname s) by_code;
+  let layout = { Closure_layout.shapes; by_code } in
+  let tbl = Hashtbl.create 8 in
+  List.iter (fun (f, c) -> Hashtbl.replace tbl f c)
+    (Codegen_helpers.apply_dispatch_files (List.init n Fun.id));
+  Array.iter (fun s ->
+    Hashtbl.replace tbl
+      (Printf.sprintf "apply_dispatch_%d" s.Closure_layout.code)
+      (Codegen_helpers.apply_dispatch_trampoline_body 2 1
+         s.Closure_layout.fname)) by_code;
+  let price = Cost.cost_table tbl ~stop:(fun _ -> false) in
+  (* one argument: a copy at the call and one in the trampoline *)
+  Alcotest.(check int) "one branch, not all"
+    (Closure_layout.max_overhead layout + 2)
+    (price (Codegen_helpers.cmd_apply "$r0" [ "$r1" ]));
+  (* a direct call: 3 copies and the call *)
+  (* pricing the branches equals pricing the line they become *)
+  let jump = Hashtbl.find tbl "apply_jump" in
+  Alcotest.(check (list string)) "lowered"
+    [ "$return run function mcaml:apply_dispatch_$(code)" ]
+    (Codegen_helpers.lower_apply_jump jump);
+  Alcotest.(check (list int)) "no jump for 0 or 1 shapes, one for 2" [ 1; 1; 2 ]
+    (List.map (fun codes ->
+       List.length (Codegen_helpers.apply_dispatch_files codes))
+       [ []; [ 3 ]; [ 3; 5 ] ]);
+  Alcotest.(check int) "same price"
+    (Cost.cmd_cost (List.hd (Codegen_helpers.lower_apply_jump jump)) + 6)
+    (price jump);
+  Alcotest.(check (option int)) "extra of the last"
+    (Some (Closure_layout.max_overhead layout + 2 - 4))
+    (Closure_layout.extra_per_call layout "lam4");
+  Alcotest.(check (option int)) "a single shape needs no jump"
+    (Some (Closure_layout.max_overhead layout + 2 - 4 - 1))
+    (Closure_layout.extra_per_call ~live:(( = ) "lam4") layout "lam4");
+  Alcotest.(check (option int)) "never dispatched" None
+    (Closure_layout.extra_per_call layout "other")
+
 let suite =
   [ ("cost chain model",
      [ Alcotest.test_case "matches server-measured costs" `Quick
          check_measured_costs;
        Alcotest.test_case "tick_split cuts by chain cost" `Quick
          check_split_by_chain_cost;
+       Alcotest.test_case "closure dispatch" `Quick check_dispatch_cost;
        Alcotest.test_case "callees count" `Quick check_callees_counted ]) ]

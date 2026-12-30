@@ -61,50 +61,50 @@ GREP_FORBIDDEN = {
 # (name, inline source, must-appear error substring)
 REJECTS = [
     ("value_restriction",
-     "fun main() = let r = ref [] in "
+     "let main () = let r = ref [] in "
      "(r := (1 :: [])); (r := (true :: [])); 0\n",
      "ref := value type mismatch"),
     ("return_annotation_mismatch",
-     "fun f(x: int) : bool = x + 1\n",
+     "let f (x : int) : bool = x + 1\n",
      "declared return type bool does not match body type int"),
     ("arg_annotation_mismatch",
-     "fun g(y: bool) = y\nfun main() = g(1)\n",
+     "let g (y : bool) = y\nlet main () = g 1\n",
      "cannot unify int with bool"),
     ("occurs_check_actionable",
-     "fun f(x) = if true then x else (x, 1)\n",
+     "let f x = if true then x else (x, 1)\n",
      "occurs check failed"),
-    ("tvar_uniform_restriction_darr",
-     "fun f(x) = array_get(x, 0)\n"
-     "fun main() = f(array_make(3, 0))\n",
-     "array_get: first arg must be a dynamic array"),
+    ("tvar_uniform_restriction_static_array",
+     "let f x = (x, 0)\n"
+     "let main () = let a = [| 1; 2 |] in let p = f a in 0\n",
+     "cannot infer a polymorphic type for a static array value"),
     ("float_star_rejected",
-     "fun f(x: float) = x * 2.0\n",
+     "let f (x : float) = x * 2.0\n",
      "int-only; use `+.`/`-.`/`*.`/`/.` for float arithmetic"),
     ("int_star_dot_rejected",
-     "fun f(x: int) = x *. 2\n",
+     "let f (x : int) = x *. 2\n",
      "float-only; use `+`/`-`/`*`/`/` for int arithmetic"),
     ("inexhaustive_inferred_scrutinee",
-     "fun f(l) = match l with [] -> 0\nfun main() = f(1 :: [])\n",
+     "let f l = match l with [] -> 0\nlet main () = f (1 :: [])\n",
      "match is not exhaustive"),
     ("inexhaustive_witness_cons",
-     "fun f(l) = match l with [] -> 0\nfun main() = f(1 :: [])\n",
+     "let f l = match l with [] -> 0\nlet main () = f (1 :: [])\n",
      "(_ :: _)"),
     ("redundant_arm_inferred",
-     "fun f(l) = match l with [] -> 0 | _ :: _ -> 1 | _ -> 2\n"
-     "fun main() = f([])\n",
+     "let f l = match l with [] -> 0 | _ :: _ -> 1 | _ -> 2\n"
+     "let main () = f []\n",
      "unreachable"),
     ("poly_use_before_decl",
-     "fun c1() = if pid(true) then 1 else 0\n"
-     "fun c2() = pid(3)\n"
-     "fun pid(x) = x\n"
-     "fun main() = c1() + c2()\n",
+     "let c1 () = if pid true then 1 else 0\n"
+     "let c2 () = pid 3\n"
+     "let pid x = x\n"
+     "let main () = c1 () + c2 ()\n",
      "App pid: arg type mismatch"),
     ("bool_comparison_rejected",
-     "fun main() = if true < false then 1 else 0\n",
+     "let main () = if true < false then 1 else 0\n",
      "Type mismatch in binary operation"),
     ("cons_elem_mismatch_names_types",
-     "fun main() = len(1 :: (true :: []))\n"
-     "fun len(l) = match l with [] -> 0 | _ :: t -> 1 + len(t)\n",
+     "let main () = len (1 :: (true :: []))\n"
+     "let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t\n",
      "head type int does not match the list element type bool"),
 ]
 
@@ -117,11 +117,8 @@ def main() -> int:
     # --- layer 1: run the suite under sim -----------------------------
     w = sim.World()
     w.storage["mcaml:objpool"] = {"cells": []}
-    w.storage["mcaml:scratch"] = {"cells": []}
-    w.storage["mcaml:permheap"] = {"cells": []}
-    w.storage["mcaml:region_tmp"] = {"objpool": [], "scratch": []}
-    for s in ("$objpool_next", "$scratch_next", "$permheap_next"):
-        w.scores[s] = 0
+    w.storage["mcaml:region_tmp"] = {"objpool": []}
+    w.scores["$objpool_next"] = 0
 
     sim.run_function(w, "run_all_e")
 
@@ -137,15 +134,12 @@ def main() -> int:
 
     pool_next = w.scores.get("$objpool_next")
     cells = w.storage["mcaml:objpool"]["cells"]
-    scratch_next = w.scores.get("$scratch_next")
-    if pool_next != 0 or cells != [] or scratch_next != 0:
+    if pool_next != 0 or cells != []:
         print(f"FAIL: §4.4 arena reset did not fire — "
-              f"$objpool_next={pool_next}, cells={len(cells)}, "
-              f"$scratch_next={scratch_next}")
+              f"$objpool_next={pool_next}, cells={len(cells)}")
         ok = False
     else:
-        print("OK: §4.4 arena reset ($objpool_next=0, cells empty, "
-              "$scratch_next=0)")
+        print("OK: §4.4 arena reset ($objpool_next=0, cells empty)")
 
     # --- layer 2: grep pins -------------------------------------------
     emitted = [n + ".mcfunction" for n in layout.files(sim.DIR)]

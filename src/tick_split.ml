@@ -39,15 +39,13 @@ let budget () : int =
    This list must stay in sync with every helper-file name minted
    below main.ml's Phase 3/[codegen_cfg.ml]:
      - [<fname>_call<N>]                    non-tail-call save/restore
-     - [<aid>_get] / [<aid>_set]             array/pool macro getter/setter
-                                              (also covers [scratch_get],
-                                              [permheap_get], etc. — any
-                                              pool name, not just per-aid)
+     - [<aid>_get] / [<aid>_set]             array macro getter/setter
+                                              (also [array_cell_get]/[_set])
      - [cons_head] / [cons_tail]             cons-cell macro getters
      - [obj_tag] / [obj_f<k>]                ADT/tuple/record macro getters
-     - [apply] / [apply_dispatch_<code>]     F5 closure apply-dispatch chain
-     - [region_truncate_<k>_scratch]
-       / [region_truncate_<k>_objpool]       region-exit bump-counter restore
+     - [obj_cell]                           copy of a heap cell
+     - [apply] / [apply_jump] / [apply_dispatch_<code>]     F5 closure apply-dispatch chain
+     - [region_truncate_<k>_objpool]       region-exit bump-counter restore
      - [region_walker_list_stash]
        / [region_walker_list_rebuild]        region-exit list deep-copy walker
      - [<fname>__arm<N>]                     outlined if-arm (MCAML_OUTLINE_ARMS):
@@ -104,7 +102,8 @@ let is_helper_file (name : string) : bool =
   || is_prefix_then_digits name "apply_dispatch_"
   || has_prefix name "region_truncate_"
   || (match name with
-      | "apply" | "cons_head" | "cons_tail" | "obj_tag"
+      | "apply" | "apply_jump" | "array_cell_make" | "array_cell_fill"
+      | "array_cell_len" | "obj_cell" | "cons_head" | "cons_tail" | "obj_tag"
       | "region_walker_list_stash" | "region_walker_list_rebuild" -> true
       | _ -> false)
 
@@ -284,7 +283,7 @@ let weigh_chain ~(budget : int) table : self:string -> weigh =
     | None, Some _ when Hashtbl.mem active g -> 0
     | None, Some cmds ->
         Hashtbl.add active g ();
-        let w = List.fold_left (fun acc c -> acc + weigh c) 0 cmds in
+        let w = Cost.sum_lines weigh cmds in
         Hashtbl.remove active g;
         let w = if w > budget && not (is_helper_file g) then 0 else w in
         Hashtbl.replace memo g w;

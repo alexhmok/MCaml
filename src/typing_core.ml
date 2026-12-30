@@ -75,10 +75,35 @@ let sigs_complete : bool ref = ref false
    Typing_unify.global_free_tvars). *)
 let lambda_parent : (string, string) Hashtbl.t = Hashtbl.create 16
 
+(* A local function for_lift cut out of a def, not typed yet: its
+   parameters (captures first), return type, body and borrowed refs.
+   [infer] types it at its first call, so the rest of the enclosing def
+   sees its real types instead of variables solved too late. *)
+let pending_local
+    : (string, (string * typ) list * typ * expr * (string * typ) list)
+      Hashtbl.t =
+  Hashtbl.create 16
+
+(* What to call a compiler-named function in a message. *)
+let shown_as : (string, string) Hashtbl.t = Hashtbl.create 16
+
+let shown (f : string) : string =
+  Option.value (Hashtbl.find_opt shown_as f) ~default:f
+
+(* Types under which lifted functions borrow an enclosing def's ref, by
+   ref name: tied to the ref's real type where it is bound. *)
+let borrowed_refs : (string, typ) Hashtbl.t = Hashtbl.create 16
+
 (* Language-server support (lsp/): observe every let/pattern binder the
    typing walk meets, with its (not yet zonked) type. A no-op unless a
    client installs a hook, so compilation is unaffected. *)
 let on_bind : (string -> typ -> unit) ref = ref (fun _ _ -> ())
+
+(* The same binders' types, by (unique) name: region_check.ml. *)
+let bind_types : (string, typ) Hashtbl.t = Hashtbl.create 64
+let bound x t =
+  Hashtbl.replace bind_types x t;
+  !on_bind x t
 
 (* Clear every table above, so one process can type several programs
    in turn (the language server re-analyzes on each edit). *)
@@ -90,4 +115,8 @@ let reset_tables () : unit =
   Hashtbl.reset record_decls;
   Hashtbl.reset record_fields;
   Hashtbl.reset lambda_parent;
+  Hashtbl.reset pending_local;
+  Hashtbl.reset shown_as;
+  Hashtbl.reset borrowed_refs;
+  Hashtbl.reset bind_types;
   sigs_complete := false

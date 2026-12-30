@@ -20,7 +20,7 @@
    Scope note: without an entry set every emitted function is
    invocable from chat, so a val referenced only by a never-called
    library helper must still be initialized. With one (dfe.ml:
-   `-e f`, MCAML_ENTRIES, `pub fun`) main.ml passes only the
+   `-e f`, MCAML_ENTRIES, `pub let`) main.ml passes only the
    reachable functions' table, which is what culls the MineTorch LUT
    case (`lib/math.mcaml` concatenated for one or two helpers).
 

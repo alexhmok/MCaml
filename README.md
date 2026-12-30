@@ -20,13 +20,14 @@ tick and one that freezes the server.
 - Hindley–Milner type inference with `int`, `bool`, `unit`, `float`
   (Q16.16 fixed-point, backed by scoreboard ints), `sel` (entity
   selector), `pos` (position)
-- Algebraic data types, `match` with exhaustiveness/usefulness checking,
-  tuples, records, cons lists
-- First-class functions: lambdas, closures, and function-typed
-  parameters (uncurried, no partial application)
-- Arrays (`arr`), matrices (`mat`), dynamic arrays (`darr`), and `ref`
+- Algebraic data types (also mutually recursive), `match` with guards,
+  or-patterns and exhaustiveness/usefulness checking, tuples, records,
+  cons lists, `option`, type aliases
+- First-class functions: lambdas, local `let rec`, closures, and
+  function-typed parameters (with partial application)
+- Arrays (`arr`), matrices (`mat`), OCaml-style arrays (`int array`), and `ref`
   cells
-- `for` loops, `if/else`, sequencing, tail-call optimization
+- `for` and `while` loops, `if/else`, sequencing, bitwise operators, tail-call optimization
   (self-recursive tail calls become in-place loops)
 - `cmd! "..."` — embed a raw Minecraft command anywhere
 - A generated standard math library (`lib/math.mcaml`): `exp`, `log`,
@@ -54,13 +55,13 @@ across ticks instead of stalling one.
 ```ocaml
 (* Tail-recursive Fibonacci: the self-call compiles to an in-place
    loop, not a stack of function frames. *)
-fun fib(n: int, a: int, b: int): int =
+let rec fib (n : int) (a : int) (b : int) : int =
   if n = 0 then a
   else if n = 1 then b
-  else fib(n - 1, b, a + b)
+  else fib (n - 1) b (a + b)
 
-fun main(): int =
-  let result = fib(10, 0, 1) in (
+let main () : int =
+  let result = fib 10 0 1 in (
     if result = 55 then cmd! "say fib(10) = 55"
     else cmd! "say something is wrong";
     result
@@ -80,18 +81,18 @@ tick behaviour, each rule tied to the test that pins it — are in
 [docs/SPEC.md](docs/SPEC.md).
 
 A program is a sequence of top-level declarations, read from stdin:
-`type` declarations, `val` globals, and `fun` definitions. Declarations
+`type` declarations and `let` definitions of functions and globals. Declarations
 must appear before use (source order matters for types and for
 polymorphic functions). Comments are OCaml-style `(* … *)`.
 
 ### Functions, bindings, control flow
 
 ```ocaml
-fun add(a: int, b: int): int = a + b     (* annotations optional — *)
-fun id(x) = x                            (* full HM inference; id : 'a -> 'a *)
+let add (a : int) (b : int) : int = a + b     (* annotations optional — *)
+let id x = x                            (* full HM inference; id : 'a -> 'a *)
 
-fun demo(n: int): int =
-  let x = add(n, 1) in       (* let-in binding *)
+let demo (n : int) : int =
+  let x = add n 1 in       (* let-in binding *)
   let r = ref 0 in           (* mutable ref cell *)
   for i = 0 to n do          (* upper bound is EXCLUSIVE: i in 0..n-1 *)
     r := !r + i              (* := writes, ! reads *)
@@ -99,11 +100,45 @@ fun demo(n: int): int =
   if x > 10 then !r else x   (* if/else is an expression *)
 ```
 
-Functions are uncurried and called `f(x, y)`. Self-recursive **tail**
+Functions are written and called as in OCaml: `f x y`, `let rec` for
+recursion, partial application, and `(x, y)` is always one tuple:
+
+```ocaml
+let rec sum_list l = match l with [] -> 0 | h :: t -> h + sum_list t
+let area (w, h) = w * h             (* one parameter, a pair *)
+let demo () =
+  let add5 = add 5 in               (* partial application *)
+  area (2, 3) + ([1; 2; 3] |> map add5 |> sum_list)
+```
+
+Code in MCaml's older syntax
+(`fun f(x: int) = g(x, 1)`) is converted by
+`python3 tools/to_ocaml_syntax.py FILE...`, except for arrays: write
+`a.(i)` for `a[i]`, `a.(i) <- v` for `a[i] := v` and `m.(i).(j)` for
+`m[i, j]`.
+
+Self-recursive **tail**
 calls are compiled to in-place loops (no stack frames), so
 accumulator-style recursion is the idiomatic way to loop when `for`
 doesn't fit. Polymorphic functions compile once — a single uniform
 version, not per-type clones.
+
+```ocaml
+let count_primes (n : int) : int =
+  let rec prime i d =              (* local, recursive; `and` for more *)
+    if d * d > i then true
+    else if i % d = 0 then false
+    else prime i (d + 1) in
+  let count = ref 0 in
+  for i = n downto 2 do              (* downto includes BOTH ends *)
+    if prime i 2 then count := !count + 1    (* no else: unit *)
+  done;
+  while !count > 100 do begin count := !count / 2 end done;
+  !count land 63                     (* also lor lxor lnot lsl lsr asr *)
+```
+
+Local functions see the variables around them and cost the same as
+top-level ones when called directly.
 
 ### Types
 
@@ -113,7 +148,7 @@ version, not per-type clones.
 | `float` | Q16.16 fixed-point (see below). |
 | `arr[int, N]` / `arr[float, N]` | Fixed-length static array. |
 | `mat[int, M, N]` / `mat[float, M, N]` | Static matrix; a nested array literal with uniform inner lengths promotes to `mat`. |
-| `darr` | Dynamic array of ints (`array_make` / `array_get` / `array_set`). |
+| `int array`, `'a array` | OCaml-style mutable array of any element type; an ordinary value (`Array.make`, `Array.length`, `a.(i)`, `a.(i) <- v`). |
 | `list` | Cons list of ints. |
 | `t1 * t2 * …` | Tuple. |
 | `{ f1 : t; … }` | Record (declared via `type`). |
@@ -137,21 +172,24 @@ encoded int (e.g. `3.0` reads as `196608`). `lib/math.mcaml` provides
 ### Arrays and matrices
 
 ```ocaml
-val lut = [| 10; 20; 30; 40; 50 |]      (* top-level global (load-time init) *)
+let lut = [| 10; 20; 30; 40; 50 |]      (* top-level global (load-time init) *)
 
-fun demo(): int =
+let demo () : int =
   let a = [| 1; 2; 3; 4 |] in            (* static array literal *)
-  a[0] := a[0] + lut[2];                 (* indexed read/write *)
+  a.(0) <- a.(0) + lut.(2);              (* indexed read/write *)
   let m = [| [| 1; 2 |]; [| 3; 4 |] |] in  (* promotes to mat[int, 2, 2] *)
-  a[0] + m[1, 0]                         (* matrix indexing: m[i, j] *)
+  let r = Array.make a.(0) 7 in          (* an array of a.(0) sevens *)
+  a.(0) + m.(1).(0) + Array.length r     (* matrix indexing: m.(i).(j) *)
 ```
 
 Static arrays live at fixed storage locations chosen at compile time.
 They can be passed to functions as typed parameters (the compiler
 specializes the callee per array — monomorphization) but are not
-first-class values. Dynamic arrays (`darr`) are pool-allocated at
-runtime: `let a = array_make(len, init)`, `array_get(a, i)`,
-`array_set(a, i, v)`.
+first-class values. Arrays made with `Array.make n x` are: they can be
+returned, aliased and stored in data, `n` can be computed, and the
+elements can have any type, arrays included. They are heap values, freed
+with the rest of the heap when the entry point returns. Indexes are not
+checked: reading outside an array gives 0, writing there does nothing.
 
 ### Lists, tuples, records, ADTs, pattern matching
 
@@ -159,33 +197,38 @@ runtime: `let a = array_make(len, init)`, `array_get(a, i)`,
 type shape = Point | Circle of int | Rect of int * int
 type point = { x : int; y : int }
 
-fun area(s: shape): int =
+let area (s : shape) : int =
   match s with
   | Point      -> 0
-  | Circle(r)  -> 3 * r * r
-  | Rect(w, h) -> w * h
+  | Circle r  -> 3 * r * r
+  | Rect (w, h) -> w * h
 
-fun sum(l: list, acc: int): int =
+let rec sum (l : list) (acc : int) : int =
   match l with
   | []     -> acc
-  | h :: t -> sum(t, acc + h)      (* tail call -> loop *)
+  | h :: t -> sum t (acc + h)      (* tail call -> loop *)
 
-fun demo(): int =
+let demo () : int =
   let l = [1; 2; 3] in             (* sugar for 1 :: 2 :: 3 :: [] *)
   let (a, b) = (4, 5) in           (* tuple + destructuring let *)
   let p = { x = 9; y = 16 } in     (* record literal, field access p.x *)
-  area(Rect(a, b)) + sum(l, 0) + p.x + p.y
+  area (Rect (a, b)) + sum l 0 + p.x + p.y
 ```
 
 Type declarations can be parameterized: `type 'a box = Box of 'a`,
 `type ('a, 'b) either = Left of 'a | Right of 'b`. Application is
 postfix — `int box`, `int box box`, `(int * int) box` — with the
 parenthesized comma form for multi-argument types: `(int, bool) either`.
-Records cannot be parameterized yet.
+Records cannot be parameterized yet. `type score = int` is an alias,
+`type a = … and b = …` declares mutually recursive types, and
+`'a option` (`None | Some of 'a`) is predefined.
 
-Patterns nest (`Node(Leaf(a), _)`), support int literals, wildcards
-(`_`), and variable binders; the checker rejects non-exhaustive and
-redundant matches. Lists also have builtin accessors `head`, `tail`,
+Patterns nest (`Node (Leaf a, _)`), support int literals, wildcards
+(`_`), variable binders, alternatives (`1 | 2`), `p as x`, and guards
+(`x when x > 0 -> …`); `function p -> …` is a lambda that matches its
+argument. The checker rejects non-exhaustive and redundant matches.
+`{ p with x = 1 }` copies a record with some fields changed; `a @ b`
+appends lists (put a space after `@`: `@a` is a selector). Lists also have builtin accessors `head`, `tail`,
 `is_nil`, composable with the pipeline operator: `l |> head`.
 
 All heap values — lists, tuples, records, ADTs, closures — are
@@ -196,12 +239,12 @@ should return a primitive, not a handle.
 ### First-class functions
 
 ```ocaml
-fun apply_twice(f: int -> int, x: int): int = f(f(x))
+let apply_twice (f : int -> int) (x : int) : int = f (f x)
 
-fun demo(): int =
+let demo () : int =
   let k = 10 in
-  let add_k = fun (y: int) -> y + k in    (* lambda, captures k *)
-  apply_twice(add_k, 5)                   (* HOF call *)
+  let add_k = fun (y : int) -> y + k in    (* lambda, captures k *)
+  apply_twice add_k 5                   (* HOF call *)
 ```
 
 Lambdas capture by value — except `ref` cells, which are captured by
@@ -214,23 +257,40 @@ dispatch; set `MCAML_STRICT_HOT=1` to turn dispatch inside a hot loop
 into a compile error.
 
 Closures also flow through factory returns
-(`let g = make_adder(5) in g(10)`), `ref` cells
-(`let r = ref (fun …) in …; let g = !r in g(4)` — always dispatched at
+(`let g = make_adder 5 in g 10`), `ref` cells
+(`let r = ref (fun …) in …; let g = !r in g 4` — always dispatched at
 runtime, so an overwritten ref calls the latest value), and plain
 aliases (`let h = f`); a lambda may also *capture* a closure-valued
-local (`let g = make_adder(5) in fun (y: int) -> g(y)`), provided the
-function producing it has annotated parameter and return types. Still
-rejected, loudly: storing a closure in a tuple/record/ADT field, and
-call-position locals the compiler can't prove closure-typed (e.g. the
-result of a closure that itself returns a closure).
+local (`let g = make_adder 5 in fun (y : int) -> g y`), provided the
+function producing it has annotated parameter and return types.
 
-Explicit partial application works on top-level functions: an
+Functions can be kept in records, tuples, constructors and lists, and
+`b.action 4` calls one held in a record field:
+
+```ocaml
+type button = { cost : int; action : int -> int }
+type step = Done of int | Step of (int -> step)   (* parentheses needed *)
+
+let rec total (l : button list) (x : int) : int = match l with
+  | [] -> 0
+  | b :: t -> b.action x + b.cost + total t x
+```
+
+A function read back out of data is always dispatched at run time, and
+the build prints a `[closure] … ESCAPING` note with the cost: 6 commands
+more than a direct call, plus one per argument and one per captured
+variable (5 if the program dispatches only one function). The number of
+functions does not matter. Reading the function out of a record field
+costs 6 more, or 2 if another field of that record was just read. Such
+data cannot leave a `region`.
+
+Partial application works on every function whose parameters are known: an
 under-applied call evaluates the supplied arguments once and yields a
-closure over the rest — `let add5 = add(5) in add5(10)`, or `add()` to
-use a named function as a value. There is no implicit currying
-(`f(1)(2)` is not syntax), and functions taking array/matrix/`ref`
-parameters can't be partially applied (those arguments aren't
-first-class values).
+closure over the rest — `let add5 = add 5 in add5 10`. A function's name
+is a value (`map add5 xs`), and `f 1 2` also works when `f 1` returns a
+function. Functions taking static array/matrix/`ref` parameters can't be
+partially applied or used as values (those arguments aren't first-class
+values).
 
 ### Regions
 
@@ -238,18 +298,21 @@ first-class values).
 inside are freed when the region exits. A list returned from a region
 is deep-copied into the enclosing region first. Use this to keep
 long-running loops from growing the object pool without bound.
+Storing a list, array or other heap value from inside a region into a
+ref or array made outside it is a compile error, because the stored
+value would be freed when the region ends.
 
 ```ocaml
-fun demo(): int =
+let demo () : int =
   region (fun () ->
     let l = [1; 2; 3; 4; 5] in
-    sum(l, 0))                (* int escapes; the list is reclaimed *)
+    sum l 0)                (* int escapes; the list is reclaimed *)
 ```
 
 ### Minecraft interop
 
 ```ocaml
-fun demo(): int =
+let demo () : int =
   cmd! "say hello from MCaml";
   cmd! "tellraw @a [{\"score\":{\"name\":\"$ret\",\"objective\":\"vars\"}}]";
   0
@@ -339,7 +402,7 @@ with an `include` directive — a line consisting of exactly
 ```ocaml
 include "lib/math.mcaml"
 
-fun main(): float = relu_f(3.0)
+let main () : float = relu_f 3.0
 ```
 
 Relative paths resolve against the including file's directory (against
@@ -430,6 +493,7 @@ once with `MCAML_O0`.
 | `MCAML_NO_LICM=1` | Loop-invariant code motion (hoisting array initializers out of loops). |
 | `MCAML_NO_SR=1` | Strength reduction (per-iteration index multiplies → carried increments). |
 | `MCAML_NO_UNROLL=1` | Full unrolling of counted `for`-loop helpers. |
+| `MCAML_NO_CELL_SHARE=1` | One copy of a list/record/constructor cell for several field reads. |
 | `MCAML_NO_SROA=1` | Scalar replacement of aggregates (small static-access arrays → registers). |
 
 ### Optimization tuning
@@ -474,7 +538,7 @@ not checked, and a name starting with `_` is never reported.
 | Name | Default | Reported |
 | --- | --- | --- |
 | `unused-variable` | on | A `let` or pattern name that is never used. |
-| `unused-definition` | on | With entry points (`pub fun`, `-e`): a function or val none of them reaches. |
+| `unused-definition` | on | With entry points (`pub let`, `-e`): a function or val none of them reaches. |
 | `lost-executor` | on | A `cmd!` that needs `@s`, `~`, `^` or a nearest-player selector but can run after a pause, when the server runs it instead of the player. Whether a run pauses depends on how long it takes, so such code can work on small inputs only. |
 | `unused-parameter` | off | A parameter that is never used. |
 | `shadowing` | off | A name that hides an earlier local of the same name. |
@@ -553,7 +617,7 @@ players (slots):
 - `mcaml:heap <aid>` — static arrays and matrices, one compile-time id
   (`arr3`, …) per source array.
 - `mcaml:objpool cells` — the heap: an NBT list of tagged cells backing
-  lists, tuples, records, ADTs, and closures. A runtime "value" of any
+  lists, tuples, records, ADTs, arrays, and closures. A runtime "value" of any
   of these types is an int index into this list.
 - `mcaml:stk frames` — the frame stack for non-tail calls; each frame
   saves the caller's live `$rN` slots.
@@ -578,7 +642,7 @@ which schedules the loop for the next tick),
 Minecraft returns control to the *immediate caller* — one level, not
 the whole chain. A wrapper entry point that plain-calls such a loop
 therefore resumes right away: it reads a partial `$ret`, and — worse —
-its own end-of-invocation heap reset then wipes `mcaml:scratch` /
+its own end-of-invocation heap reset then wipes
 `mcaml:objpool` while the loop's scheduled continuation still depends
 on that state next tick (confirmed by direct repro; the full
 adjudication lives in a comment block in `src/main.ml`). There is

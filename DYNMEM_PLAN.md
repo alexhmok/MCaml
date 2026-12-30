@@ -4,6 +4,12 @@ Cross-session reference document for adding dynamic arrays, cons lists, and
 region-based memory management to MCaml. Read this file at the start of every
 new session that touches this work.
 
+> **Superseded in part (2026-12-29).** `darr`, `array_make`/`array_get`/
+> `array_set` and the `scratch` and `permheap` pools described below no longer
+> exist. Arrays are OCaml's: `t array`, `Array.make(n, x)`, `a.(i)`,
+> `a.(i) <- v`, one `objpool` cell each. See `docs/SPEC.md` §10. The text below
+> is kept as the record of the original work.
+
 ## How to use this document
 
 1. At the start of a new session, paste the **session kickoff prompt** for the
@@ -1736,7 +1742,7 @@ self-recursion with source-order generalization.
       names — tuple, record, ADT constructor), each pinning the exact
       typing-error message (`"closures cannot be stored in a tuple in
       v1"` / `"...as a record field in v1"` / `"...as an ADT field in
-      v1"`).
+      v1"`). (Superseded 2026-12-28: all three are accepted, SPEC §14.6.)
 
       **Second, pre-existing gap found while wiring these up, then
       fixed as a same-session follow-up** (commit `9e40441`, requested
@@ -1775,8 +1781,8 @@ self-recursion with source-order generalization.
       convention as every prior Phase F/G harness).)
 
 ### Phase G — Remaining ML conveniences
-- [ ] G1. Mutual recursion: `fun f ... and g ...`
-- [ ] G2. Nested `let rec`
+- [x] G1. Mutual recursion: top-level functions see each other without `and`; local ones use `let rec f(..) = .. and g(..) = ..`, types `type .. and ..`
+- [x] G2. Nested `let rec` (for_lift.ml, "local functions")
 - [ ] G3. Modules / namespaces / qualified names (requires lexer fix to allow `.` in qualified names, or pick an alternative separator)
 - [x] G4. Parameterized user type decls (`type 'a option = None | Some of 'a`) — deferred from Phase E per §13.10 decision 4; needs a `'` lexer token (currently illegal char), decl syntax, and arity-checked TAdt application. The D8 record nil-story wants this eventually.
       (Decisions: §13.11, commit `201b09b`. Implementation: commit
@@ -2987,7 +2993,8 @@ language surface (§13.6): Known lambdas (never stored/returned/passed
 to an escaping HOF param) get MLton-style specialization — the HOF is
 cloned per unique closure that flows in, at zero runtime cost;
 Escaping lambdas get a closure objpool cell + `mcaml:apply` macro
-dispatch (~4 cmds fixed + 2/captured var + ~2x macro wall-clock).
+dispatch (~4 cmds fixed + 2/captured var + ~2x macro wall-clock; the
+measured cost is higher, see the note in §13.6).
 Expect 3–4 sessions. Suggested order: decisions + F1/F2 first (parse +
 one uniform closure-conversion IR form, everything still rejected at
 codegen so the battery stays trivially green), then F3/F4
@@ -4046,11 +4053,13 @@ One language surface, one lambda form, two lowering strategies picked by the com
 - **Known lambdas** (never stored, never returned to an escaping context, never passed to an HOF parameter that escapes) get whole-program defunctionalization. Each HOF clones per unique closure that flows in. This is what MLton does and it gets ~95% of real HOF use at zero runtime cost.
 - **Escaping lambdas** fall through to the apply-dispatch runtime: closure pool cell, macro dispatch to `mcaml:apply`, env-unpack prelude. Cost is ~4 cmds fixed + 2 cmds per captured variable, per call, plus a hidden ~2× wall-clock multiplier from macro substitution.
 
+  *Corrected 2026-12-28 (measured in sim.py's chain model):* the estimate counted lines, not chain cost. A dispatched call costs 7 + arguments + captures + the number of shapes tested before it more than a direct call (`Closure_layout.extra_per_call`, which the report prints); the wall-clock multiplier was never measured. *Since 2026-12-29* the dispatcher copies the closure cell once and jumps by a macro line: 6 + arguments + captures, whatever the number of shapes.
+
 **Specialization budget**: `MCAML_SPECIALIZE_LIMIT=K` (default 8). Stop cloning after K specializations of a single source function and fall back to apply-dispatch beyond that. Prevents code size blowup in worst-case programs.
 
-**Diagnostic contract**: the compiler reports `[closure] <name>: specialized (N call sites)` or `[closure] <name>: ESCAPING via <reason> — ~M cmds/call, inside hot loop <loop>` so the user can see the cost tradeoff at compile time. `MCAML_STRICT_HOT=1` promotes escaping-in-hot-loop to a compile error.
+**Diagnostic contract**: the compiler reports `[closure] <name>: specialized (N call sites)` or `[closure] <name>: ESCAPING via <reason> — M more commands per call than a direct one, inside hot loop <loop>` so the user can see the cost tradeoff at compile time. `MCAML_STRICT_HOT=1` promotes escaping-in-hot-loop to a compile error.
 
-**What this loses**: closures stored in data structures (callback tables, parser combinators, visitor patterns), closures returned from factories, first-class modules. For MCaml's target workloads (ML inference, datapack event handlers) these are all absent or cold-path, so the loss is acceptable. For human-written interpreters / DSLs, users will feel it — document as a known limitation.
+*(Outdated: closures in data and factory returns are supported since; SPEC §14.3, §14.6.)* **What this loses**: closures stored in data structures (callback tables, parser combinators, visitor patterns), closures returned from factories, first-class modules. For MCaml's target workloads (ML inference, datapack event handlers) these are all absent or cold-path, so the loss is acceptable. For human-written interpreters / DSLs, users will feel it — document as a known limitation.
 
 ### 13.7 Phase ordering rationale
 
@@ -4582,6 +4591,10 @@ dead code: if lambdas were literal-argument-only, every lambda would
 be statically visible at its unique call site and F3 would classify
 100% of them `Known`, making F5 (a required task) unreachable.
 
+(SUPERSEDED 2026-12-28: storing lambdas in tuples, records, ADT fields
+and lists is allowed; such calls always go through `apply`, and the ban
+on leaving a region stays. SPEC §14.6.)
+
 OUT OF SCOPE for v1: storing a lambda inside a `Tuple`/`Record` literal
 or an ADT constructor application field — REJECTED at typing via
 decision 1's `check_field_type`/`check_record_field_type`/
@@ -4670,6 +4683,8 @@ lambdas ever lower to `IApply`; `Known` lambdas' call sites become
 ordinary `ICall`s against F4's specialized clone.
 
 `cost.ml`'s `estimate` (`cost.ml:36`, `ICall` priced at `cost.ml:45-47`)
+(Superseded 2026-12-28: `IApply` is priced from `Closure_layout.max_overhead`,
+which counts the dispatcher's own commands.)
 gets an `IApply` arm priced as `4 + 2 * K_max_captured`, where
 `K_max_captured` is a SINGLE whole-program constant (not per-call-site)
 — computed once, after F3's whole-program escape analysis has

@@ -9,7 +9,7 @@
    to the same program (Ast.strip_locs-equal) by construction of the
    precedence rules below; `verify` checks that, idempotence, and that
    no comment is lost. Locations are used only to recover surface
-   choices the AST erases (pipe vs call, unary vs binary minus,
+   choices the AST erases (unary vs binary minus,
    destructuring let) and to place comments; an AST without locations
    (tests) prints in a canonical form.
 
@@ -169,12 +169,13 @@ type cx = {
   src : string;                        (* original text *)
   toks : (token * int) array;          (* token, start offset *)
   tok_at : (int, int) Hashtbl.t;       (* start offset -> token index *)
+  roles : int array;                   (* per token: see [token_roles] *)
   line_starts : int array;
   mutable pending : comment list;      (* sorted by c_start *)
 }
 
 let empty_cx () =
-  { src = ""; toks = [||]; tok_at = Hashtbl.create 1; line_starts = [| 0 |];
+  { src = ""; toks = [||]; tok_at = Hashtbl.create 1; roles = [||]; line_starts = [| 0 |];
     pending = [] }
 
 (* Line starts as the lexer counts lines: '\n', '\r' and "\r\n". *)
@@ -205,12 +206,39 @@ let tok cx k =
 let tok_start cx k =
   if k >= 0 && k < Array.length cx.toks then Some (snd cx.toks.(k)) else None
 
-let is_opener = function
-  | LPAREN | LBRACK | LBAR | LBRACE | IF | LET | FOR | MATCH -> true
-  | _ -> false
-let is_closer = function
-  | RPAREN | RBRACK | RBAR | RBRACE | ELSE | IN | DONE | WITH -> true
-  | _ -> false
+(* 1 for a token that opens a nested construct, -1 for the one that closes
+   it, 0 for any other. An `if` opens only when it has an `else`, and the
+   `with` of `{ e with .. }` closes nothing, so this takes a stack. *)
+let token_roles (toks : (token * int) array) : int array =
+  let roles = Array.make (Array.length toks) 0 in
+  let stack = ref [] in
+  (* Close the nearest [opener]; what is above it (else-less ifs) is
+     dropped. No such opener: the token stays neutral. *)
+  let close k opener =
+    let rec go = function
+      | [] -> ()
+      | (t, j) :: rest when opener t ->
+          roles.(j) <- 1; roles.(k) <- -1; stack := rest
+      | _ :: rest -> go rest in
+    go !stack in
+  Array.iteri (fun k (t, _) ->
+    match t with
+    | LPAREN | LBRACK | LBAR | LBRACE | IF | LET | FOR | WHILE | MATCH | BEGIN ->
+        stack := (t, k) :: !stack
+    | RPAREN -> close k (( = ) LPAREN)
+    | RBRACK -> close k (( = ) LBRACK)
+    | RBAR -> close k (( = ) LBAR)
+    | RBRACE -> close k (( = ) LBRACE)
+    | END -> close k (( = ) BEGIN)
+    | ELSE -> close k (( = ) IF)
+    | IN -> close k (( = ) LET)
+    | DONE -> close k (fun t -> t = FOR || t = WHILE)
+    | WITH ->
+        (match List.find_opt (fun (t, _) -> t = MATCH || t = LBRACE) !stack with
+         | Some (MATCH, _) -> close k (( = ) MATCH)
+         | _ -> ())
+    | _ -> ()) toks;
+  roles
 
 (* First token index >= [k] at nesting depth 0 satisfying [p]; stops
    (None) when the enclosing construct closes first. *)
@@ -222,8 +250,9 @@ let scan cx k (p : token -> bool) : int option =
       let t = fst cx.toks.(k) in
       if depth = 0 && p t then Some k
       else if t = EOF then None
-      else if is_opener t then go (k + 1) (depth + 1)
-      else if is_closer t then (if depth = 0 then None else go (k + 1) (depth - 1))
+      else if cx.roles.(k) > 0 then go (k + 1) (depth + 1)
+      else if cx.roles.(k) < 0 then
+        (if depth = 0 then None else go (k + 1) (depth - 1))
       else go (k + 1) depth
   in
   go k 0
@@ -248,13 +277,22 @@ let back_match cx k =
     if k < 0 then None
     else
       match tok cx k with
-      | Some (RPAREN | RBRACK | RBAR | RBRACE) -> go (k - 1) (depth + 1)
-      | Some (LPAREN | LBRACK | LBAR | LBRACE) ->
+      | Some (RPAREN | RBRACK | RBAR | RBRACE | END) -> go (k - 1) (depth + 1)
+      | Some (LPAREN | LBRACK | LBAR | LBRACE | BEGIN) ->
           if depth = 1 then Some k else go (k - 1) (depth - 1)
       | Some _ -> go (k - 1) depth
       | None -> None
   in
   go k 0
+
+(* The token at [k] does not touch the one before it. *)
+let blank_at_end cx k =
+  match tok_start cx k with
+  | Some s when s > 0 && s <= String.length cx.src ->
+      (match cx.src.[s - 1] with
+       | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> false
+       | _ -> true)
+  | _ -> true
 
 (* A blank line separates [p] from the previous non-blank character. *)
 let blank_before cx p =
@@ -347,15 +385,13 @@ let string_lit s =
 let rec typ_s (t : typ) : string =
   match t with
   | TVar { contents = Some t } -> typ_s t
-  | TFun ([], r) -> "() -> " ^ typ_s r
-  | TFun ([ a ], r) ->
-      let a = match a with
-        | TTuple ts -> String.concat " * " (List.map typ_atom_s ts)
-        | a -> typ_atom_s a
-      in
-      a ^ " -> " ^ typ_s r
+  | TFun ([], r) -> typ_s (TFun ([ TUnit ], r))
+  (* `a -> b -> c` takes two arguments; a returned function needs parens. *)
   | TFun (ps, r) ->
-      "(" ^ String.concat ", " (List.map typ_s ps) ^ ") -> " ^ typ_s r
+      let side = function
+        | TTuple _ as t -> typ_s t
+        | t -> typ_atom_s t in
+      String.concat " -> " (List.map side (ps @ [ r ]))
   | TTuple ts -> String.concat " * " (List.map typ_atom_s ts)
   | _ -> typ_atom_s t
 
@@ -373,25 +409,41 @@ and typ_atom_s (t : typ) : string =
       Printf.sprintf "arr[%s, %d]" (typ_atom_s e) n
   | TMat (((TInt | TFloat) as e), m, n) ->
       Printf.sprintf "mat[%s, %s, %d]" (typ_atom_s e) (string_of_int m) n
-  | TList TInt -> "list"
   | TList t -> typ_atom_s t ^ " list"
-  | TArrDyn TInt -> "darr"
+  | TArray t -> typ_atom_s t ^ " array"
   | TAdt (n, []) -> n
   | TAdt (n, [ t ]) -> typ_atom_s t ^ " " ^ n
   | TAdt (n, ts) -> "(" ^ String.concat ", " (List.map typ_s ts) ^ ") " ^ n
-  | TRef TInt -> "ref int"
-  | TRef TBool -> "ref bool"
+  | TRef TInt -> "int ref"
+  | TRef TBool -> "bool ref"
   | TParam v -> "'" ^ v
   | TFun _ | TTuple _ -> "(" ^ typ_s t ^ ")"
-  | TArrStatic _ | TMat _ | TArrDyn _ | TRef _ ->
+  | TArrStatic _ | TMat _ | TRef _ ->
       raise (Format_error "type has no surface syntax")
 
 let param_s (x, t) =
-  match t with TVar { contents = None } -> x | t -> x ^ ": " ^ typ_s t
+  match t with
+  | TVar { contents = None } -> x
+  | t -> "(" ^ x ^ " : " ^ typ_s t ^ ")"
 
+(* `as` binds loosest, then `|`, then `::`. *)
 let rec pat_s (p : pattern) : string =
   match p with
-  | PCons (a, b) -> pat_atom_s a ^ " :: " ^ pat_s b
+  | PAs (p, x) -> pat_s p ^ " as " ^ x
+  | POr ps -> String.concat " | " (List.map pat_cons_s ps)
+  | _ -> pat_cons_s p
+
+and pat_cons_s (p : pattern) : string =
+  match p with
+  | PCons (a, b) -> pat_app_s a ^ " :: " ^ pat_cons_s b
+  | _ -> pat_app_s p
+
+(* Several fields only come from an AST that desugar.ml has rewritten. *)
+and pat_app_s (p : pattern) : string =
+  match p with
+  | PCtor (n, [ PInt i ]) when i < 0 -> Printf.sprintf "%s (%d)" n i
+  | PCtor (n, [ p ]) -> n ^ " " ^ pat_atom_s p
+  | PCtor (n, (_ :: _ as ps)) -> n ^ " " ^ pat_atom_s (PTuple ps)
   | _ -> pat_atom_s p
 
 and pat_atom_s (p : pattern) : string =
@@ -400,9 +452,9 @@ and pat_atom_s (p : pattern) : string =
   | PVar x -> x
   | PInt i -> string_of_int i
   | PCtor (n, []) -> n
-  | PCtor (n, ps) -> n ^ "(" ^ String.concat ", " (List.map pat_s ps) ^ ")"
+  | PCtor _ -> "(" ^ pat_s p ^ ")"
   | PNil -> "[]"
-  | PCons _ -> "(" ^ pat_s p ^ ")"
+  | PCons _ | POr _ | PAs _ -> "(" ^ pat_s p ^ ")"
   | PTuple ps -> "(" ^ String.concat ", " (List.map pat_s ps) ^ ")"
   | PRecord fs ->
       "{ " ^ String.concat "; " (List.map (fun (f, p) -> f ^ " = " ^ pat_s p) fs) ^ " }"
@@ -424,20 +476,33 @@ type ctx = { lvl : int; fol : follow; stmt : bool; start : int option }
 (* Precedence levels, loosest first (parser.mly's %left/%right). *)
 let p_seq = 0
 let p_open = 1
-let p_pipe = 2
-let p_coleq = 3
-let p_prefix = 10
-let p_postfix = 11
-let p_atom = 12
+let p_coleq = 2
+let p_pipe = 5        (* also the comparisons *)
+let p_append = 6
+let p_cons = 7
+let p_mul = 9
+let p_shift = 10
+let p_prefix = 11
+let p_app = 12        (* f x y *)
+let p_simple = 13     (* what can be an argument *)
+let p_postfix = 14    (* a.f, a.(i) *)
+let p_deref = 15      (* !r: `!r.x` is `(!r).x` *)
+let p_atom = 16
 
 let binop_info = function
-  | Or -> (4, "||") | And -> (5, "&&")
-  | Eq -> (6, "=") | Neq -> (6, "!=") | Lt -> (6, "<") | Leq -> (6, "<=")
-  | Gt -> (6, ">") | Geq -> (6, ">=")
+  | Or -> (3, "||") | And -> (4, "&&")
+  | Eq -> (5, "=") | Neq -> (5, "!=") | Lt -> (5, "<") | Leq -> (5, "<=")
+  | Gt -> (5, ">") | Geq -> (5, ">=")
   | Add -> (8, "+") | Sub -> (8, "-") | FAdd -> (8, "+.") | FSub -> (8, "-.")
-  | Mult -> (9, "*") | Div -> (9, "/") | Mod -> (9, "%")
-  | FMult -> (9, "*.") | FDiv -> (9, "/.")
-let p_cons = 7
+  | Mult -> (p_mul, "*") | Div -> (p_mul, "/") | Mod -> (p_mul, "%")
+  | FMult -> (p_mul, "*.") | FDiv -> (p_mul, "/.")
+
+(* level, right-associative, spelling *)
+let bitop_info = function
+  | Land -> (p_mul, false, "land") | Lor -> (p_mul, false, "lor")
+  | Lxor -> (p_mul, false, "lxor")
+  | Lsl -> (p_shift, true, "lsl") | Lsr -> (p_shift, true, "lsr")
+  | Asr -> (p_shift, true, "asr")
 
 (* Peel locations; return the outermost anchor offset. *)
 let view cx (e : expr) : int option * expr =
@@ -461,14 +526,6 @@ let unary_kind cx a e =
   | BinOp (FSub, Float 0.0, _) when anchor_tok cx a = Some TILDE -> UFNeg
   | _ -> UNone
 
-let is_pipe cx a e =
-  match e with
-  | App (_, _ :: _) -> (
-      match anchor_idx cx a with
-      | Some k -> tok cx (k - 1) = Some PIPE
-      | None -> false)
-  | _ -> false
-
 let is_let_destructure cx a e =
   match e with
   | Match (_, [ (PTuple _, _) ]) -> anchor_tok cx a = Some LET
@@ -489,23 +546,32 @@ let prec cx (e : expr) : int =
   let a, e = view cx e in
   match e with
   | Seq _ -> p_seq
-  | Let _ | If _ | Match _ | Lambda _ -> p_open
-  | App _ when is_pipe cx a e -> p_pipe
-  | RefSet _ | IndexSet1 _ | IndexSet2 _ -> p_coleq
+  | Let _ | LetFun _ | If _ | Match _ | Lambda _
+  | Sugar (IfThen _ | Function _) -> p_open
+  | Sugar (Append _) -> p_append
+  | Sugar (Bit (op, _, _)) -> let (p, _, _) = bitop_info op in p
+  | Sugar (Lnot _) | Ref _ -> p_app
+  | RefSet _ | IndexSet1 _ -> p_coleq
   | BinOp (op, _, _) ->
-      if unary_kind cx a e <> UNone then p_prefix else fst (binop_info op)
+      (match unary_kind cx a e with
+       | UNeg -> p_prefix | UFNeg -> p_deref | UNone -> fst (binop_info op))
   | Cons _ -> if list_literal e <> None then p_atom else p_cons
-  | Ref _ | Deref _ -> p_prefix
-  | Index1 _ | Index2 _ | Field _ -> p_postfix
+  | Sugar (Pipe _) -> p_pipe
+  | Apply _ | App _ -> p_app
+  | Deref _ -> p_deref
+  (* Not arguments, and nothing can follow them directly. *)
+  | Selector _ | Coord _ | Command _ | For _
+  | Region _ | Sugar (While _ | Downto _) -> p_prefix
+  | Index1 _ | Field _ -> p_postfix
   | Int i when i < 0 -> p_prefix
   | Float f when Float.sign_bit f -> p_prefix
   | _ -> p_atom
 
 let bare_ok (e : expr) (f : follow) : bool =
   match strip_loc e with
-  | Let _ -> (match f with FEnd | FBar | FElse -> true | _ -> false)
-  | If _ -> (match f with FEnd | FSemi | FBar -> true | _ -> false)
-  | Match _ -> f = FEnd
+  | Let _ | LetFun _ -> (match f with FEnd | FBar | FElse -> true | _ -> false)
+  | If _ | Sugar (IfThen _) -> (match f with FEnd | FSemi | FBar -> true | _ -> false)
+  | Match _ | Sugar (Function _) -> f = FEnd
   | Lambda _ -> (match f with FEnd | FBar | FElse -> true | _ -> false)
   | _ -> true
 
@@ -525,9 +591,10 @@ let rec start_of cx (e : expr) : int option =
   | _ when a = None -> None
   | BinOp (_, l, _) when unary_kind cx a ie = UNone -> left_start cx a l 1
   | Cons (l, _) when list_literal ie = None -> left_start cx a l 1
-  | RefSet (l, _) | Index1 (l, _) | Index2 (l, _, _) -> left_start cx a l 1
+  | RefSet (l, _) | Index1 (l, _)
+  | Sugar (Append (l, _) | Bit (_, l, _)) -> left_start cx a l 1
   | Field (l, _) -> left_start cx a l 2
-  | App (_, l :: _) when is_pipe cx a ie -> left_start cx a l 2
+  | Sugar (Pipe (l, _)) -> left_start cx a l 2
   | _ -> a
 
 and left_start cx a l d =
@@ -539,7 +606,7 @@ and left_start cx a l d =
       | Some k -> (
           let j = k - d in
           match tok cx j with
-          | Some (RPAREN | RBRACK | RBAR | RBRACE) ->
+          | Some (RPAREN | RBRACK | RBAR | RBRACE | END) ->
               start_of_idx cx (back_match cx j)
           | Some (INT _ | FLOAT _) when tok cx (j - 1) = Some MINUS
                                      && (match strip_loc l with
@@ -550,9 +617,12 @@ and left_start cx a l d =
           | Some _ -> tok_start cx j
           | None -> a))
 
-(* Past any `(` at offset [s]: the start of what a source paren wraps. *)
+(* Past any `(` or `begin` at offset [s]: the start of what a source paren wraps. *)
 let skip_lparens cx s =
-  let rec go k = if tok cx k = Some LPAREN then go (k + 1) else tok_start cx k in
+  let rec go k =
+    match tok cx k with
+    | Some (LPAREN | BEGIN) -> go (k + 1)
+    | _ -> tok_start cx k in
   match Option.bind s (tok_index cx) with Some k -> go k | None -> s
 
 let or_else a b = match a with Some _ -> a | None -> b
@@ -561,6 +631,35 @@ let rec flatten_seq e =
   match strip_loc e with
   | Seq (a, b) -> a :: flatten_seq b
   | _ -> [ e ]
+
+(* A parameter that is a pattern was parsed into `__tup<i>`, taken apart
+   by a match at the start of the body (parser.mly's [func]). Undo that. *)
+let split_params (ps : (string * typ) list) (body : expr)
+    : string list * expr =
+  let typed s t = match t with
+    | TVar { contents = None } -> s
+    | t -> "(" ^ s ^ " : " ^ typ_s t ^ ")" in
+  let rec go ps body =
+    match ps with
+    | [] -> ([], body)
+    | (x, t) :: rest ->
+        (match strip_loc body with
+         | Match (v, [ (p, inner) ])
+           when strip_loc v = Var x && String.starts_with ~prefix:"__tup" x ->
+             let ds, b = go rest inner in
+             (typed (pat_atom_s p) t :: ds, b)
+         | _ ->
+             let ds, b = go rest body in
+             ((if x = "__unit" then "()" else param_s (x, t)) :: ds, b)) in
+  let ds, body = go ps body in
+  ((if ds = [] then [ "()" ] else ds), body)
+
+let fun_header f ps ret =
+  let ret_s = match ret with
+    | TVar { contents = None } -> " ="
+    | t -> " : " ^ typ_s t ^ " =" in
+  group (text f ^^ nest 4 (concat (List.map (fun s -> line ^^ text s) ps))
+         ^^ text ret_s)
 
 let rec pp cx (c : ctx) (e : expr) : doc =
   if needs_parens cx c e then
@@ -622,7 +721,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | BinOp (op, l, r) -> (
       match unary_kind cx a ie with
       | UNeg -> text "-" ^^ pp cx (sub p_prefix c.fol) r
-      | UFNeg -> text "~-. " ^^ pp cx (sub p_prefix c.fol) r
+      | UFNeg -> text "~-. " ^^ pp cx (sub p_deref FOp) r
       | UNone ->
           let p, s = binop_info op in
           let dl = pp cx (sub ?start:c.start p FOp) l in
@@ -638,66 +737,92 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let dl = pp cx (sub ?start:c.start (p_cons + 1) FOp) h in
           let dr = pp cx (sub p_cons c.fol) t in
           dl ^^ text " ::" ^^ group (nest 2 (line ^^ dr)))
-  | RefSet (_, r) | IndexSet1 (_, _, r) | IndexSet2 (_, _, _, r) ->
+  | RefSet (_, r) | IndexSet1 (_, _, r) ->
       let dl =
         match ie with
         | RefSet (l, _) -> pp cx (sub ?start:c.start (p_coleq + 1) FOp) l
         | IndexSet1 (x, i, _) -> pp cx (sub p_postfix FOp) (Index1 (x, i))
-        | IndexSet2 (x, i, j, _) -> pp cx (sub p_postfix FOp) (Index2 (x, i, j))
         | _ -> assert false
       in
       (* an open construct on the right of := reads naturally bare *)
       let rl = match strip_loc r with
-        | If _ | Let _ | Match _ | Lambda _ -> p_open
+        | If _ | Let _ | LetFun _ | Match _ | Lambda _
+        | Sugar (IfThen _ | Function _) -> p_open
         | _ -> p_coleq
       in
       let dr = pp cx (sub rl c.fol) r in
-      dl ^^ text " :=" ^^ group (nest 2 (line ^^ dr))
-  | Ref x -> text "ref " ^^ pp cx (sub p_prefix c.fol) x
-  | Deref x -> text "!" ^^ pp cx (sub p_prefix c.fol) x
+      dl ^^ text (match ie with IndexSet1 _ -> " <-" | _ -> " :=")
+      ^^ group (nest 2 (line ^^ dr))
+  | Sugar (Append (l, r)) -> infix cx c p_append true "@" l r
+  | Sugar (Bit (op, l, r)) ->
+      let (p, right, s) = bitop_info op in
+      infix cx c p right s l r
+  | Sugar (Lnot x) -> text "lnot " ^^ pp cx (sub p_simple FOp) x
+  | Sugar (IfThen _) -> pp_if cx c a ie
+  | Sugar (Function arms) -> text "function" ^^ arms_doc cx c akx arms
+  | Sugar (While (cond, body)) ->
+      let cst = match akx with Some k -> tok_start cx (k + 1) | None -> None in
+      let dc = pp cx (sub ?start:(or_else cst (start_of cx cond)) p_seq FEnd) cond in
+      text "while " ^^ dc ^^ do_done cx akx body
+  | Sugar (Downto (i, hi, lo, body)) ->
+      let dhi = pp cx (sub p_open FEnd) hi in
+      let dlo = pp cx (sub p_open FEnd) lo in
+      text ("for " ^ i ^ " = ") ^^ dhi ^^ text " downto " ^^ dlo
+      ^^ do_done cx akx body
+  | Sugar (Update (e, fs)) ->
+      let d = pp cx (sub p_simple FEnd) e in
+      let w = match akx with
+        | Some k -> scan cx (k + 1) (fun t -> t = WITH) | None -> None in
+      group (text "{ " ^^ d ^^ text " with" ^^ fields_doc cx w fs)
+  | LetFun (recursive, fs, body) ->
+      let first = match akx with
+        | Some k -> Some (if recursive then k + 1 else k) | None -> None in
+      let docs, _ =
+        List.fold_left (fun (docs, k) (f, ps, ret, b) ->
+          let ps, b = split_params ps b in
+          (* k: the token before the function's name *)
+          let st = match k with
+            | Some k -> after cx (k + 1) (fun t -> t = EQUAL) | None -> None in
+          let next = match st with
+            | Some j -> scan cx j (fun t -> t = ANDKW) | None -> None in
+          let bst = or_else (start_of_idx cx st) (start_of cx b) in
+          let lead =
+            if docs <> [] then brk cx Hard (start_of_idx cx k) ^^ text "and "
+            else text (if recursive then "let rec " else "let ") in
+          let head =
+            lead ^^ fun_header f ps ret in
+          let sep = brk cx line bst in
+          let db = pp cx (sub ~stmt:true ?start:bst p_seq FEnd) b in
+          let last = List.length docs = List.length fs - 1 in
+          let d =
+            group (head ^^ nest 2 (sep ^^ db)
+                   ^^ if last then line ^^ text "in" else Empty) in
+          (d :: docs, next)) ([], first) fs in
+      let_rest cx c akx (concat (List.rev docs)) body
+  | When _ -> raise (Format_error "`when` outside a match arm")
+  | Ref x -> text "ref " ^^ pp cx (sub p_simple FOp) x
+  | Deref x -> text "!" ^^ pp cx (sub p_deref FOp) x
   | Index1 (x, i) ->
       let dx = postfix_left cx c x in
       let di = pp cx (sub p_open FEnd) i in
-      dx ^^ text "[" ^^ di ^^ text "]"
-  | Index2 (x, i, j) ->
-      let dx = postfix_left cx c x in
-      let di = pp cx (sub p_open FEnd) i in
-      let dj = pp cx (sub p_open FEnd) j in
-      dx ^^ text "[" ^^ di ^^ text ", " ^^ dj ^^ text "]"
+      dx ^^ text ".(" ^^ di ^^ text ")"
   | Field (x, f) ->
       let dx = postfix_left cx c x in
       dx ^^ text ("." ^ f)
-  | App (f, arg :: rest) when is_pipe cx a ie ->
-      let dl = pp cx (sub ?start:c.start p_pipe FOp) arg in
-      let dr =
-        if rest = [] then text f
-        else
-          text f ^^ args_doc (elems_body cx rest (List.map (fun _ -> None) rest) COMMA soft false)
-      in
-      dl ^^ group (nest 2 (line ^^ text "|> " ^^ dr))
   | App (f, args) ->
-      let starts =
-        match akx with
-        | Some k when tok cx (k + 1) = Some LPAREN ->
-            elem_starts cx (Some (k + 1)) COMMA (List.length args)
-        | _ -> List.map (fun _ -> None) args
-      in
-      text f ^^ args_doc (elems_body cx args starts COMMA soft false)
+      juxtaposed cx c (Var f) (if args = [] then [ Unit ] else args)
+  | Sugar (Pipe (l, r)) ->
+      let dl = pp cx (sub ?start:c.start p_pipe FOp) l in
+      let lvl = match strip_loc r with
+        | Apply _ | App _ -> p_app | _ -> p_simple in
+      let dr = pp cx (sub lvl c.fol) r in
+      dl ^^ group (nest 2 (line ^^ text "|> " ^^ dr))
+  | Apply (f, args) -> juxtaposed cx c f args
   | Tuple es ->
       let starts = elem_starts cx akx COMMA (List.length es) in
       args_doc (elems_body cx es starts COMMA soft false)
   | Record fs ->
-      let starts = elem_starts cx akx SEMICOLON (List.length fs) in
-      let ds =
-        List.mapi
-          (fun k ((f, v), st) ->
-            let last = k = List.length fs - 1 in
-            let b = brk cx line st in
-            let dv = pp cx (sub p_open (if last then FEnd else FSemi)) v in
-            b ^^ text (f ^ " = ") ^^ dv ^^ (if last then Empty else text ";"))
-          (List.combine fs starts)
-      in
-      group (text "{" ^^ nest 2 (concat ds) ^^ line ^^ text "}")
+      group (text "{" ^^ fields_doc cx akx fs)
   | Array [] -> text "[||]"
   | Array es ->
       let starts = elem_starts cx akx SEMICOLON (List.length es) in
@@ -706,14 +831,8 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | For (i, lo, hi, body) ->
       let dlo = pp cx (sub p_open FEnd) lo in
       let dhi = pp cx (sub p_open FEnd) hi in
-      let bst = match akx with
-        | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = DO))
-        | None -> None in
-      let bst = or_else bst (start_of cx body) in
-      let sep = brk cx Hard bst in
-      let db = pp cx (sub ~stmt:true ?start:bst p_seq FEnd) body in
-      text ("for " ^ i ^ " = ") ^^ dlo ^^ text " to " ^^ dhi ^^ text " do"
-      ^^ nest 2 (sep ^^ db) ^^ Hard ^^ text "done"
+      text ("for " ^ i ^ " = ") ^^ dlo ^^ text " to " ^^ dhi
+      ^^ do_done cx akx body
   | Region (_, body) ->
       let bst = match akx with
         | Some k when tok cx (k + 5) = Some ARROW -> tok_start cx (k + 6)
@@ -723,6 +842,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       let db = pp cx (sub ~stmt:true ?start:bst p_seq FEnd) body in
       group (text "region (fun () ->" ^^ nest 2 (sep ^^ db) ^^ text ")")
   | Lambda (ps, body) ->
+      let ps, body = split_params ps body in
       let bst = match akx with
         | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = ARROW))
         | None -> None in
@@ -730,7 +850,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       let sep = brk cx line bst in
       let db = pp cx (sub ?start:bst p_open c.fol) body in
       group
-        (text ("fun (" ^ String.concat ", " (List.map param_s ps) ^ ") ->")
+        (text ("fun " ^ String.concat " " ps ^ " ->")
          ^^ nest 2 (sep ^^ db))
   | Let (x, rhs, body) ->
       let rst = match akx with Some k -> tok_start cx (k + 3) | None -> None in
@@ -749,42 +869,96 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       let ds = pp cx (sub ?start:(or_else sst (start_of cx scrut)) p_seq FEnd) scrut in
       let w = match akx with
         | Some k -> scan cx (k + 1) (fun t -> t = WITH) | None -> None in
-      let arm_starts =
-        match w with
-        | None -> List.map (fun _ -> None) arms
-        | Some w ->
-            let first = w + 1 in
-            let from = if tok cx first = Some BAR then first + 1 else first in
-            let bars = scan_all cx from (fun t -> t = BAR) (List.length arms - 1) in
-            let idxs = first :: bars in
-            List.mapi (fun k _ -> if k < List.length idxs then Some (List.nth idxs k) else None) arms
-      in
-      let n = List.length arms in
-      let darms =
-        List.mapi
-          (fun k ((p, body), ai) ->
-            let last = k = n - 1 in
-            let ast = Option.bind ai (tok_start cx) in
-            let sep = brk cx Hard ast in
-            let bst = match ai with
-              | Some i -> start_of_idx cx (after cx i (fun t -> t = ARROW))
-              | None -> None in
-            let bst = or_else bst (start_of cx body) in
-            let bsep = brk cx line bst in
-            let db = pp cx (sub ?start:bst p_open (if last then c.fol else FBar)) body in
-            sep ^^ group (text ("| " ^ pat_s p ^ " ->") ^^ nest 4 (bsep ^^ db)))
-          (List.combine arms arm_starts)
-      in
-      text "match " ^^ ds ^^ text " with" ^^ concat darms
+      text "match " ^^ ds ^^ text " with" ^^ arms_doc cx c w arms
   | If _ -> pp_if cx c a ie
   | Closure _ -> raise (Format_error "closure node has no surface syntax")
 
-and postfix_left cx c x =
-  let needs =
-    match strip_loc x with
-    | Int _ | Float _ | Selector _ -> true
-    | _ -> prec cx x < p_postfix
+and juxtaposed cx c f args =
+  let head = pp cx (sub ?start:c.start p_simple FOp) f in
+  let arg e = line ^^ pp cx (sub p_simple FOp) e in
+  group (head ^^ nest 2 (concat (List.map arg args)))
+
+(* [l s r] at level [p]. *)
+and infix cx c p right s l r =
+  let dl = pp cx (sub ?start:c.start (if right then p + 1 else p) FOp) l in
+  let dr = pp cx (sub (if right then p else p + 1) c.fol) r in
+  dl ^^ text (" " ^ s) ^^ group (nest 2 (line ^^ dr))
+
+(* `do body done` of the loop whose keyword is token [akx]. *)
+and do_done cx akx body =
+  let bst = match akx with
+    | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = DO))
+    | None -> None in
+  let bst = or_else bst (start_of cx body) in
+  let sep = brk cx Hard bst in
+  let db = pp cx (sub ~stmt:true ?start:bst p_seq FEnd) body in
+  text " do" ^^ nest 2 (sep ^^ db) ^^ Hard ^^ text "done"
+
+(* ` f = e; .. }`, the fields starting after token [open_k]. *)
+and fields_doc cx open_k fs =
+  let starts = elem_starts cx open_k SEMICOLON (List.length fs) in
+  let ds =
+    List.mapi
+      (fun k ((f, v), st) ->
+        let last = k = List.length fs - 1 in
+        let b = brk cx line st in
+        let dv = pp cx (sub p_open (if last then FEnd else FSemi)) v in
+        b ^^ text (f ^ " = ") ^^ dv ^^ (if last then Empty else text ";"))
+      (List.combine fs starts)
   in
+  nest 2 (concat ds) ^^ line ^^ text "}"
+
+(* Match arms; [w] is the `with` or `function` token before them. *)
+and arms_doc cx c w arms =
+    let arm_starts =
+      match w with
+      | None -> List.map (fun _ -> None) arms
+      | Some w ->
+          let first = w + 1 in
+          let from = if tok cx first = Some BAR then first + 1 else first in
+          (* past an arm's arrow, so an or-pattern's `|` is no arm *)
+          let rec bars from n =
+            if n = 0 then []
+            else
+              match Option.bind (after cx from (fun t -> t = ARROW))
+                      (fun j -> scan cx j (fun t -> t = BAR)) with
+              | Some j -> j :: bars (j + 1) (n - 1)
+              | None -> [] in
+          let idxs = first :: bars from (List.length arms - 1) in
+          List.mapi (fun k _ -> if k < List.length idxs then Some (List.nth idxs k) else None) arms
+    in
+    let n = List.length arms in
+    let darms =
+      List.mapi
+        (fun k ((p, body), ai) ->
+          let last = k = n - 1 in
+          let ast = Option.bind ai (tok_start cx) in
+          let sep = brk cx Hard ast in
+          let head, body =
+            match body with
+            | When (g, b) ->
+                let dg = pp cx (sub p_pipe FEnd) g in
+                (text ("| " ^ pat_s p ^ " when ") ^^ dg ^^ text " ->", b)
+            | b -> (text ("| " ^ pat_s p ^ " ->"), b) in
+          let bst = match ai with
+            | Some i -> start_of_idx cx (after cx i (fun t -> t = ARROW))
+            | None -> None in
+          let bst = or_else bst (start_of cx body) in
+          let bsep = brk cx line bst in
+          let db = pp cx (sub ?start:bst p_open (if last then c.fol else FBar)) body in
+          sep ^^ group (head ^^ nest 4 (bsep ^^ db)))
+        (List.combine arms arm_starts)
+    in
+    concat darms
+
+and postfix_left cx c x =
+  (* `1.(0)` would lex as the float `1.`. *)
+  let rec literal_end e =
+    match strip_loc e with
+    | Int _ | Float _ | Bool _ | Str _ -> true
+    | Deref e | BinOp (FSub, Float 0.0, e) -> literal_end e
+    | _ -> false in
+  let needs = literal_end x || prec cx x < p_postfix in
   let st = c.start in
   if needs then text "(" ^^ nest 1 (pp cx (sub ?start:st p_seq FEnd) x) ^^ text ")"
   else pp cx (sub ?start:st p_postfix FOp) x
@@ -845,6 +1019,11 @@ and pp_if cx c a ie =
   (* flatten the else-if chain *)
   let rec chain a e acc =
     match e with
+    | Sugar (IfThen (cond, th)) ->
+        let tst = match anchor_idx cx a with
+          | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = THEN))
+          | None -> None in
+        (List.rev ((cond, th, tst, None) :: acc), None)
     | If (cond, th, el) -> (
         let akx = anchor_idx cx a in
         let tst = match akx with
@@ -858,11 +1037,12 @@ and pp_if cx c a ie =
         let acc = (cond, th, tst, ekw) :: acc in
         let a', el' = view cx el in
         match el' with
-        | If _ -> chain a' el' acc
-        | _ -> (List.rev acc, (el, est)))
+        | If _ | Sugar (IfThen _) -> chain a' el' acc
+        | _ -> (List.rev acc, Some (el, est)))
     | _ -> assert false
   in
-  let conds, (el, est) = chain a ie [] in
+  let conds, last_else = chain a ie [] in
+  let n = List.length conds in
   let branch ~fol st e =
     let block = needs_parens cx (sub p_open fol) e in
     let st = or_else st (start_of cx e) in
@@ -881,17 +1061,21 @@ and pp_if cx c a ie =
     List.mapi
       (fun k (cond, th, tst, ekw) ->
         let dc = pp cx (sub p_open FEnd) cond in
-        let blk, dth = branch ~fol:FElse tst th in
+        let final = k = n - 1 && last_else = None in
+        let blk, dth = branch ~fol:(if final then c.fol else FElse) tst th in
         let kw = if k = 0 then text "if " else text "else if " in
         (* comments before `else` stay with the branch they follow *)
-        let sep = brk cx (if blk then text " " else line) ekw in
+        let sep =
+          if final then Empty
+          else brk cx (if blk then text " " else line) ekw in
         (kw ^^ dc ^^ text " then" ^^ dth, sep))
       conds
   in
-  let blk_e, del = branch ~fol:c.fol est el in
-  ignore blk_e;
+  let del = match last_else with
+    | Some (el, est) -> text "else" ^^ snd (branch ~fol:c.fol est el)
+    | None -> Empty in
   let rec assemble = function
-    | [] -> text "else" ^^ del
+    | [] -> del
     | (d, sep) :: rest -> d ^^ sep ^^ assemble rest
   in
   group (assemble parts)
@@ -899,7 +1083,13 @@ and pp_if cx c a ie =
 (* ------------------------------------------------------------------ *)
 (* Definitions.                                                        *)
 
-let def_doc ?(pub = false) cx (d : def) (k : int option) : doc =
+let tyvars_s = function
+  | [] -> ""
+  | [ p ] -> "'" ^ p ^ " "
+  | ps -> "(" ^ String.concat ", " (List.map (fun p -> "'" ^ p) ps) ^ ") "
+
+(* [kw]: `type`, or `and` inside a group. *)
+let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : doc =
   match d with
   | Val (x, e) ->
       let st = match k with Some k -> tok_start cx (k + 3) | None -> None in
@@ -911,31 +1101,48 @@ let def_doc ?(pub = false) cx (d : def) (k : int option) : doc =
       in
       let sep = brk cx line st in
       let de = pp cx (sub ~stmt:true ?start:st p_seq FEnd) e in
-      if hug && not (hard_of sep) then text ("val " ^ x ^ " = ") ^^ de
-      else group (text ("val " ^ x ^ " =") ^^ nest 2 (sep ^^ de))
+      if hug && not (hard_of sep) then text ("let " ^ x ^ " = ") ^^ de
+      else group (text ("let " ^ x ^ " =") ^^ nest 2 (sep ^^ de))
   | Fun (f, ps, ret, body) ->
       let st = match k with
         | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
         | None -> None in
       let st = or_else st (start_of cx body) in
-      let ret_s = match ret with
-        | TVar { contents = None } -> ""
-        | t -> ": " ^ typ_s t
-      in
-      let params = List.map (fun p -> text (param_s p)) ps in
+      let kw = match k, Option.bind k (tok cx) with
+        | Some k, Some LET when tok cx (k + 1) = Some REC -> "let rec "
+        | _, Some ANDKW -> "and "
+        | Some _, _ -> "let "
+        | None, _ ->
+            let rec mentions e =
+              e = Var f || List.exists mentions (sub_exprs e) in
+            if mentions body then "let rec " else "let " in
+      let ps, body = split_params ps body in
       let header =
-        group (text ((if pub then "pub fun " else "fun ") ^ f ^ "(") ^^ nest 4 (soft ^^ join (text "," ^^ line) params)
-               ^^ soft ^^ text (")" ^ ret_s ^ " ="))
-      in
+        text ((if pub then "pub " else "") ^ kw) ^^ fun_header f ps ret in
       let sep = brk cx line st in
       let db = pp cx (sub ~stmt:true ?start:st p_seq FEnd) body in
       group (header ^^ nest 2 (sep ^^ db))
+  | TypeAlias (n, params, t) ->
+      let st = match k with
+        | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))
+        | None -> None in
+      let sep = brk cx line st in
+      group (text (kw ^ " " ^ tyvars_s params ^ n ^ " =")
+             ^^ nest 2 (sep ^^ text (typ_s t)))
+  | TypeRec ds ->
+      let docs, _ =
+        List.fold_left (fun (acc, k) d ->
+          let first = acc = Empty in
+          let next = match k with
+            | Some k -> scan cx (k + 1) (fun t -> t = ANDKW) | None -> None in
+          let sep =
+            if first then Empty
+            else brk cx ~blank:true Hard (start_of_idx cx k) in
+          let dd = def_doc ~kw:(if first then kw else "and") cx d k in
+          (acc ^^ sep ^^ dd, next)) (Empty, k) ds in
+      docs
   | TypeDecl (n, params, ctors) ->
-      let ps = match params with
-        | [] -> ""
-        | [ p ] -> "'" ^ p ^ " "
-        | ps -> "(" ^ String.concat ", " (List.map (fun p -> "'" ^ p) ps) ^ ") "
-      in
+      let ps = tyvars_s params in
       let starts =
         match k with
         | Some k -> (
@@ -961,7 +1168,7 @@ let def_doc ?(pub = false) cx (d : def) (k : int option) : doc =
             sep ^^ IfBreak ("| ", (if i = 0 then "" else "| ")) ^^ text (ctor_s c))
           ctors
       in
-      group (text ("type " ^ ps ^ n ^ " =") ^^ nest 2 (concat ds))
+      group (text (kw ^ " " ^ ps ^ n ^ " =") ^^ nest 2 (concat ds))
   | RecordDecl (n, fs) ->
       let starts =
         match k with
@@ -979,7 +1186,7 @@ let def_doc ?(pub = false) cx (d : def) (k : int option) : doc =
             sep ^^ text (f ^ " : " ^ typ_s t ^ if i < nf - 1 then ";" else ""))
           (List.combine fs starts)
       in
-      group (text ("type " ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")
+      group (text (kw ^ " " ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")
 
 (* ------------------------------------------------------------------ *)
 (* Driver.                                                             *)
@@ -988,7 +1195,7 @@ type parsed = {
   program : program;
   cx : cx;
   def_starts : int list;   (* token index of each definition's keyword *)
-  pubs : string list;      (* `pub fun` names (4a), source order *)
+  pubs : string list;      (* `pub let` names (4a), source order *)
 }
 
 let parse_source (text : string) : parsed =
@@ -1063,16 +1270,23 @@ let parse_source (text : string) : parsed =
   in
   (* blank-line detection reads the original text, where an include
      line is not blank *)
-  let cx = { src = text; toks; tok_at; line_starts; pending } in
-  (* definition keywords: val, type, and fun followed by a name *)
+  let cx = { src = text; toks; tok_at; roles = token_roles toks; line_starts;
+             pending } in
+  (* definition keywords: type, and a `let` or `and` outside every other *)
   let def_starts = ref [] in
+  let depth = ref 0 in
+  let in_let = ref false in       (* the current definition is a `let` *)
+  let start i ~is_let =
+    in_let := is_let;
+    if i = 0 || tok cx (i - 1) <> Some PUB then def_starts := i :: !def_starts in
   Array.iteri
     (fun i (t, _) ->
+      depth := !depth + cx.roles.(i);
       match t with
-      | VAL | TYPE | PUB -> def_starts := i :: !def_starts
-      | FUN when (match tok cx (i + 1) with Some (ID _) -> true | _ -> false)
-                 && (i = 0 || tok cx (i - 1) <> Some PUB) ->
-          def_starts := i :: !def_starts
+      | TYPE | PUB -> start i ~is_let:false
+      (* A top-level `let` is the one no `in` closes. *)
+      | LET when !depth = 0 -> start i ~is_let:true
+      | ANDKW when !depth = 0 && !in_let -> start i ~is_let:true
       | _ -> ())
     toks;
   let pubs = List.rev_map fst !Ast.pub_funs in
@@ -1116,7 +1330,7 @@ let format_parsed ?(width = 80) (p : parsed) : string =
         in
         let g = gap (not !emitted) s in
         emitted := true;
-        (* `pub fun` (4a): the AST has no marker; the definition starts
+        (* `pub let` (4a): the AST has no marker; the definition starts
            at the PUB token when positions are known, else go by name. *)
         let pub =
           match d, k with

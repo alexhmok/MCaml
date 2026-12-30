@@ -1,0 +1,454 @@
+(* desugar.ml — rewrite surface forms into the core language.
+
+   Runs right after parsing, before alpha. Afterwards the program holds
+   no [Ast.Sugar], no [TypeAlias] and no alias name in any type. Names
+   the rewrites introduce start with `__`; none can capture a name the
+   user wrote unless that name does too.
+
+     if c then a                 if c then a else ()
+     while c do b done           let rec __while () = if c then (b; __while())
+                                 else () in __while()
+     for i = hi downto lo do..   a counting-up `for` over hi - lo + 1 values,
+                                 with `let i = hi - k` (both ends run)
+     function p -> e | ..        fun (__fn) -> match __fn with ..
+     { r with f = e }            match r with { f = _; g = __u_g } ->
+                                 { f = e; g = __u_g }
+     a @ b                       __append(a, b)
+     r.f a ..                    let f = r.f in f a ..
+     Node (l, v, r)              the constructor's three fields, when its
+                                 declaration has three; patterns likewise
+     let f (x : unit) = ..       let f () = let x = () in ..
+     x |> f a                    f a x
+     a land b, ..                arithmetic for constant shifts and
+                                 2^k - 1 masks, else __land(a, b), ..
+     lnot a                      -1 - a
+
+   The helpers called above come from [prelude], and `option` from
+   [option_decl]; each is added only to a program that uses it, so any
+   other program compiles exactly as before. *)
+
+open Ast
+
+(* Bitwise operators work on 32-bit two's complement. The scoreboard has
+   no such operation, but `/` and `%` are floor division and modulo, so
+   `x / 2` is an arithmetic shift and `x % 2` the lowest bit, negative
+   numbers included. In __land_go, w is the weight of the current bit; it
+   wraps to -2^31 for bit 31 and then to 0, which ends the loop. *)
+let prelude : (string * string list * string) list = [
+  (* name, helpers it needs, source *)
+  "__append", [],
+  "let rec __append a b = match a with [] -> b | h :: t -> h :: __append t b";
+  "__land_go", [],
+  "let rec __land_go (a : int) (b : int) (w : int) (acc : int) : int =
+     if w = 0 || a = 0 || b = 0 then acc
+     else __land_go (a / 2) (b / 2) (w * 2) (acc + w * ((a % 2) * (b % 2)))";
+  "__land", ["__land_go"],
+  "let __land (a : int) (b : int) : int = __land_go a b 1 0";
+  "__lor", ["__land"],
+  "let __lor (a : int) (b : int) : int = a + b - __land a b";
+  "__lxor", ["__land"],
+  "let __lxor (a : int) (b : int) : int = a + b - 2 * __land a b";
+  "__lsl", [],
+  "let rec __lsl (a : int) (n : int) : int =
+     if n <= 0 || a = 0 then a else __lsl (a * 2) (n - 1)";
+  "__asr", [],
+  "let rec __asr (a : int) (n : int) : int =
+     if n <= 0 || a = 0 || a = -1 then a else __asr (a / 2) (n - 1)";
+  "__lsr", ["__asr"],
+  "let rec __lsr (a : int) (n : int) : int =
+     if n <= 0 || a >= 0 then __asr a n
+     else __asr (a / 2 + 1073741824 + 1073741824) (n - 1)";
+]
+
+let option_decl =
+  TypeDecl ("option", ["a"], [("None", []); ("Some", [TParam "a"])])
+
+let bit_name = function
+  | Land -> "land" | Lor -> "lor" | Lxor -> "lxor"
+  | Lsl -> "lsl" | Lsr -> "lsr" | Asr -> "asr"
+
+(* What the user wrote for a prelude function, for error messages. *)
+let source_name (f : string) : string option =
+  if f = "__append" then Some "@"
+  else if List.exists (fun (n, _, _) -> n = f) prelude then
+    Some (String.sub f 2 (String.length f - 2))
+  else None
+
+let error fmt = Printf.ksprintf (fun m -> raise (Typing_core.Error m)) fmt
+
+(* ---- state of one run --------------------------------------------------- *)
+
+type env = {
+  aliases : (string, string list * typ) Hashtbl.t;
+  records : (string, (string * typ) list) Hashtbl.t;  (* by field name *)
+  arity : (string, int) Hashtbl.t;                    (* every type name *)
+  fields : (string, int) Hashtbl.t;                   (* every constructor *)
+  mutable used : string list;       (* prelude functions *)
+  mutable uses_option : bool;
+}
+
+(* ---- types -------------------------------------------------------------- *)
+
+let rec subst (m : (string * typ) list) (t : typ) : typ =
+  match t with
+  | TParam p -> (match List.assoc_opt p m with Some t -> t | None -> t)
+  | TList t -> TList (subst m t)
+  | TArray t -> TArray (subst m t)
+  | TRef t -> TRef (subst m t)
+  | TArrStatic (t, n) -> TArrStatic (subst m t, n)
+  | TMat (t, a, b) -> TMat (subst m t, a, b)
+  | TTuple ts -> TTuple (List.map (subst m) ts)
+  | TAdt (n, ts) -> TAdt (n, List.map (subst m) ts)
+  | TFun (ps, r) -> TFun (List.map (subst m) ps, subst m r)
+  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> t
+
+(* Expand aliases. [seen] holds the aliases being expanded. A [TVar] is
+   returned as is: its identity is what links a parameter to its type. *)
+let rec expand env ?(seen = []) (t : typ) : typ =
+  let go = expand env ~seen in
+  match t with
+  | TAdt (n, args) ->
+      let args = List.map go args in
+      (match Hashtbl.find_opt env.aliases n with
+       | None ->
+           if n = "option" then env.uses_option <- true;
+           TAdt (n, args)
+       | Some _ when List.mem n seen ->
+           error "type %s is an alias of itself" n
+       | Some (ps, body) ->
+           if List.length ps <> List.length args then
+             error "type %s expects %d type argument(s), got %d" n
+               (List.length ps) (List.length args);
+           subst (List.combine ps args) (expand env ~seen:(n :: seen) body))
+  | TList t -> TList (go t)
+  | TArray t -> TArray (go t)
+  | TRef t -> TRef (go t)
+  | TArrStatic (t, n) -> TArrStatic (go t, n)
+  | TMat (t, a, b) -> TMat (go t, a, b)
+  | TTuple ts -> TTuple (List.map go ts)
+  | TFun (ps, r) -> TFun (List.map go ps, go r)
+  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ | TParam _ -> t
+
+(* ---- bitwise operators -------------------------------------------------- *)
+
+let wrap32 n =
+  let n = n land 0xFFFFFFFF in
+  if n >= 0x80000000 then n - 0x100000000 else n
+
+let fold_bit op a b =
+  let u x = x land 0xFFFFFFFF in
+  match op with
+  | Land -> a land b
+  | Lor -> a lor b
+  | Lxor -> a lxor b
+  | Lsl -> if b <= 0 then a else if b > 31 then 0 else wrap32 (a lsl b)
+  | Asr -> if b <= 0 then a else a asr min b 31
+  | Lsr -> if b <= 0 then a else if b > 31 then 0 else wrap32 (u a lsr b)
+
+(* k when [m] = 2^k - 1, for a modulus 2^k that fits in an int32 *)
+let mask_bits m =
+  let rec go k = if k > 30 then None
+    else if m = (1 lsl k) - 1 then Some k else go (k + 1) in
+  go 0
+
+let use env f =
+  let rec add f =
+    if not (List.mem f env.used) then begin
+      let (_, needs, _) = List.find (fun (n, _, _) -> n = f) prelude in
+      List.iter add needs;
+      env.used <- f :: env.used
+    end in
+  add f
+
+let bit env op a b =
+  let call () =
+    let f = "__" ^ bit_name op in
+    use env f; App (f, [a; b]) in
+  let asr_const n =
+    if n <= 30 then BinOp (Div, a, Int (1 lsl n))
+    else BinOp (Div, BinOp (Div, a, Int (1 lsl 30)), Int 2) in
+  match op, strip_loc a, strip_loc b with
+  | _, Int x, Int y -> Int (fold_bit op (wrap32 x) (wrap32 y))
+  | Land, _, Int m when mask_bits m <> None -> BinOp (Mod, a, Int (m + 1))
+  | Land, Int m, _ when mask_bits m <> None -> BinOp (Mod, b, Int (m + 1))
+  | (Lsl | Lsr), _, Int n when n > 31 -> BinOp (Mult, a, Int 0)
+  | Lsl, _, Int n when n > 0 -> BinOp (Mult, a, Int (wrap32 (1 lsl n)))
+  | Asr, _, Int n when n > 0 -> asr_const n
+  | Lsr, _, Int n when n > 1 -> BinOp (Mod, asr_const n, Int (1 lsl (32 - n)))
+  | _ -> call ()
+
+(* ---- expressions -------------------------------------------------------- *)
+
+let note_ctor env c = if c = "None" || c = "Some" then env.uses_option <- true
+
+let rec pattern env (p : pattern) : pattern =
+  let r = pattern env in
+  match p with
+  | PWild | PVar _ | PInt _ | PNil -> p
+  | PCtor (c, ps) ->
+      note_ctor env c;
+      let ps =
+        match ps, Hashtbl.find_opt env.fields c with
+        | [ PTuple ps ], Some n when n > 1 -> ps
+        | [ PWild ], Some n when n > 1 -> List.init n (fun _ -> PWild)
+        | _ -> ps in
+      PCtor (c, List.map r ps)
+  | PTuple ps -> PTuple (List.map r ps)
+  | POr ps -> POr (List.map r ps)
+  | PRecord fs -> PRecord (List.map (fun (f, p) -> (f, r p)) fs)
+  | PCons (a, b) -> let a = r a in PCons (a, r b)
+  | PAs (p, x) -> PAs (r p, x)
+
+(* A lone parameter of type unit is no parameter: `f ()` passes nothing. *)
+let no_unit_param ps body =
+  match ps with
+  | [ (x, TUnit) ] ->
+      ([], if x = "_" || x = "__unit" then body else Let (x, Unit, body))
+  | _ -> (ps, body)
+
+(* The first name of [fs] that appears twice. *)
+let rec dup = function
+  | [] -> None
+  | x :: rest -> if List.mem x rest then Some x else dup rest
+
+let update env (r : expr) (fs : (string * expr) list) : expr =
+  let f0 = fst (List.hd fs) in
+  let decl =
+    match Hashtbl.find_opt env.records f0 with
+    | Some d -> d
+    | None -> error "unknown record field %s" f0 in
+  List.iter (fun (f, _) ->
+    if not (List.mem_assoc f decl) then
+      error "field %s does not belong to the same record type as %s" f f0) fs;
+  (match dup (List.map fst fs) with
+   | Some f -> error "{ ... with ... } sets field %s twice" f
+   | None -> ());
+  let kept = List.filter (fun (f, _) -> not (List.mem_assoc f fs)) decl in
+  let saved f = "__u_" ^ f in
+  Match (r,
+    [ (PRecord (List.map (fun (f, _) -> (f, PWild)) fs
+                @ List.map (fun (f, _) -> (f, PVar (saved f))) kept),
+       Record (fs @ List.map (fun (f, _) -> (f, Var (saved f))) kept)) ])
+
+let downto_ i hi lo body =
+  let loop hi n = For ("__k", Int 0, n,
+                       Let (i, BinOp (Sub, hi, Var "__k"), body)) in
+  match strip_loc hi, strip_loc lo with
+  | (Int h as hi), Int l -> loop hi (Int (h - l + 1))
+  | _ ->
+      Let ("__hi", hi,
+        Let ("__lo", lo,
+          loop (Var "__hi")
+            (BinOp (Add, BinOp (Sub, Var "__hi", Var "__lo"), Int 1))))
+
+(* Does [e] plainly end in a unit form? A type variable cannot stand for
+   unit, so a function whose return type is left out gets it here. *)
+let rec ends_in_unit (e : expr) : bool =
+  match e with
+  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _
+  | Sugar (IfThen _ | While _ | Downto _) -> true
+  | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) | When (_, e) ->
+      ends_in_unit e
+  | If (_, a, b) -> ends_in_unit a || ends_in_unit b
+  | Match (_, arms) -> List.exists (fun (_, b) -> ends_in_unit b) arms
+  | _ -> false
+
+let return_type env t body =
+  match t with
+  | TVar { contents = None } when ends_in_unit body -> TUnit
+  | t -> expand env t
+
+let rec ex env (e : expr) : expr =
+  let r = ex env in
+  let params = List.map (fun (p, t) -> (p, expand env t)) in
+  let arm (p, b) = let p = pattern env p in (p, r b) in
+  match e with
+  | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
+  | Var x -> note_ctor env x; e
+  | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
+  | Command _ | Unit | Nil -> e
+  | App (f, es) -> note_ctor env f; App (f, List.map r es)
+  | Apply (f, es) ->
+      let es' = List.map r es in
+      (match strip_loc f with
+       | Var c when c <> "" && c.[0] >= 'A' && c.[0] <= 'Z'
+                 && not (String.contains c '.') ->   (* Array.make is a function *)
+           note_ctor env c;
+           (match es' with
+            | [ e ] ->
+                (match strip_loc e, Hashtbl.find_opt env.fields c with
+                 | Tuple es, Some n when n > 1 -> App (c, es)
+                 | _ -> App (c, es'))
+            | _ ->
+                error "constructor %s takes one argument in parentheses: \
+                       write `%s (a, b)`, not `%s a b`" c c c)
+       | Field (a, fld) ->
+           let e = call_field (r a) fld (match es with [Unit] -> [] | _ -> es') in
+           (match f with Loc (l, _) -> Loc (l, e) | _ -> e)
+       | _ -> Apply (r f, es'))
+  | BinOp (op, a, b) -> let a = r a in BinOp (op, a, r b)
+  | Let (x, a, b) -> let a = r a in Let (x, a, r b)
+  | If (c, a, b) -> let c = r c in let a = r a in If (c, a, r b)
+  | Seq (a, b) -> let a = r a in Seq (a, r b)
+  | Array es -> Array (List.map r es)
+  | Index1 (a, i) -> let a = r a in Index1 (a, r i)
+  | IndexSet1 (a, i, v) -> let a = r a in let i = r i in IndexSet1 (a, i, r v)
+  | Ref a -> Ref (r a)
+  | Deref a -> Deref (r a)
+  | RefSet (a, b) -> let a = r a in RefSet (a, r b)
+  | For (i, lo, hi, b) -> let lo = r lo in let hi = r hi in For (i, lo, hi, r b)
+  | Cons (a, b) -> let a = r a in Cons (a, r b)
+  | Region (tr, a) -> Region (tr, r a)
+  | Match (s, arms) -> let s = r s in Match (s, List.map arm arms)
+  | Tuple es -> Tuple (List.map r es)
+  | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
+  | Field (a, f) -> Field (r a, f)
+  | Lambda (ps, b) ->
+      let ps, b = no_unit_param (params ps) b in Lambda (ps, r b)
+  | Closure (f, es) -> Closure (f, List.map r es)
+  | When (g, b) -> let g = r g in When (g, r b)
+  | LetFun (rc, fs, b) ->
+      let fs = List.map (fun (n, ps, t, b) ->
+        let t = return_type env t b in
+        let ps, b = no_unit_param (params ps) b in
+        (n, ps, t, r b)) fs in
+      LetFun (rc, fs, r b)
+  | Sugar s ->
+      (match s with
+       | IfThen (c, a) -> let c = r c in If (c, r a, Unit)
+       | While (c, b) ->
+           let c = r c in
+           let again = App ("__while", []) in
+           LetFun (true,
+             [ ("__while", [], TUnit, If (c, Seq (r b, again), Unit)) ], again)
+       | Downto (i, hi, lo, b) ->
+           let hi = r hi in let lo = r lo in downto_ i hi lo (r b)
+       | Update (a, fs) ->
+           let a = r a in
+           update env a (List.map (fun (f, v) -> (f, r v)) fs)
+       | Function arms ->
+           Lambda ([ ("__fn", TVar (ref None)) ],
+                   Match (Var "__fn", List.map arm arms))
+       | Append (a, b) ->
+           use env "__append";
+           let a = r a in App ("__append", [a; r b])
+       | Bit (op, a, b) -> let a = r a in bit env op a (r b)
+       | Lnot a -> BinOp (Sub, Int (-1), r a)
+       | Pipe (x, f) ->
+           (match strip_loc f with
+            | Apply (g, es) -> r (Apply (g, es @ [x]))
+            | g -> r (Apply (g, [x]))))
+
+and call_field a f es =
+  (* Named after the field for messages, unless an argument
+     means some other [f]. *)
+  let rec mentions e =
+    match strip_loc e with
+    | Var x -> x = f
+    | App (g, es) -> g = f || List.exists mentions es
+    | e -> List.exists mentions (sub_exprs e) in
+  let g = if List.exists mentions es then "__" ^ f else f in
+  Let (g, Field (a, f), App (g, es))
+
+(* ---- definitions -------------------------------------------------------- *)
+
+let rec def env (d : def) : def =
+  let ty = expand env in
+  match d with
+  | Val (n, e) -> Val (n, ex env e)
+  | Fun (n, ps, t, b) ->
+      Srcloc.at_name n @@ fun () ->
+      let ps, b = no_unit_param (List.map (fun (p, t) -> (p, ty t)) ps) b in
+      Fun (n, ps, return_type env t b, ex env b)
+  | TypeDecl (n, ps, cs) ->
+      Srcloc.at_name n @@ fun () ->
+      TypeDecl (n, ps, List.map (fun (c, ts) -> (c, List.map ty ts)) cs)
+  | RecordDecl (n, fs) ->
+      Srcloc.at_name n @@ fun () ->
+      RecordDecl (n, List.map (fun (f, t) -> (f, ty t)) fs)
+  | TypeAlias (n, ps, t) ->
+      (* Aliases are gone from every other declaration by now; here only
+         check that this one means something, used or not. *)
+      Srcloc.at_name n @@ fun () ->
+      if n = "" || not ((n.[0] >= 'a' && n.[0] <= 'z') || n.[0] = '_') then
+        error "type name '%s' must start with a lowercase letter" n;
+      (match dup ps with
+       | Some p -> error "duplicate type parameter '%s in declaration of %s" p n
+       | None -> ());
+      let rec check = function
+        | TAdt (m, ts) ->
+            (match Hashtbl.find_opt env.arity m with
+             | None -> error "type %s: unknown type '%s'" n m
+             | Some k when k <> List.length ts ->
+                 error "type %s expects %d type argument(s), got %d" m k
+                   (List.length ts)
+             | Some _ -> List.iter check ts)
+        | TParam p ->
+            if not (List.mem p ps) then error "unbound type variable '%s" p
+        | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+            check t
+        | TTuple ts -> List.iter check ts
+        | TFun (ts, r) -> List.iter check (r :: ts)
+        | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> () in
+      check t;
+      ignore (ty (TAdt (n, List.map (fun p -> TParam p) ps)));
+      d
+  | TypeRec ds -> TypeRec (List.map (def env) ds)
+
+let parse_prelude (src : string) : def =
+  match Parser.prog Lexer.read (Lexing.from_string src) with
+  | [d] -> strip_locs_def d
+  | _ -> assert false
+
+let rec without_aliases (ds : def list) : def list =
+  List.concat_map (function
+    | TypeAlias _ -> []
+    | TypeRec ds ->
+        (match without_aliases ds with [] -> [] | ds -> [TypeRec ds])
+    | d -> [d]) ds
+
+(* [each] maps the rewriting over the definitions; the driver passes one
+   that collects the first error of every definition. *)
+let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
+  let env = { aliases = Hashtbl.create 8; records = Hashtbl.create 8;
+              arity = Hashtbl.create 8; fields = Hashtbl.create 16; used = []; uses_option = false } in
+  let own_option = ref false in
+  let rec declare = function
+    | TypeDecl (n, ps, cs) ->
+        Hashtbl.replace env.arity n (List.length ps);
+        List.iter (fun (c, ts) ->
+          Hashtbl.replace env.fields c (List.length ts)) cs;
+        if n = "option"
+           || List.exists (fun (c, _) -> c = "None" || c = "Some") cs then
+          own_option := true
+    | RecordDecl (n, fs) ->
+        Hashtbl.replace env.arity n 0;
+        if n = "option" then own_option := true;
+        List.iter (fun (f, _) -> Hashtbl.replace env.records f fs) fs
+    | TypeAlias (n, ps, t) ->
+        if Hashtbl.mem env.arity n then
+          Srcloc.at_name n (fun () ->
+            error "duplicate type declaration: %s" n);
+        Hashtbl.replace env.arity n (List.length ps);
+        if n = "option" then own_option := true;
+        Hashtbl.replace env.aliases n (ps, t)
+    | TypeRec ds -> List.iter declare ds
+    | Fun _ | Val _ -> () in
+  List.iter declare program;
+  (* A type declared after an alias of the same name. *)
+  let rec clash = function
+    | TypeDecl (n, _, _) | RecordDecl (n, _) when Hashtbl.mem env.aliases n ->
+        Srcloc.at_name n (fun () -> error "duplicate type declaration: %s" n)
+    | TypeRec ds -> List.iter clash ds
+    | _ -> () in
+  List.iter clash program;
+  if not !own_option then Hashtbl.replace env.arity "option" 1;
+  let program = without_aliases (each (def env) program) in
+  let helpers =
+    List.filter_map (fun (n, _, src) ->
+      if List.mem n env.used then Some (parse_prelude src) else None) prelude in
+  List.iter (fun f ->
+    Option.iter (Hashtbl.replace Typing_core.shown_as f) (source_name f))
+    env.used;
+  (if env.uses_option && not !own_option then [option_decl] else [])
+  @ helpers @ program

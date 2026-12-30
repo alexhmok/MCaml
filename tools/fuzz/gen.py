@@ -10,8 +10,11 @@ inside the language's documented limits:
     function only calls functions defined before it). The other recursive
     shapes (fuel recursion, mutual recursion, structural walkers) use
     neither.
+  * `Array.make` arrays are heap values, new at every evaluation, so they
+    appear in every shape.
   * refs are never passed to functions; arrays are passed only as
-    variables; closures never go into data or get returned.
+    variables; closures are not returned, and only lambdas (which call no
+    named function) go into data, so calling one never re-enters anything.
   * every loop and recursion is bounded: fuel / trip-count arguments are
     reduced with `% k` (floor mod, so 0..k-1) at every call site, data
     recursion walks finite generated values.
@@ -25,6 +28,15 @@ from mcast import Node, Func, Program, OPT_CTORS, adt_of
 
 INT_EDGE = [0, 1, -1, 2, 3, 7, 100, -100, 65535, 65536, -65536,
             2147483647, -2147483648, 2147483646, -2147483647, 1 << 20]
+
+
+def is_fn(t):
+    return isinstance(t, tuple) and t[0] == "fn"
+
+
+def kind_of(t):
+    """Env kind of a variable of type t."""
+    return "fn" if is_fn(t) else "val"
 
 
 class Gen:
@@ -75,8 +87,10 @@ class Gen:
                             fts.append("int")
                         elif r < 0.7:
                             fts.append("bool")
-                        elif r < 0.8:
+                        elif r < 0.78:
                             fts.append(("tup", ("int", "int")))
+                        elif r < 0.86:
+                            fts.append(("fn", self.pick([1, 1, 2])))
                         elif i > 0 and not (rec_used and r < 0.9):
                             fts.append(("adt", name))
                             rec_used = True
@@ -90,7 +104,8 @@ class Gen:
         p.use_opt = self.chance(0.4)
         if self.chance(0.5):
             name = self.fresh("r")
-            fs = [(self.fresh("fd"), self.pick(["int", "int", "bool"]))
+            fs = [(self.fresh("fd"),
+                   self.pick(["int", "int", "bool", ("fn", 1), ("fn", 2)]))
                   for _ in range(self.rng.randint(2, 3))]
             p.recs.append((name, fs))
         for _ in range(self.rng.randint(0, 2)):
@@ -107,6 +122,8 @@ class Gen:
             ts.append(("opt",))
         ts += [("rec", n) for n, _ in self.p.recs]
         ts += [("tup", ("int", "int")), ("tup", ("int", "bool", "int"))]
+        if self.chance(0.3):
+            ts.append(("tup", (("fn", 1), "int")))
         return ts
 
     # --- function table ----------------------------------------------------
@@ -172,7 +189,7 @@ class Gen:
                 if ft == t:
                     rec_calls.append(Node("call", "int", (name,), [Node("var", t, (v,))]))
                 else:
-                    sub.env.append((v, ft, "val"))
+                    sub.env.append((v, ft, kind_of(ft)))
             body = sub.expr("int", 2)
             for rc in rec_calls:
                 body = Node("bin", "int", (self.pick(["+", "-", "*"]),), [body, rc])
@@ -460,6 +477,8 @@ class Ctx:
             m = self.match(t, d)
             if m is not None:
                 return m
+        if r >= 0.97 and not self.in_lambda:
+            return self.letheap(t, d)
         if r < 0.31 and self.state and not self.in_lambda:
             return self.letstate(t, d)
         if r < 0.33 and not self.in_lambda:
@@ -487,6 +506,8 @@ class Ctx:
                         [self.expr(ft, d - 1) for _, ft in order])
         if t[0] == "tup":
             return Node("tuple", t, (), [self.expr(x, d - 1) for x in t[1]])
+        if is_fn(t):
+            return self.stored_fn(t, d)
         return self.leaf(t)
 
     def selfcall_node(self, d):
@@ -547,9 +568,23 @@ class Ctx:
             return Node("record", t, [fn for fn, _ in fs], [self.leaf(ft) for _, ft in fs])
         if t[0] == "tup":
             return Node("tuple", t, (), [self.leaf(x) for x in t[1]])
-        if t[0] == "fn":
-            return self.fn_value(t, 0)
+        if is_fn(t):
+            return self.stored_fn(t, 0)
         raise ValueError(t)
+
+    def safe_fns(self, t=None):
+        """Function variables that hold lambdas: not our own parameters,
+        which may be partial applications of a named function."""
+        own = {pn for pn, _ in self.f.params}
+        return [(n, tt) for n, tt, k in self.env
+                if k == "fn" and n not in own and t in (None, tt)]
+
+    def stored_fn(self, t, d):
+        """A function to put into data."""
+        opts = self.safe_fns(t)
+        if opts and self.g.chance(0.4):
+            return Node("var", t, (self.g.pick(opts)[0],))
+        return self.lambda_(t, d)
 
     def ctor(self, t, d):
         g = self.g
@@ -561,7 +596,8 @@ class Ctx:
                                        for ft in fts])
 
     def arrays(self):
-        return [(n, t) for n, t, k in self.env if k == "arr" and t[0] == "arr"] + \
+        return [(n, t) for n, t, k in self.env
+                if k == "heap" or k == "arr" and t[0] == "arr"] + \
                [(n, ("arr", len(v))) for n, v in self.g.p.globals]
 
     def mats(self):
@@ -581,6 +617,8 @@ class Ctx:
 
     def aread(self, arr, d):
         n, t = arr
+        if self.g.chance(0.1):
+            return Node("alen", "int", (n,))
         return Node("aget", "int", (n,), [self.index(t[1], d - 1)])
 
     def int_expr(self, d):
@@ -612,9 +650,17 @@ class Ctx:
             if fns:
                 n, t = g.pick(fns)
                 return Node("callv", "int", (n,), [self.expr("int", d - 1) for _ in range(t[1])])
-        if r < 0.71:
+        if r < 0.72:
+            cs = [(n, t, fn, ft) for n, t, k in self.env
+                  if k == "val" and isinstance(t, tuple) and t[0] == "rec"
+                  for fn, ft in g.p.rec(t[1]) if is_fn(ft)]
+            if cs:
+                n, t, fn, ft = g.pick(cs)
+                return Node("callf", "int", (fn,), [Node("var", t, (n,))] + [
+                    self.expr("int", d - 1) for _ in range(ft[1])])
+        if r < 0.75:
             return Node("conv", "int", ("to_int",), [self.expr("float", d - 1)])
-        if r < 0.74:
+        if r < 0.78:
             recs = [(n, t) for n, t, k in self.env if k == "val" and isinstance(t, tuple) and t[0] == "rec"]
             ints = [(n, t, fn) for n, t in recs for fn, ft in g.p.rec(t[1]) if ft == "int"]
             if ints:
@@ -670,6 +716,22 @@ class Ctx:
             sub2.env.append((fv, ft, "fn"))
             return Node("letfn", t, (fv,), [lam, sub2.expr(t, d - 1)])
         return Node("let", t, (v,), [e1, sub.expr(t, d - 1)])
+
+    def letheap(self, t, d):
+        """`let a = Array.make n x`: a fresh array per evaluation, so also
+        in re-entered functions. Kind "heap": not for arr[..] parameters."""
+        g = self.g
+        v = g.fresh()
+        n = g.pick([1, 2, 3, 5, 8, 17])
+        size = Node("int", "int", (n,))
+        if g.chance(0.4):               # a length only known at run time
+            size = Node("bin", "int", ("+",), [
+                size, Node("bin", "int", ("%",), [self.expr("int", d - 1),
+                                                   Node("int", "int", (1,))])])
+        init = self.expr("int", d - 1)
+        sub = self.child()
+        sub.env.append((v, ("arr", n), "heap"))
+        return Node("letheap", t, (v,), [size, init, sub.body(t, d - 1)])
 
     def letstate(self, t, d):
         g = self.g
@@ -765,9 +827,10 @@ class Ctx:
         sub = self.child()
         sub.in_lambda = True
         sub.selfcall = None
-        # only immutable int/bool captures (plus the lambda's own params)
+        # only immutable int/bool/lambda captures (plus the lambda's own params)
         sub.env = [(n, tt, k) for n, tt, k in self.env
                    if k in ("val", "loop") and tt in ("int", "bool")]
+        sub.env += [(n, tt, "fn") for n, tt in self.safe_fns()]
         sub.env += [(p, "int", "val") for p in ps]
         sub.ranges = {}
         return Node("lam", t, ps, [sub.expr("int", min(d, 2))])
@@ -793,7 +856,7 @@ class Ctx:
         def arm(pat, binds):
             sub = self.child()
             for bn, bt in binds:
-                sub.env.append((bn, bt, "val"))
+                sub.env.append((bn, bt, kind_of(bt)))
             pats.append(pat)
             bodies.append(sub.expr(t, d - 1))
 

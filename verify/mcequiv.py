@@ -227,6 +227,7 @@ def witness(refdir: str, canddir: str, fn: str, names: list, assign: dict,
 
 
 _CALL = re.compile(r"function mcaml:([\w/.-]+)")
+_MACRO_CALL = re.compile(r"function mcaml:([\w/.-]+)\$\(")
 CACHE = os.path.join(HERE, ".cache")
 
 
@@ -251,7 +252,17 @@ def reachable(dirs: list[str], fn: str) -> dict[str, bytes | None]:
         b = next((x for x in (_read(d, f) for d in dirs) if x is not None), None)
         out[f] = b
         if b is not None:
-            todo.extend(_CALL.findall(b.decode("utf-8", "replace")))
+            text = b.decode("utf-8", "replace")
+            todo.extend(_CALL.findall(text))
+            # `function mcaml:apply_dispatch_$(code)`: any file so named.
+            for base in _MACRO_CALL.findall(text):
+                for d in dirs:
+                    where, stem = os.path.split(os.path.join(d, base))
+                    if stem and os.path.isdir(where):
+                        todo.extend(
+                            os.path.relpath(os.path.join(where, n), d)[:-11]
+                            for n in sorted(os.listdir(where))
+                            if n.startswith(stem) and n.endswith(".mcfunction"))
     return out
 
 

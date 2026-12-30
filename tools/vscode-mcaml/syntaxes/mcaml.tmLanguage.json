@@ -36,14 +36,14 @@
       ]
     },
     "type-def": {
-      "match": "\\b(type)\\s+([a-z_][a-zA-Z0-9_]*)",
+      "match": "\\b(type|and)\\s+([a-z_][a-zA-Z0-9_]*)",
       "captures": {
         "1": { "name": "keyword.other.mcaml" },
         "2": { "name": "entity.name.type.mcaml" }
       }
     },
     "function-def": {
-      "match": "\\b(fun)\\s+([a-z_][a-zA-Z0-9_]*)",
+      "match": "\\b(let|let\\s+rec|and)\\s+(?!rec\\b)([a-z_][a-zA-Z0-9_]*)(?=\\s+[a-z_(])",
       "captures": {
         "1": { "name": "keyword.other.mcaml" },
         "2": { "name": "entity.name.function.mcaml" }
@@ -53,11 +53,11 @@
       "patterns": [
         {
           "name": "keyword.control.mcaml",
-          "match": "\\b(if|then|else|match|with|for|to|do|done)\\b"
+          "match": "\\b(if|then|else|match|with|when|function|for|while|to|downto|do|done|begin|end)\\b"
         },
         {
           "name": "keyword.other.mcaml",
-          "match": "\\b(let|in|fun|pub|val|ref|type|of|region)\\b"
+          "match": "\\b(let|rec|and|in|as|fun|pub|val|ref|type|of|region|land|lor|lxor|lsl|lsr|asr|lnot)\\b"
         },
         {
           "name": "keyword.other.command.mcaml",
@@ -67,7 +67,7 @@
     },
     "type": {
       "name": "support.type.mcaml",
-      "match": "\\b(int|float|bool|unit|sel|pos|arr|mat|list|darr)\\b"
+      "match": "\\b(int|float|bool|unit|sel|pos|arr|mat|list|array)\\b"
     },
     "tyvar": {
       "name": "support.type.type-variable.mcaml",

@@ -12,32 +12,32 @@
    load tag for real Minecraft.
 
    Expected $ret values:
-     test_read        ->  30    (lut[2] on [10,20,30,40,50])
+     test_read        ->  30    (lut.(2) on [10,20,30,40,50])
      test_sum         -> 150    (Σ lut = 10+20+30+40+50)
-     test_helper      ->  90    (helper reads lut[3] + lut[4] = 40+50)
-     test_float_lut   -> 196608 (flut[1] + flut[2] = 1.0 + 2.0 = 3.0 Q16.16)
-     test_static_idx  ->  40    (lut[3], index is a constant literal) *)
+     test_helper      ->  90    (helper reads lut.(3) + lut.(4) = 40+50)
+     test_float_lut   -> 196608 (flut.(1) + flut.(2) = 1.0 + 2.0 = 3.0 Q16.16)
+     test_static_idx  ->  40    (lut.(3), index is a constant literal) *)
 
-val lut = [| 10; 20; 30; 40; 50 |]
+let lut = [| 10; 20; 30; 40; 50 |]
 
-val flut = [| 0.5; 1.0; 2.0; 4.0 |]
+let flut = [| 0.5; 1.0; 2.0; 4.0 |]
 
-fun test_read () : int = lut[2]
+let test_read () : int = lut.(2)
 
-fun test_sum () : int =
+let test_sum () : int =
   let acc = ref 0 in
   for i = 0 to 5 do
-    acc := !acc + lut[i]
+    acc := !acc + lut.(i)
   done;
   !acc
 
-fun helper (j: int) : int = lut[j] + lut[j + 1]
+let helper (j : int) : int = lut.(j) + lut.(j + 1)
 
-fun test_helper () : int = helper(3)
+let test_helper () : int = helper 3
 
-fun test_float_lut () : float =
-  let a = flut[1] in
-  let b = flut[2] in
+let test_float_lut () : float =
+  let a = flut.(1) in
+  let b = flut.(2) in
   a +. b
 
-fun test_static_idx () : int = lut[3]
+let test_static_idx () : int = lut.(3)

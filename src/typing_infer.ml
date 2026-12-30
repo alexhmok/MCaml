@@ -8,31 +8,41 @@ open Typing_unify
 open Typing_patterns
 
 (* Match phase 2 (see the [Match] arm in [infer]) — redundancy: arm k
-   must match some value arms 0..k-1 miss. [rows] is the arm patterns
-   as one-column Maranget rows. *)
-let check_match_redundancy (tscrut : typ) (rows : pattern list list) : unit =
+   must match some value the unguarded arms 0..k-1 miss, and so must
+   each alternative of an or-pattern. [arms]: pattern, has a guard. *)
+let check_match_redundancy (tscrut : typ) (arms : (pattern * bool) list)
+    : unit =
   ignore
-    (List.fold_left (fun (i, prev) row ->
-       (match row with
-        | [p] ->
-            (match useful [tscrut] (List.rev prev) row with
-             | Some _ -> ()
-             | None ->
-                 raise (Error (Printf.sprintf
-                   "match arm %d (%s) is unreachable — the arms \
-                    before it already match everything it matches"
-                   (i + 1) (string_of_pattern p))))
-        | _ -> ());
-       (i + 1, row :: prev)) (0, []) rows)
+    (List.fold_left (fun (i, prev) (p, guarded) ->
+       let rows = matrix_rows p in
+       let seen =
+         List.fold_left (fun seen row ->
+           match useful [tscrut] (List.rev seen) row with
+           | Some _ -> row :: seen
+           | None when List.length rows = 1 ->
+               raise (Error (Printf.sprintf
+                 "match arm %d (%s) is unreachable — the arms \
+                  before it already match everything it matches"
+                 (i + 1) (string_of_pattern p)))
+           | None ->
+               raise (Error (Printf.sprintf
+                 "in match arm %d, the alternative %s is unreachable — \
+                  what comes before it already matches everything it matches"
+                 (i + 1) (string_of_pattern (List.hd row))))) prev rows in
+       (* A guard may fail, so its arm hides nothing below it. *)
+       (i + 1, if guarded then prev else seen)) (0, []) arms)
 
 (* Match phase 3 — exhaustiveness: a wildcard useful against all arms
    means some value falls through — report a concrete witness. *)
-let check_match_exhaustive (tscrut : typ) (rows : pattern list list) : unit =
+let check_match_exhaustive ~(guards : bool) (tscrut : typ)
+    (rows : pattern list list) : unit =
   match useful [tscrut] rows [PWild] with
   | Some (w :: _) ->
       raise (Error (Printf.sprintf
-        "match is not exhaustive — example of an unmatched value: %s"
-        (string_of_pattern w)))
+        "match is not exhaustive — example of an unmatched value: %s%s"
+        (string_of_pattern w)
+        (if guards then " (an arm with `when` does not count: its guard \
+                         may be false)" else "")))
   | Some [] ->
       raise (Error "match is not exhaustive")
   | None -> ()
@@ -47,9 +57,23 @@ let is_builtin_app (f : string) (args : expr list) : bool =
   match f, args with
   | "is_nil", [_] | "to_float", [_] | "to_int", [_]
   | "raw_of_float", [_] | "float_of_raw", [_]
-  | "array_make", [_; _] | "array_get", [_; _] | "array_set", [_; _; _]
+  | "Array.make", [_; _] | "Array.get", [_; _] | "Array.set", [_; _; _]
+  | "Array.length", [_]
   | "head", [_] | "tail", [_] -> true
   | _ -> false
+
+(* [ret], the return type of [f], is that of its body. [unify] never lets
+   a variable stand for unit, but a local function's or lambda's own open
+   return type may be it: that is what an annotation would say. *)
+let unify_ret f ret tbody =
+  match resolve ret, resolve tbody with
+  | TVar r, TUnit when Hashtbl.mem shown_as f || Hashtbl.mem lambda_parent f ->
+      set_tvar r (Some TUnit)
+  | _ -> unify ret tbody
+
+let return_mismatch f ret tbody =
+  Printf.sprintf "fun %s: declared return type %s does not match body type %s"
+    (shown f) (string_of_typ ret) (string_of_typ tbody)
 
 (* Phase E: [infer] is unification-based. The env maps name -> scheme
    (§13.10 decision 2); a public wrapper below restores the historical
@@ -166,7 +190,9 @@ let rec infer env e =
       (* E3: syntactic values generalize (§13.10 decision 3); expansive
          RHSes — `ref e` above all — stay monomorphic. *)
       let s1 = if is_value e1 then generalize env x t1 else mono t1 in
-      !on_bind x t1;
+      bound x t1;
+      List.iter (fun t -> try unify t t1 with Unify_fail _ -> ())
+        (Hashtbl.find_all borrowed_refs x);
       infer ((x, s1) :: env) e2
 
   | If (cond, e1, e2) ->
@@ -242,6 +268,16 @@ let rec infer env e =
              unify_at env a pt (Printf.sprintf
                "App %s: argument type mismatch" (Srcloc.user_var f))) args ps;
            r
+       | TArray _ | TArrStatic _ | TMat _
+         when List.exists (fun a -> match strip_loc a with
+           | Cons _ -> true | _ -> false) args ->
+           raise (Error (Printf.sprintf
+             "'%s' is an array: an element is written %s.(i), and m.(i).(j) \
+              in a matrix" (Srcloc.user_var f) (Srcloc.user_var f)))
+       | other when Hashtbl.mem shown_as f ->
+           raise (Error (Printf.sprintf
+             "too many arguments: %s has type %s, which is not a function"
+             (shown f) (string_of_typ other)))
        | other ->
            raise (Error (Printf.sprintf
              "'%s' is not a function, it has type %s, so it cannot be \
@@ -285,7 +321,7 @@ let rec infer env e =
            let arg_types = List.map (infer env) args in
            if List.length arg_types <> List.length param_types then
              raise (Error (Printf.sprintf
-               "App %s: expected %d args, got %d" f
+               "App %s: expected %d args, got %d" (shown f)
                (List.length param_types) (List.length arg_types)));
            List.iter2 (fun (arg, at) pt ->
              try unify at pt
@@ -293,9 +329,17 @@ let rec infer env e =
                (* Legacy prefix preserved; the unify pair is appended
                   for E8 diagnostic quality. *)
                at_expr arg (fun () -> raise (Error (Printf.sprintf
-                 "App %s: arg type mismatch (cannot unify %s with %s)"
-                 f (string_of_typ a) (string_of_typ b))))
+                 "App %s: arg type mismatch (cannot unify %s with %s)%s"
+                 (shown f) (string_of_typ a) (string_of_typ b)
+                 (match a, param_types with
+                  | TTuple ts, _ :: _ :: _
+                    when List.length ts = List.length param_types ->
+                      Printf.sprintf
+                        ": %s takes %d arguments, written `%s a b`; `(a, b)` \
+                         is one tuple" (shown f) (List.length ts) (shown f)
+                  | _ -> ""))))
            ) (List.combine args arg_types) param_types;
+           type_pending f;
            ret_type
        | None when !sigs_complete && not (List.mem_assoc f env) ->
            (* Every top-level function is registered by now, and [f]
@@ -304,9 +348,9 @@ let rec infer env e =
               admits exactly their legal ones). *)
            let builtin_arity = function
              | "is_nil" | "to_float" | "to_int" | "raw_of_float"
-             | "float_of_raw" | "head" | "tail" -> Some 1
-             | "array_make" | "array_get" -> Some 2
-             | "array_set" -> Some 3
+             | "float_of_raw" | "head" | "tail" | "Array.length" -> Some 1
+             | "Array.make" | "Array.get" -> Some 2
+             | "Array.set" -> Some 3
              | _ -> None
            in
            (match builtin_arity f with
@@ -373,48 +417,14 @@ let rec infer env e =
                raise (Error "Array elements must all be int or all be arrays of int with matching length"))
 
   | Index1 (e, i) ->
-      (* No TVar arm: a static array type can't be inferred (its length
-         is compile-time data), so the base must be annotation-concrete
-         — same posture as array_get above. *)
-      let t =
-        match resolve (infer env e) with
-        | TArrStatic (t, _) -> t
-        | _ -> at_expr e (fun () -> raise (Error "a[i] requires an array"))
-      in
+      let t = element env e in
       unify_at env i TInt "array index must be int";
       t
 
-  | Index2 (e, i, j) ->
-      let t =
-        match resolve (infer env e) with
-        | TMat (t, _, _) -> t
-        | _ -> at_expr e (fun () -> raise (Error "m[i, j] requires a matrix"))
-      in
+  | IndexSet1 (e, i, v) ->
+      let t = element env e in
       unify_at env i TInt "array index must be int";
-      unify_at env j TInt "array index must be int";
-      t
-
-  | IndexSet1 (base, idx, v) ->
-      let t =
-        match resolve (infer env base) with
-        | TArrStatic (t, _) -> t
-        | _ -> at_expr base (fun () -> raise (Error "a[i] := v requires an array"))
-      in
-      unify_at env idx TInt "array index must be int";
-      unify_at env v t
-        "a[i] := v: value type does not match element type";
-      TUnit
-
-  | IndexSet2 (base, i, j, v) ->
-      let t =
-        match resolve (infer env base) with
-        | TMat (t, _, _) -> t
-        | _ -> at_expr base (fun () -> raise (Error "m[i, j] := v requires a matrix"))
-      in
-      unify_at env i TInt "array index must be int";
-      unify_at env j TInt "array index must be int";
-      unify_at env v t
-        "m[i, j] := v: value type does not match element type";
+      unify_at env v t "a.(i) <- v: value type does not match element type";
       TUnit
 
   | Unit -> TUnit
@@ -562,7 +572,27 @@ let rec infer env e =
               function's parameter and return types."
              cap_desc fname))
         caps cap_types;
+      type_pending fname;
       TFun (own_types, ret_type)
+
+  | When (guard, body) ->
+      unify_at env guard TBool "a `when` guard must be bool";
+      infer env body
+
+  (* Only for_lift's oracle sees one: typing proper runs after local
+     functions were lifted. Monomorphic, like the lifted form. *)
+  | LetFun (_, fs, e2) ->
+      let env' =
+        List.fold_left (fun acc (n, ps, ret, _) ->
+          (n, mono (TFun (List.map snd ps, ret))) :: acc) env fs in
+      List.iter (fun (_, ps, ret, body) ->
+        let benv =
+          List.fold_left (fun acc (p, t) -> (p, mono t) :: acc) env' ps in
+        unify_msg (infer benv body) ret "local function: return type mismatch")
+        fs;
+      infer env' e2
+
+  | Sugar _ | Apply _ -> raise (Error "internal error: surface syntax reached typing")
 
   | Nil ->
       (* E4b: 'a list — every [] mention gets a fresh element tvar,
@@ -612,7 +642,7 @@ let rec infer env e =
       let arm_tys =
         List.map (fun (p, body) ->
           let binds = check_pattern tscrut p in
-          List.iter (fun (n, t) -> !on_bind n t) binds;
+          List.iter (fun (n, t) -> bound n t) binds;
           infer (List.map (fun (n, t) -> (n, mono t)) binds @ env) body)
           arms
       in
@@ -624,9 +654,14 @@ let rec infer env e =
           ("arm 1", Printf.sprintf "arm %d" (i + 1))) arm_tys;
       (* 2. Redundancy, 3. Exhaustiveness — Maranget usefulness checks,
          extracted above [infer]. *)
-      let rows = List.map (fun (p, _) -> [p]) arms in
-      check_match_redundancy tscrut rows;
-      check_match_exhaustive tscrut rows;
+      let arms =
+        List.map (fun (p, b) ->
+          (p, match b with When _ -> true | _ -> false)) arms in
+      check_match_redundancy tscrut arms;
+      let rows =
+        List.concat_map (fun (p, guarded) ->
+          if guarded then [] else matrix_rows p) arms in
+      check_match_exhaustive ~guards:(List.exists snd arms) tscrut rows;
       t0
 
   | For (i, lo, hi, body) ->
@@ -636,6 +671,18 @@ let rec infer env e =
       let _ = infer env' body in
       (* body may type as anything; for-loops are statements, result is unit *)
       TUnit
+
+(* Type a lifted local function's body, once, when it is first used. *)
+and type_pending f =
+  match Hashtbl.find_opt pending_local f with
+  | None -> ()
+  | Some (params, ret, body, borrowed) ->
+      Hashtbl.remove pending_local f;
+      let env = List.map (fun (n, t) -> (n, mono t)) (borrowed @ params) in
+      let t = infer env body in
+      at_expr body (fun () -> at_expr (tail_expr body) (fun () ->
+        try unify_ret f ret t
+        with Unify_fail _ -> raise (Error (return_mismatch f ret t))))
 
 (* Hard-coded builtin signatures, dispatched from the guarded App arm
    in [infer] via [is_builtin_app] — the two must list the same
@@ -673,37 +720,26 @@ and infer_builtin_app env f args =
       unify_at env a TInt "float_of_raw: arg must be int";
       TFloat
 
-  (* Phase A dyn-array builtins. [array_make] materializes a fresh
-     TArrDyn TInt; [array_get]/[array_set] unify against an
-     already-known TArrDyn arg. The element type is carried on the
-     TArrDyn constructor so future non-int widths come for free. *)
-  | "array_make", [n; v] ->
-      unify_at env n TInt "array_make: length must be int";
+  | "Array.make", [n; v] ->
+      unify_at env n TInt "Array.make: length must be int";
       let tv = infer env v in
-      unify_msg tv TInt "array_make: init value must be int";
-      TArrDyn tv
-  | "array_get", [a; i] ->
-      (* Note: no TVar arm here — unify's tvar_bindable restriction
-         means an unannotated param can never become a darr, so the
-         first arg must already be annotation-concrete (the `darr`
-         keyword), exactly as before Phase E. *)
-      let elt =
-        match resolve (infer env a) with
-        | TArrDyn t -> t
-        | _ -> at_expr a (fun () -> raise (Error "array_get: first arg must be a dynamic array"))
-      in
-      unify_at env i TInt "array_get: index must be int";
-      elt
-  | "array_set", [a; i; v] ->
-      let elt =
-        match resolve (infer env a) with
-        | TArrDyn t -> t
-        | _ -> at_expr a (fun () -> raise (Error "array_set: first arg must be a dynamic array"))
-      in
-      unify_at env i TInt "array_set: index must be int";
-      unify_at env v elt
-        "array_set: value type does not match element type";
-      TUnit
+      (match resolve tv with
+       | TVar _ -> ()
+       | t ->
+           Option.iter (fun kind ->
+             at_expr v (fun () -> raise (Error (Printf.sprintf
+               "Array.make: an array cannot hold a %s" kind))))
+             (tvar_bindable t));
+      TArray tv
+  | "Array.get", [a; i] -> infer env (Index1 (a, i))
+  | "Array.set", [a; i; v] -> infer env (IndexSet1 (a, i, v))
+  | "Array.length", [a] ->
+      (match resolve (infer env a) with
+       | TArrStatic _ | TMat _ -> ()
+       | t -> at_expr a (fun () ->
+           unify_msg t (TArray (fresh_tvar ()))
+             "Array.length: argument must be an array"));
+      TInt
   | "head", [arg] ->
       let elem = fresh_tvar () in
       unify_at env arg (TList elem) "head: arg must be a list";
@@ -716,6 +752,36 @@ and infer_builtin_app env f args =
       (* unreachable: the App arm's [is_builtin_app] guard admits
          exactly the pairs above *)
       assert false
+
+(* The element type of [e] in `e.(i)`. A matrix is only indexed twice, by
+   name: `m.(i).(j)`. *)
+and element env e =
+  let matrix =
+    match strip_loc e with
+    | Index1 (m, i) ->
+        (match strip_loc m with
+         | Var _ ->
+             (match resolve (infer env m) with
+              | TMat (t, _, _) -> Some (t, i)
+              | _ -> None)
+         | _ -> None)
+    | _ -> None in
+  match matrix with
+  | Some (t, i) ->
+      let ti = infer env i in
+      at_expr i (fun () -> unify_msg ti TInt "array index must be int");
+      t
+  | None ->
+      match resolve (infer env e) with
+      | TArrStatic (t, _) | TArray t -> t
+      | TMat _ ->
+          at_expr e (fun () -> raise (Error
+            "a matrix element is m.(i).(j); a row on its own is not a value"))
+      | t ->
+          let elt = fresh_tvar () in
+          at_expr e (fun () ->
+            unify_msg t (TArray elt) "a.(i) requires an array");
+          elt
 
 (* Public wrapper: the historical signature. main.ml and for_lift pass
    (string * typ) list envs; schemes are internal to this module
@@ -761,10 +827,10 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
       Srcloc.at_name name (fun () ->
         at_expr body (fun () -> at_expr (tail_expr body) f)) in
     at_body (fun () ->
-      try unify ret tbody
+      try unify_ret name ret tbody
       with Unify_fail _ ->
         match Hashtbl.find_opt lambda_parent name with
-        | Some _ ->
+        | Some _ when not (Hashtbl.mem shown_as name) ->
             (* A lambda declares no return type: the expected one comes
                from where the lambda is used (e.g. a HOF parameter
                called as a condition). *)
@@ -773,10 +839,7 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
                function returning %s is expected"
               (Srcloc.user_fun name) (string_of_typ tbody)
               (string_of_typ ret)))
-        | None ->
-            raise (Error (Printf.sprintf
-              "fun %s: declared return type %s does not match body type %s"
-              name (string_of_typ ret) (string_of_typ tbody))))
+        | _ -> raise (Error (return_mismatch name ret tbody)))
   in
   (* Trail every tvar write so a failure can be rolled back (below). *)
   let mark = !trail in
@@ -791,7 +854,7 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
          parent's quantified tvars (e.g. a captured HOF param becomes
          'e -> 'd), moving the polymorphism onto tvars the old scheme
          does not list. Re-generalize each enclosing def that has a
-         scheme (2a review: `fun ap2 (f, x) = let g = fun (u) -> f(u)
+         scheme (2a review: `let ap2 f x = let g = fun u -> f u
          in g(x)` used at int and at bool). *)
       let rec regen n =
         match Hashtbl.find_opt lambda_parent n with
@@ -855,7 +918,7 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
       unlink ret;
       let rec annotated = function
         | TVar _ -> false
-        | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
             annotated t
         | TTuple ts | TAdt (_, ts) -> List.for_all annotated ts
         | TFun (ps, r) -> List.for_all annotated (r :: ps)

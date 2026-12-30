@@ -114,7 +114,7 @@ def main() -> int:
               f"done={w.scores.get('$async_done')} ret={w.scores.get('$ret')}")
         check("async_sum", t.tick >= 1, "never yielded")
 
-        # stress_test S8: stress_loop(1..5000) with a darr through TCO.
+        # stress_test S8: stress_loop(1..5000) with a array through TCO.
         d = build("stress", ["lib/math.mcaml",
                              "scripts/tests/stress_test.mcaml"])
 
@@ -213,20 +213,20 @@ def generated():
     commands that ran, so a dropped tail shows even if $ret survives."""
     def adds(k):
         return ";\n".join(['    cmd! "scoreboard players add $n vars 1"'] * k)
-    yield ("guarded", "fun big (x : int) : int =\n  let r = ref 0 in\n"
+    yield ("guarded", "let big (x : int) : int =\n  let r = ref 0 in\n"
            "  if x > 0 then (if x > 1 then (\n" + adds(36000) +
            ";\n    r := 1) else r := 2) else r := 3;\n  !r\n",
            "big", 5, 1, 36000)
-    lets = "".join(f"  let a{i} = step({'x' if i == 0 else f'a{i-1}'}) in\n"
+    lets = "".join(f"  let a{i} = step {'x' if i == 0 else f'a{i-1}'} in\n"
                    for i in range(80))
-    yield ("calls", "fun step (x : int) : int =\n  if x > 0 then (\n"
+    yield ("calls", "let step (x : int) : int =\n  if x > 0 then (\n"
            + adds(600) + ";\n    x + 1) else 7\n"
-           "fun many (x : int) : int =\n" + lets + "  a79 * 2 + a3 + x\n",
+           "let many (x : int) : int =\n" + lets + "  a79 * 2 + a3 + x\n",
            "many", 5, 184, 48000)
-    yield ("heavy_loop", "fun heavy (i : int, m : int, acc : int) : int =\n"
+    yield ("heavy_loop", "let rec heavy (i : int) (m : int) (acc : int) : int =\n"
            "  if i >= m then acc else (\n" + adds(9000) +
-           ";\n    heavy(i + 1, m, acc + i))\n"
-           "fun hv (m : int) : int = heavy(0, m, 0) + 1\n",
+           ";\n    heavy (i + 1) m (acc + i))\n"
+           "let hv (m : int) : int = heavy 0 m 0 + 1\n",
            "hv", 9, 37, 81000)
 
 

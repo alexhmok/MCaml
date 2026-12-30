@@ -3,6 +3,8 @@
 
 type token = 
   | WITH
+  | WHILE
+  | WHEN
   | VAL
   | T_UNIT
   | T_SEL
@@ -11,8 +13,8 @@ type token =
   | T_LIST
   | T_INT
   | T_FLOAT
-  | T_DARR
   | T_BOOL
+  | T_ARRAY
   | T_ARR
   | TYVAR of (string)
   | TYPE
@@ -23,11 +25,13 @@ type token =
   | TILDE
   | THEN
   | STRING of (string)
+  | SHIFTOP of (Ast.bitop)
   | SEMICOLON
   | SELECTOR of (string)
   | RPAREN
   | REGION
   | REF
+  | REC
   | RBRACK
   | RBRACE
   | RBAR
@@ -44,24 +48,29 @@ type token =
   | MATCH
   | LT
   | LPAREN
+  | LNOT
   | LET
   | LEQ
   | LBRACK
   | LBRACE
   | LBAR
+  | LARROW
   | INT of (int)
   | IN
   | IF
   | ID of (string)
   | GT
   | GEQ
+  | FUNCTION
   | FUN
   | FOR
   | FLOAT of (float)
   | FALSE
   | EQUAL
   | EOF
+  | END
   | ELSE
+  | DOWNTO
   | DOT
   | DONE
   | DO
@@ -73,11 +82,16 @@ type token =
   | COLEQ
   | CMD
   | CARET
+  | BITOP of (Ast.bitop)
   | BELOW_SEMI
   | BELOW_BAR
+  | BEGIN
   | BAR
   | BANG
+  | AT
+  | AS
   | ARROW
+  | ANDKW
   | AND
 
 (* This exception is raised by the monolithic API functions. *)

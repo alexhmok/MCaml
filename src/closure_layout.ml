@@ -23,13 +23,8 @@
    [IClosureMake]'s fname is guaranteed to be present (this table is
    computed from a superset snapshot), so codegen lookups never fail.
 
-   Also derives the two whole-program constants F5 needs:
-   - [k_max_captured]: the max env-field count across every shape, feeding
-     cost.ml's IApply formula (§13.12 decision 5: "4 + 2 * K_max_captured").
-   - [k_max_apply_args]: the max own-arity (args-at-call-site count)
-     across every shape. Not needed for codegen correctness (each IApply
-     call site already knows its own arg count structurally) but recorded
-     for completeness / future diagnostics (F6). *)
+   Also prices a dispatch ([extra_per_call], [max_overhead]) for the
+   `[closure]` report and cost.ml. *)
 
 type shape = {
   code : int;
@@ -42,15 +37,11 @@ type shape = {
 type t = {
   shapes : (string, shape) Hashtbl.t;   (* fname -> shape *)
   by_code : shape array;                (* code -> shape, sorted by code *)
-  k_max_captured : int;
-  k_max_apply_args : int;
 }
 
 let empty : t = {
   shapes = Hashtbl.create 0;
   by_code = [||];
-  k_max_captured = 0;
-  k_max_apply_args = 0;
 }
 
 let compute (table : (string, Cfg.cfg_func) Hashtbl.t) : t =
@@ -95,13 +86,7 @@ let compute (table : (string, Cfg.cfg_func) Hashtbl.t) : t =
       ) sorted
       |> Array.of_list
     in
-    let k_max_captured =
-      Array.fold_left (fun acc s -> max acc s.n_captured) 0 by_code
-    in
-    let k_max_apply_args =
-      Array.fold_left (fun acc s -> max acc s.n_args) 0 by_code
-    in
-    { shapes; by_code; k_max_captured; k_max_apply_args }
+    { shapes; by_code }
   end
 
 let code_of (t : t) (fname : string) : int =
@@ -113,3 +98,24 @@ let code_of (t : t) (fname : string) : int =
            "internal error: closure_layout: %s has no assigned code — \
             the whole-program table should be a superset of every \
             surviving IClosureMake" fname)
+
+(* Chain cost of dispatching a call to [s], argument copies aside: stage
+   the handle 2, call `apply` 1, copy the cell 1, jump 1 if there is a
+   choice, run the trampoline 1, 2 per capture read back, call the lambda
+   1. Equal to the emitted files' cost (test/test_cost.ml). *)
+let overhead ~shapes s = (if shapes > 1 then 7 else 6) + 2 * s.n_captured
+
+let max_overhead (t : t) : int =
+  let shapes = Array.length t.by_code in
+  Array.fold_left (fun m s -> max m (overhead ~shapes s)) 0 t.by_code
+
+(* How much more a dispatched call of [fname] costs than a direct one,
+   which copies each capture and argument once and makes one call.
+   [live]: the shapes the dispatcher keeps. *)
+let extra_per_call ?(live = fun _ -> true) (t : t) (fname : string)
+  : int option =
+  let kept = List.filter (fun s -> live s.fname) (Array.to_list t.by_code) in
+  Option.map (fun s ->
+    overhead ~shapes:(List.length kept) s + 2 * s.n_args
+    - (s.n_captured + s.n_args + 1))
+    (List.find_opt (fun s -> s.fname = fname) kept)

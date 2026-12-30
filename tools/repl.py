@@ -20,7 +20,7 @@ function `__repl_eval`, the whole accumulated program is recompiled with
     - : int list = <not shown: heap value>
 
 The result type is learned by compiling the expression once as
-`fun __repl_eval () : unit = …`: that either succeeds (unit) or fails
+`let __repl_eval () : unit = …`: that either succeeds (unit) or fails
 with "declared return type unit does not match body type T".
 
 Input continues over several lines while the text so far ends in a
@@ -70,14 +70,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENTRY = "__repl_eval"
 SRC_NAME = "repl.mcaml"
 
-# A top-level definition starts at column 0 with one of these. `fun`
-# needs `NAME (` so that a lambda expression (`fun (x: int) -> …`,
-# `fun x -> …`) is not mistaken for a definition.
-_DEF_START = re.compile(
-    r"^(?:fun\s+[A-Za-z_][A-Za-z0-9_']*\s*\(|val\s|type\s|include\s)")
+# A top-level definition starts at column 0 with one of these. At the
+# prompt, a `let` that an `in` closes is an expression (is_definition).
+_DEF_START = re.compile(r"^(?:let\s|pub\s|type\s|include\s)")
+_LET_WORD = re.compile(r'"(?:\\.|[^"\\])*"|\(\*.*?\*\)|\b(let|in)\b', re.S)
 _NAME = [
-    (re.compile(r"^fun\s+([A-Za-z_][A-Za-z0-9_']*)"), "value"),
-    (re.compile(r"^val\s+([A-Za-z_][A-Za-z0-9_']*)"), "value"),
+    (re.compile(r"^(?:pub\s+)?let\s+(?:rec\s+)?([A-Za-z_][A-Za-z0-9_']*)"),
+     "value"),
     (re.compile(r"^type\s+(?:'[A-Za-z_]\w*\s+|\([^)]*\)\s*)?"
                 r"([A-Za-z_][A-Za-z0-9_']*)"), "type"),
     (re.compile(r"^include\s+\"([^\"]*)\""), "include"),
@@ -107,7 +106,16 @@ def strip_leading_comments(text: str) -> str:
 
 
 def is_definition(text: str) -> bool:
-    return bool(_DEF_START.match(strip_leading_comments(text)))
+    text = strip_leading_comments(text)
+    if not _DEF_START.match(text):
+        return False
+    if text.startswith("let"):
+        depth = 0
+        for m in _LET_WORD.finditer(text):
+            depth += {"let": 1, "in": -1}.get(m.group(1), 0)
+            if depth == 0 and m.group(1):
+                return False
+    return True
 
 
 def split_definitions(text: str) -> list[str]:
@@ -227,7 +235,7 @@ class Repl:
     def wrap(expr: str, ret_type: str | None) -> str:
         # Header on its own line: the expression keeps its line/columns.
         ann = f" : {ret_type}" if ret_type else ""
-        return f"fun {ENTRY} (){ann} =\n{expr}"
+        return f"let {ENTRY} (){ann} =\n{expr}"
 
     def all_defs(self) -> list[Definition]:
         return self.base_defs + self.defs
@@ -279,8 +287,7 @@ class Repl:
             elif d.key[0] == "include":
                 self.say(f"included {d.key[1]}")
             else:
-                kind = strip_leading_comments(d.text).split(None, 1)[0]
-                self.say(f"defined {kind} {d.key[1]}")
+                self.say(f"defined {d.key[1]}")
         return True
 
     def load(self, path: str) -> bool:
@@ -458,7 +465,7 @@ class Repl:
             if self.incomplete(text):
                 continue
             # It parses, but a match / sum type may go on with more
-            # `| …` arms (or indented lines): scripted input peeks at the
+            # `| …` arms, `and` types (or indented lines): scripted input peeks at the
             # next line; at a terminal, a buffer ending in an arm waits
             # for a blank line.
             if tty:
@@ -469,7 +476,8 @@ class Repl:
                 if nxt is not None:
                     ahead.append(nxt)
                     if nxt.strip() and (nxt[0].isspace()
-                                        or nxt.lstrip().startswith("|")):
+                                        or nxt.lstrip().startswith("|")
+                                        or re.match(r"and\b", nxt)):
                         continue
             self.submit(text)
             buf = []

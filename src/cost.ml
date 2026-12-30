@@ -14,20 +14,10 @@
 
 open Cfg
 
-(* Phase F / F5: whole-program constant for the IApply cost formula
-   (§13.12 decision 5: "4 + 2 * K_max_captured"). Set once by main.ml
-   right after closure_layout.ml computes it (which itself runs right
-   after Closure_spec.run, before the Phase 3 loop that consults this
-   module) — every [estimate]/[estimate_block]/[estimate_func] call
-   during Phase 3 then sees the correct value. Stays 0 (the pre-F5
-   placeholder) for any program with no closures at all, matching the
-   old hardcoded constant on every canary. This is the one piece of
-   mutable state in an otherwise pure cost model; a program-wide
-   constant computed once before Phase 3 and read (never rewritten)
-   for the rest of the run is the same shape as [Cfg.o0]/[pass_disabled]
-   already use elsewhere, just local to this module because nothing
-   else needs it. *)
-let k_max_captured = ref 0
+(* What dispatching one closure call costs beyond its argument copies, for
+   the program's most expensive closure: Closure_layout.max_overhead, set
+   once by main.ml before Phase 3. 0 in a program without closures. *)
+let apply_overhead = ref 0
 
 (* The command-chain limit (vanilla's maxCommandChainLength) of the world
    the output will run in: `--chain-limit N` / MCAML_CHAIN_LIMIT, set
@@ -59,6 +49,11 @@ let is_comparison = Codegen_helpers.is_comparison
    - [IArrLitDyn] emits one init line plus two lines per element.
    - [IArrGet] (dynamic) is the canonical 3-command sequence
      (set arg / call macro getter / read $arr_result). *)
+(* Rounds of `array_cell_fill` assumed in a price: one per binary digit of
+   the length, here up to 2^16 elements. *)
+let array_fill_rounds = 16
+let array_make_cost = 10 + 9 * array_fill_rounds
+
 let estimate (i : instr) : int =
   match i with
   | IConst _                    -> 1
@@ -78,15 +73,16 @@ let estimate (i : instr) : int =
   | IArrGet _                   -> 3
   | IArrSetStatic _             -> 1
   | IArrSet _                   -> 3
-  (* Dynamic-heap ops per §5.3–5.5. Sizes for constant-n alloc depend
-     on n (n append lines); this is the conservative per-iteration cost. *)
-  | IHeapAllocConst (_, _, n)   -> 2 + n
-  | IHeapAlloc _                -> 3
-  | IHeapGet _                  -> 5
-  | IHeapSet _                  -> 6
+  (* Arrays. [IArrayMake] adds the builder it calls, which runs once per
+     binary digit of the length: priced for up to 2^16 elements. *)
+  | IArrayConst _               -> 3
+  | IArrayMake _                -> 4 + array_make_cost
+  | IArrayGet _                 -> 4
+  | IArraySet _                 -> 4
+  | IArrayLen _                 -> 3
   (* Phase B cons ops per §5.1–5.2: ICons is the 5-command inline
      sequence; IHead/ITail each lower to 3 commands via a per-field
-     macro helper. *)
+     macro helper (1 or 3 lines when Cell_share shares a copy). *)
   | ICons _                     -> 5
   | IHead _                     -> 3
   | ITail _                     -> 3
@@ -96,12 +92,11 @@ let estimate (i : instr) : int =
   | IAdtAlloc (_, _, args)      -> 3 + List.length args
   | ITagGet _                   -> 3
   | IFieldGet _                 -> 3
-  (* Phase C region brackets. Enter is two score ops (save scratch +
-     objpool). Exit for primitive return is: call region_truncate_<k>
-     helper (1 cmd) + restore two bump counters (2 cmds). Heap returns
+  (* Phase C region brackets. Enter saves the bump
+     counter. Exit for primitive return calls region_truncate_<k>. Heap returns
      add the walker cost but that lands with C5 — primitive-return
      placeholder estimate here is 3 for the exit. *)
-  | IRegionEnter _              -> 2
+  | IRegionEnter _              -> 1
   | IRegionExit _               -> 3
   (* Phase F closure ops (F5). IClosureMake now has a real, exactly-known
      lowering (cmd_closure_make) whenever an instance survives to
@@ -110,17 +105,12 @@ let estimate (i : instr) : int =
      instead of f<k> and a fixed tag. Whether an instance survives at
      all is closure_spec.ml's call (Known instances get rewritten away
      before this model ever runs on them, same as before F5); this arm
-     only prices what's actually left in the block. IApply's decision-5
-     price is "4 + 2 * K_max_captured", a single whole-program constant
-     over every Escaping closure's *capture count* (invisible at an
-     individual IApply site — captures live inside the closure cell,
-     not in this op's own arg list, so args here are ordinary call
-     arguments and must not be conflated with captures). K_max_captured
-     is set once by main.ml (via [k_max_captured] above) right after
-     closure_layout.ml enumerates every surviving Escaping closure
-     shape. *)
+     only prices what's actually left in the block.
+     IApply: two copies per argument (staging, trampoline), the $ret
+     read-back, and the dispatch. Unlike ICall it includes the runtime
+     files it goes through, which no other estimate covers. *)
   | IClosureMake (_, _, caps)    -> 3 + List.length caps
-  | IApply _                     -> 4 + 2 * !k_max_captured
+  | IApply (_, _, args)          -> 2 * List.length args + 1 + !apply_overhead
 
 (* Terminator cost. [TTail] lowers to [len(args)] param renames plus
    one [function mcaml:<f>] dispatch. The other terminators are
@@ -238,19 +228,30 @@ let cmd_cost (c : string) : int =
     subs + calls + tcost
   end
 
+(* [sum_lines weigh lines]: the cost of a file whose line [l] costs
+   [weigh l] when its guards pass. All lines add up, except the branches
+   of the closure dispatcher (`apply_jump`), which end up as one macro line
+   that runs exactly one of them: the dearest counts, without its guard. *)
+let sum_lines (weigh : string -> int) (lines : string list) : int =
+  List.fold_right (fun l rest ->
+    if Codegen_helpers.parse_apply_branch l <> None
+    then max (weigh l - 1) rest
+    else weigh l + rest) lines 0
+
 (* [lines_cost lines]: the lines' chain cost plus, for every call to a
    file in [tbl] that is not in [stop] (files that charge themselves: a
    checkpoint), that file's cost, recursively, once per call. *)
 let cost_table ?(mult = fun _ -> 1) (tbl : (string, string list) Hashtbl.t)
     ~(stop : string -> bool) : string list -> int =
+  let mult g = if g = "array_cell_fill" then array_fill_rounds else mult g in
   let memo = Hashtbl.create 64 and active = Hashtbl.create 16 in
   let rec lines_cost lines =
-    List.fold_left (fun acc l ->
-      acc + cmd_cost l
+    sum_lines (fun l ->
+      cmd_cost l
       + List.fold_left (fun a (g, sch) ->
           if sch || stop g || not (Hashtbl.mem tbl g) then a
           else a + mult g * file g)
-          0 (refs l)) 0 lines
+          0 (refs l)) lines
   and file g =
     match Hashtbl.find_opt memo g with
     | Some v -> v

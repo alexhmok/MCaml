@@ -158,16 +158,7 @@ let check_reserved_names program =
    RHS types, which needs the ctor environment populated. Source
    order means a type must be declared before first use (no
    forward references between type declarations in v1). *)
-let register_type_decls program =
-  List.iter (function
-    | TypeDecl (name, params, ctors) ->
-        Srcloc.at_name name (fun () ->
-          Typing.register_type_decl name params ctors)
-    | RecordDecl (name, fields) ->
-        Srcloc.at_name name (fun () ->
-          Typing.register_record_decl name fields)
-    | _ -> ()
-  ) program
+let register_type_decls = Typing.register_types
 
 (* Phase G: top-level `val`s — see global_vals.ml (shared with the
    language server). *)
@@ -215,7 +206,7 @@ let build_fn_table program
   let fn_order : string list ref = ref [] in
   ignore (per_def_errors (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ -> ()
+    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, _, _, _) ->
         (match Codegen.compile_def_to_cfg def with
          | None -> ()
@@ -281,7 +272,7 @@ let run_whole_program_passes fn_table =
      below is unaffected by this move — that concern is entirely
      about Optimize.run's placement, a different pass. *)
   let closure_layout = Closure_layout.compute fn_table in
-  Cost.k_max_captured := closure_layout.Closure_layout.k_max_captured;
+  Cost.apply_overhead := Closure_layout.max_overhead closure_layout;
 
   (* Deliberately NOT computed post-DCE (a tempting-looking refinement
      that would let a program whose lambdas are all Known emit zero
@@ -357,11 +348,11 @@ let run_dump_hooks fn_table fn_order =
    reaches its own §4.4 end-of-invocation reset (appended
    unconditionally after P's last command, since P — not G, which
    `called_by_other` correctly marks non-public — is the one
-   [is_public_entry] fires for), and wipes `mcaml:scratch`/
+   [is_public_entry] fires for), and wipes
    `mcaml:objpool` while G's scheduled continuation is still
    mid-flight and depends on that exact state next tick. Confirmed
    by direct repro (2026-07-08): a wrapper plain-calling a self-tail
-   darr-loop under a low MCAML_LOOP_ITER_LIMIT gets its heap wiped
+   array loop under a low MCAML_LOOP_ITER_LIMIT gets its heap wiped
    after the loop's FIRST partial run, then crashes resuming the
    scheduled continuation next tick.
 
@@ -414,7 +405,7 @@ let run_dump_hooks fn_table fn_order =
    iff no other non-template function calls it via ICall. The flag
    gates reset emission so static-only programs stay byte-identical
    against the pre-Phase-A baseline — reset is a no-op when no
-   IHeap* ever fires. Returns (any_dyn_heap_use, is_public_entry). *)
+   heap op ever fires. Returns (any_dyn_heap_use, is_public_entry). *)
 let compute_entry_info fn_table closure_layout
   : bool * (string -> bool) =
   let called_by_other : (string, unit) Hashtbl.t = Hashtbl.create 16 in
@@ -425,8 +416,8 @@ let compute_entry_info fn_table closure_layout
         List.iter (fun instr ->
           (match instr with
            | Cfg.ICall (_, f, _) -> Hashtbl.replace called_by_other f ()
-           | Cfg.IHeapAllocConst _ | Cfg.IHeapAlloc _
-           | Cfg.IHeapGet _ | Cfg.IHeapSet _
+           | Cfg.IArrayConst _ | Cfg.IArrayMake _ | Cfg.IArrayGet _
+           | Cfg.IArraySet _ | Cfg.IArrayLen _
            (* Phase B: cons ops also consume dynamic memory (the
               objpool), so a cons-only program still needs the
               end-of-invocation arena reset. *)
@@ -451,7 +442,7 @@ let compute_entry_info fn_table closure_layout
            the `called_by_other` walk above can see. Without this
            exclusion such a helper is (wrongly) treated as an
            orphan public entry and gets the §4.4 reset epilogue
-           appended, wiping mcaml:objpool/scratch mid-invocation
+           appended, wiping mcaml:objpool mid-invocation
            the moment the SAME closure (or any other live heap
            handle) is used again after that call returns. Mirrors
            the existing reasoning for TFun-typed functions never
@@ -493,9 +484,9 @@ let compute_entry_info fn_table closure_layout
         failwith
           (Printf.sprintf
              "in function '%s': region (fun () -> ...) cannot appear \
-              inside a for-loop body or a lambda — put the region \
-              around the whole loop (or the code using the lambda) \
-              instead"
+              inside a loop body, a lambda or a local function — put \
+              the region around the whole loop (or the code using the \
+              lambda) instead"
              (Srcloc.user_fun name))
       else if contains_region && Hashtbl.mem called_by_other name then
         failwith
@@ -508,11 +499,8 @@ let compute_entry_info fn_table closure_layout
     end) fn_table;
   (!any_dyn_heap_use, is_public_entry)
 
-(* Reset block from DYNMEM_PLAN.md §4.4. permheap is intentionally
-   excluded — it persists across invocations by design. *)
+(* Reset block from DYNMEM_PLAN.md §4.4. *)
 let reset_cmds = [
-  "data modify storage mcaml:scratch cells set value []";
-  "scoreboard players set $scratch_next vars 0";
   "data modify storage mcaml:objpool cells set value []";
   "scoreboard players set $objpool_next vars 0";
 ]
@@ -816,7 +804,6 @@ let apply_dispatch_files ?(live : (string -> bool) option) closure_layout
           List.filter (fun s -> is_live s.Closure_layout.fname) shapes
     in
     let codes = List.map (fun s -> s.Closure_layout.code) shapes in
-    let apply_file = ("apply", Codegen_helpers.apply_dispatch_body codes) in
     let trampolines =
       List.map (fun s ->
         (Printf.sprintf "apply_dispatch_%d" s.Closure_layout.code,
@@ -825,7 +812,7 @@ let apply_dispatch_files ?(live : (string -> bool) option) closure_layout
            s.Closure_layout.fname))
         shapes
     in
-    apply_file :: trampolines
+    Codegen_helpers.apply_dispatch_files codes @ trampolines
   end
 
 (* ---- Phase 4/5 post-passes + write ---- *)
@@ -850,7 +837,7 @@ let split_and_guard all_files guarded_funs
   else Tick_guard.run ~guarded:guarded_funs split_files
 
 (* Phase A: dedupe by filename (keep first occurrence). Shared dyn-heap
-   macro helpers (scratch_get, scratch_set, …) are appended by every
+   macro helpers (array_cell_get, cons_head, …) are appended by every
    codegen_cfg.emit call that uses them, so a program with N functions
    touching the dyn heap would otherwise produce N byte-identical
    copies. Existing helper files (_call<N>, <aid>_get) already have
@@ -875,7 +862,7 @@ let write_files out_dir final_files : unit =
 
 (* ---- 4a: entry set ---- *)
 
-(* The entry set: `pub fun` names, then MCAML_ENTRIES / -e names.
+(* The entry set: `pub let` names, then MCAML_ENTRIES / -e names.
    Empty means no dead-function elimination (every function is an
    entry, as before). Each name must be a user-written, directly
    invocable function.
@@ -976,11 +963,15 @@ let () =
     in
     check_reserved_names program;
     let parsed = program in
+    (* Surface forms -> core; may add compiler-supplied functions. *)
+    let program = Desugar.run ~each:per_def_errors program in
     let user_funs =
       List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
-        program
+        parsed
     in
-    Layout.set_user_functions user_funs;
+    Layout.set_user_functions
+      (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
+         program);
     let user_fns = user_funs in
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
@@ -997,7 +988,7 @@ let () =
 
     (* Register global val types before for_lift too: its Let-threading
        oracle (Typing.infer) falls back to TInt on any error, so a
-       `let r = ref g[0]` / `let a = [| g[0] |]` whose RHS reads a global
+       `let r = ref g.(0)` / `let a = [| g.(0) |]` whose RHS reads a global
        was threaded as TInt and the loop helper got an int capture param
        for a ref/array (a spurious "arg type mismatch" type error). *)
     let globals = collect_globals program in
@@ -1014,6 +1005,7 @@ let () =
     Typing.build_sigs program;
 
     type_user_funs program;
+    Region_check.check program;
     let program = zonk_program program in
 
     let fn_table, fn_order = build_fn_table program in
@@ -1071,12 +1063,14 @@ let () =
        annotations, filled in per-function above, are complete). Always
        on; a lambda-free program never populates the report table, so
        this prints nothing. *)
-    Closure_spec.print_report ();
+    let is_live = Option.map (fun l f -> Hashtbl.mem l f) live in
+    Closure_spec.print_report
+      ~extra:(Closure_layout.extra_per_call ?live:is_live closure_layout);
 
     let globals_files = globals_init_files globals in
     let dispatch_files =
       apply_dispatch_files
-        ?live:(Option.map (fun l f -> Hashtbl.mem l f) live)
+        ?live:is_live
         closure_layout
     in
     Layout.register_root globals_files;
@@ -1151,7 +1145,9 @@ let () =
       else final_files
     in
     (* MCAML_NESTED_FILES=1: per-function folders (identity otherwise). *)
-    let final_files = Layout.finalize final_files in
+    let final_files =
+      List.map (fun (f, cmds) -> (f, Codegen_helpers.lower_apply_jump cmds))
+        (Layout.finalize final_files) in
     write_files out_dir final_files;
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)

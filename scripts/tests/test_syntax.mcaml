@@ -1,0 +1,299 @@
+(* test_syntax.mcaml — OCaml surface syntax, local functions and mutually
+   recursive types. Every `t_*` function is an entry point whose result
+   tools/sim_check_syntax.py compares with the value written there. *)
+
+type color = Red | Green | Blue | Custom of int
+type point = { px : int; py : int; pz : int }
+
+(* aliases: of a base type, a parameterized one, an array, a later type *)
+type score = int
+type 'a pair = 'a * 'a
+type grid = arr[int, 4]
+type shade = tint
+type tint = Dark | Light of score
+
+(* mutually recursive: ADT with ADT, record with ADT, alias in the group *)
+type tree = Leaf | Node of forest
+and forest = Empty | Trees of tree * forest
+type folder = { fsize : int; items : item_list }
+and item_list = item list
+and item = File of int | Dir of folder
+
+(* --- guards --- *)
+let sign (x : int) : int = match x with
+  | 0 -> 0
+  | n when n > 0 -> 1
+  | _ -> -1
+let t_guard () : int = sign 5 * 100 + sign 0 * 10 + sign (-7)          (* 99 *)
+
+(* a failed guard goes on to later arms, inside and outside its ctor *)
+let price (c : color) : int = match c with
+  | Custom n when n > 100 -> 1
+  | Red when false -> 2
+  | Custom n when n > 10 -> 3
+  | Custom 7 -> 4
+  | Red -> 5
+  | _ -> 6
+let t_guard_fall () : int =                                             (* 134566 *)
+  price (Custom 101) * 100000 + price (Custom 11) * 10000
+  + price (Custom 7) * 1000 + price Red * 100
+  + price (Custom 8) * 10 + price Blue
+
+let t_guard_effects () : int =                                          (* 312 *)
+  let n = ref 0 in
+  let r = match (1, 2) with
+    | (a, _) when (n := !n + a; false) -> 100
+    | (_, b) when (n := !n + b; b = 2) -> b * 6
+    | _ -> 7 in
+  !n * 100 + r
+
+(* --- or-patterns --- *)
+let small (x : int) : int = match x with
+  | 1 | 2 | 3 -> 10
+  | -1 | 100 -> 20
+  | _ -> 30
+let t_or_int () : int = small 1 + small 3 + small (-1) + small 100 + small 4  (* 90 *)
+
+let warm (c : color) : int = match c with Red | Custom _ -> 1 | Green | Blue -> 2
+let t_or_ctor () : int =                                                (* 1221 *)
+  warm Red * 1000 + warm Green * 100 + warm Blue * 10 + warm (Custom 3)
+
+let t_or_total () : int = match Green with Red | Green | Blue | Custom _ -> 8  (* 8 *)
+
+(* alternatives that bind, in different positions *)
+let pick (p : int * int) : int = match p with
+  | (0, x) | (x, 0) -> x
+  | (1 | 2, y) | (y, (3 | 4)) when y > 5 -> y * 10
+  | (a, b) -> a + b
+let t_or_bind () : int =                                                (* 197145 *)
+  pick (0, 5) + pick (6, 0) * 10 + pick (2, 7) * 100
+  + pick (8, 4) * 1000 + pick (5, 6) * 10000 + pick (1, 8)
+
+(* the first alternative that matches decides, even if the guard fails *)
+let t_or_guard () : int = match (1, 1, 9) with                          (* 7 *)
+  | (1, x, _) | (_, 1, x) when x > 5 -> x
+  | _ -> 7
+
+(* --- as --- *)
+let t_as () : int =                                                     (* 1623 *)
+  match [1; 2; 3] with
+  | (1 | 5 as h) :: ((x :: _) as rest) ->
+      (match rest with
+       | _ :: y :: _ -> h * 1000 + (x + 4) * 100 + x * 10 + y
+       | _ -> 0)
+  | _ -> 0
+let t_as_whole () : int = match (3, 4) with (a, _) as p ->              (* 34 *)
+  (match p with (_, b) -> a * 10 + b)
+
+(* --- function --- *)
+let use1 f x = f x
+let t_function () : int =                                               (* 132 *)
+  use1 (function 0 -> 1 | 1 | 2 -> 2 | n when n > 5 -> 100 | _ -> 30) 1
+  + use1 (function 0 -> 1 | 1 | 2 -> 2 | n when n > 5 -> 100 | _ -> 30) 9
+  + use1 (function 0 -> 1 | 1 | 2 -> 2 | n when n > 5 -> 100 | _ -> 30) 4
+
+(* --- if without else, begin/end, while, downto --- *)
+let t_if () : int =                                                     (* 12 *)
+  let r = ref 1 in
+  if !r = 1 then r := 2;
+  if !r = 1 then r := 100;
+  if true then if false then r := 50 else r := !r + 10;
+  !r
+let t_begin () : int =                                                  (* 7 *)
+  let r = ref 0 in
+  if true then begin r := 3; r := !r + 4 end else begin r := 9; () end;
+  begin !r end
+let t_while () : int =                                                  (* 5510 *)
+  let i = ref 0 in
+  let s = ref 0 in
+  while !i < 10 do
+    i := !i + 1;
+    s := !s + !i
+  done;
+  while false do s := 0 done;
+  !s * 100 + !i
+let t_while_nested () : int =                                           (* 30 *)
+  let i = ref 0 in
+  let j = ref 0 in
+  let n = ref 0 in
+  while !i < 3 do
+    j := 0;
+    while !j < 4 do n := !n + !i; j := !j + 1; if !j = 4 then n := !n + 6 done;
+    i := !i + 1
+  done;
+  !n
+let t_downto () : int =                                                 (* 3210 *)
+  let r = ref 0 in
+  for i = 3 downto 0 do r := !r * 10 + i done;
+  !r
+let down (hi : int) (lo : int) : int =
+  let r = ref 0 in
+  for i = hi downto lo do r := !r * 10 + i done;
+  !r
+let t_downto_dyn () : int = down 5 2 * 10 + down 1 2 + down 4 4   (* 54324 *)
+
+(* --- record update --- *)
+let moved (p : point) : point = { p with py = p.py + 5; px = 9 }
+let t_update () : int =                                                 (* 973 *)
+  let p = { px = 1; py = 2; pz = 3 } in
+  match moved p with { px = x; py = y; pz = z } -> x * 100 + y * 10 + z
+let t_update_nested () : int =                                          (* 624 *)
+  let mk = fun (n : int) -> { px = n; py = n; pz = n } in
+  let q = { ({ (mk 4) with px = 6 }) with py = 2 } in
+  q.px * 100 + q.py * 10 + q.pz
+
+(* --- aliases --- *)
+let swap (p : score pair) : score pair = match p with (a, b) -> (b, a)
+let t_alias () : int = match swap (1, 2) with (a, b) -> a * 10 + b     (* 21 *)
+let total (g : grid) : score = g.(0) + g.(1) + g.(2) + g.(3)
+let t_alias_arr () : int = let g = [| 1; 2; 3; 4 |] in total g         (* 10 *)
+let shade_of (s : shade) : int = match s with Dark -> 1 | Light n -> n
+let t_alias_adt () : int = shade_of (Light 40) + shade_of Dark         (* 41 *)
+
+(* --- option --- *)
+let rec find p l = match l with
+  | [] -> None
+  | x :: _ when p x -> Some x
+  | _ :: r -> find p r
+let get (o : int option) (d : int) : int = match o with Some x -> x | None -> d
+let t_option () : int =                                                 (* 79 *)
+  get (find (fun (x : int) -> x > 5) [1; 7; 9]) 0 * 10
+  + get (find (fun (x : int) -> x > 50) [1; 7; 9]) 9
+
+(* --- @ --- *)
+let rec digits (l : int list) (acc : int) : int =
+  match l with [] -> acc | x :: r -> digits r (acc * 10 + x)
+let t_append () : int =                                                 (* 12345 *)
+  let tail = [4; 5] in
+  digits ([1] @ 2 :: [3] @tail @ []) 0
+let t_append_poly () : int =                                            (* 2 *)
+  match [true] @ [false] with
+  | true_first :: second :: [] ->
+      if true_first then (if second then 1 else 2) else 3
+  | _ -> 4
+
+(* --- bitwise --- *)
+let band (a : int) (b : int) : int = a land b
+let bor (a : int) (b : int) : int = a lor b
+let bxor (a : int) (b : int) : int = a lxor b
+let bnot (a : int) : int = lnot a
+let shl (a : int) (n : int) : int = a lsl n
+let shr (a : int) (n : int) : int = a lsr n
+let sar (a : int) (n : int) : int = a asr n
+let mask15 (a : int) : int = a land 15
+let mask_big (a : int) : int = 2147483647 land a
+let shr1 (a : int) : int = a lsr 1
+let shr4 (a : int) : int = a lsr 4
+let shr31 (a : int) : int = a lsr 31
+let sar3 (a : int) : int = a asr 3
+let sar31 (a : int) : int = a asr 31
+let sar40 (a : int) : int = a asr 40
+let shl31 (a : int) : int = a lsl 31
+let shl32 (a : int) : int = a lsl 32
+let t_bit_prec () : int = 1 + 6 land 3 * 2 lsl 1 lsl 1                  (* 17 *)
+
+(* --- local functions --- *)
+let t_local () : int =                                                  (* 25 *)
+  let k = 5 in
+  let sq (x : int) : int = x * x in
+  let addk x = x + k in
+  sq 4 + addk 1 + (let sq x = x + 1 in sq 2)
+(* not recursive: the inner f is the outer one *)
+let t_local_shadow () : int =                                           (* 31 *)
+  let f (x : int) : int = x + 1 in
+  let f (x : int) : int = f x * 10 in
+  f 2 + 1
+let fact (n : int) : int =
+  let rec go i acc = if i > n then acc else go (i + 1) (acc * i) in
+  go 1 1
+let t_rec () : int = fact 6                                            (* 720 *)
+let t_rec_nontail () : int =                                            (* 55 *)
+  let rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2) in
+  fib 10
+let t_rec_mutual () : int =                                             (* 1011 *)
+  let step = 1 in
+  let rec even n = if n = 0 then true else odd (n - step)
+  and odd n = if n = 0 then false else even (n - step) in
+  let b x = if x then 1 else 0 in
+  b (even 10) * 1000 + b (odd 10) * 100 + b (odd 7) * 10 + b (even 0)
+(* captures: value, list, ref, static array, function *)
+let use_all (f : int -> int) (n : int) : int =
+  let l = [1; 2; 3] in
+  let hits = ref 0 in
+  let a = [| 10; 20; 30 |] in
+  let rec go i =
+    if i >= n then 0
+    else begin
+      hits := !hits + 1;
+      a.(i) <- a.(i) + 1;
+      let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t in
+      f a.(i) + len l + go (i + 1)
+    end in
+  go 0 * 10 + !hits + a.(2)
+let t_captures () : int = use_all (fun (x : int) -> x * 2) 3             (* 1384 *)
+(* as a value; nested in a loop, a lambda and another local function *)
+let t_local_value () : int =                                            (* 63 *)
+  let k = 3 in
+  let rec pow n = if n = 0 then 1 else k * pow (n - 1) in
+  use1 pow 3 + (let g = pow in g 2) + pow 3
+let t_local_nested () : int =                                           (* 515 *)
+  let s = ref 0 in
+  for i = 0 to 4 do
+    let rec tri n = if n = 0 then 0 else n * i + tri (n - 1) in
+    s := !s + tri 4
+  done;
+  let base = 100 in
+  let outer x =
+    let inner y = x * y + base in
+    let h = fun (z : int) -> inner z + inner (z + 1) in
+    h x in
+  !s + outer 10 + outer 5 - 210
+(* a closed local function is polymorphic; a capturing one is typed at
+   its first use *)
+let t_local_poly () : int =                                             (* 52 *)
+  let id x = x in
+  let fst2 p = match p with (a, _) -> a in
+  if id true then id 5 * 10 + fst2 (2, false) else 0
+let t_local_float () : int =                                            (* 1 *)
+  let half = 0.5 in
+  let rec times n = if n = 0 then 0.0 else half +. times (n - 1) in
+  if times 3 = times 3 && times 4 > 1.9 then 1 else 0
+let t_local_loop_result () : int =                                      (* 66 *)
+  let up n = [n; n + 1] in
+  let pairs = up 10 in
+  let flag = (let yes x = x > 0 in yes 1) in
+  let s = ref 0 in
+  for i = 0 to 3 do
+    match pairs with
+    | a :: b :: _ when flag -> s := !s + a + b + i
+    | _ -> ()
+  done;
+  !s
+let t_local_partial () : int =                                          (* 42 *)
+  let k = 2 in
+  let mul (a : int) (b : int) : int = a * b * k in
+  let by3 = mul 3 in
+  by3 7
+let t_deep () : int =                                                   (* 1000 *)
+  let rec go i n = if i = 0 then n else go (i - 1) (n + 1) in
+  go 1000 0
+
+(* --- mutually recursive types --- *)
+let count_tree (t : tree) : int = match t with
+  | Leaf -> 1
+  | Node f -> count_forest f
+let rec count_forest (f : forest) : int = match f with
+  | Empty -> 0
+  | Trees (t, r) -> count_tree t + count_forest r
+let t_mutual_types () : int =                                           (* 4 *)
+  let two = Trees (Leaf, Trees (Leaf, Empty)) in
+  count_tree (Node (Trees (Node two, Trees (Leaf, Trees (Node (Trees (Leaf, Empty)), Empty)))))
+let rec disk (d : folder) : int =
+  let rec sum l = match l with
+    | [] -> 0
+    | File n :: r -> n + sum r
+    | Dir sub :: r -> disk sub + sum r in
+  d.fsize + sum d.items
+let t_mutual_record () : int =                                          (* 1115 *)
+  let docs = { fsize = 5; items = [File 10] } in
+  disk { fsize = 0; items = [File 100; Dir docs; File 1000] }

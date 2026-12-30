@@ -29,51 +29,51 @@
                     write (calls are barriers). *)
 
 (* --- P1: scalar LICM --- *)
-fun licm_const_inner(i: int, n: int, acc: int): int =
+let rec licm_const_inner (i : int) (n : int) (acc : int) : int =
   if i >= n then acc
-  else licm_const_inner(i + 1, n, acc + i * 3 + 7)
+  else licm_const_inner (i + 1) n (acc + i * 3 + 7)
 
-fun licm_const(): int = licm_const_inner(0, 10, 0)   (* 135 + 70 = 205 *)
+let licm_const () : int = licm_const_inner 0 10 0   (* 135 + 70 = 205 *)
 
-fun licm_reent(d: int, i: int, acc: int): int =
+let rec licm_reent (d : int) (i : int) (acc : int) : int =
   if i >= 3 then acc
   else
-    (let sub = if d > 0 then licm_reent(d - 1, 0, 0) else 1 in
-     licm_reent(d, i + 1, acc + sub * 2 + 5))
+    (let sub = if d > 0 then licm_reent (d - 1) 0 0 else 1 in
+     licm_reent d (i + 1) (acc + sub * 2 + 5))
 
-fun licm_reentrant(): int = licm_reent(2, 0, 0)   (* 21 -> 141 -> 861 *)
+let licm_reentrant () : int = licm_reent 2 0 0   (* 21 -> 141 -> 861 *)
 
-fun licm_unroll_loop(k: int, n: int, acc: int): int =
+let rec licm_unroll_loop (k : int) (n : int) (acc : int) : int =
   if k >= n then acc
   else
     (let s = ref 0 in
      for i = 0 to 4 do s := !s + i * k done;
-     licm_unroll_loop(k + 1, n, acc + !s))
+     licm_unroll_loop (k + 1) n (acc + !s))
 
-fun licm_unroll(): int = licm_unroll_loop(0, 5, 0)   (* 6 * (0+1+2+3+4) = 60 *)
+let licm_unroll () : int = licm_unroll_loop 0 5 0   (* 6 * (0+1+2+3+4) = 60 *)
 
 (* --- P2: post-optimize re-inline round --- *)
-fun dot3(a: arr[int, 4], b: arr[int, 4]): int =
+let dot3 (a : arr[int, 4]) (b : arr[int, 4]) : int =
   let r = ref 0 in
   for i = 0 to 4 do
-    r := !r + a[i] * b[i]
+    r := !r + a.(i) * b.(i)
   done;
   !r
 
-fun p2_dot(): int =
+let p2_dot () : int =
   let v = [| 1; 2; 3; 4 |] in
   let w = [| 5; 6; 7; 8 |] in
-  dot3(v, w)                                         (* 70 *)
+  dot3 v w                                         (* 70 *)
 
-fun twice(f: int -> int, x: int): int = f(f(x))
+let twice (f : int -> int) (x : int) : int = f (f x)
 
-fun p2_hof(): int = twice(fun (y: int) -> y * 3 + 1, 5)   (* 16 -> 49 *)
+let p2_hof () : int = twice (fun (y : int) -> y * 3 + 1) 5   (* 16 -> 49 *)
 
-fun p2_rf_inner(n: int): int =
+let p2_rf_inner (n : int) : int =
   let r = ref 1 in
   r := 5;
   for i = 0 to n do r := !r + i done;
   r := !r * 2;
   !r
 
-fun p2_rf_barrier(): int = p2_rf_inner(4)          (* (5 + 6) * 2 = 22 *)
+let p2_rf_barrier () : int = p2_rf_inner 4          (* (5 + 6) * 2 = 22 *)
