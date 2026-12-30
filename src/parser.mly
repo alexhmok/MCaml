@@ -105,6 +105,8 @@ let let_def pos = function
       Fun (name, ps, t, body)
   | BPat ((PVar x | PCtor (x, [])), e) -> Val (x, e)
   | BPat ((PWild | PAnnot (PWild, _)) as p, e) -> Do (p, e)
+  (* `let Foo x = ..`: rejected in alpha.ml, as a function's name *)
+  | BPat (PCtor (x, _), e) -> Fun (x, [], fresh (), e)
   | BPat _ ->
       error_at pos "a definition binds one name: write `let x = ..`, \
                     `let () = ..` or `let _ = ..` at the top level, and take \
