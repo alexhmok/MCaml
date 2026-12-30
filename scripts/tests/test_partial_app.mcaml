@@ -11,7 +11,7 @@ let counter = [| 0 |]
 let add (a : int) (b : int) : int = a + b
 let add3 (a : int) (b : int) (c : int) : int = a + b + c
 let apply1 (f : int -> int) (x : int) : int = f x
-let bump () : int = (counter[0] := counter[0] + 1; counter[0])
+let bump () : int = (counter.(0) <- counter.(0) + 1; counter.(0))
 let mk () : int -> int = add 2
 
 let local_pa () : int =

@@ -13,8 +13,8 @@ type token =
   | T_LIST
   | T_INT
   | T_FLOAT
-  | T_DARR
   | T_BOOL
+  | T_ARRAY
   | T_ARR
   | TYVAR of (string)
   | TYPE
@@ -43,18 +43,20 @@ type token =
   | OR
   | OF
   | NEQ
+  | MOD
   | MINUSDOT
   | MINUS
   | MATCH
+  | LTGT
   | LT
   | LPAREN
   | LNOT
   | LET
   | LEQ
-  | LBRACK_INDEX
   | LBRACK
   | LBRACE
   | LBAR
+  | LARROW
   | INT of (int)
   | IN
   | IF
@@ -88,7 +90,9 @@ type token =
   | BEGIN
   | BAR
   | BANG
+  | ATAT
   | AT
+  | ASSERT
   | AS
   | ARROW
   | ANDKW

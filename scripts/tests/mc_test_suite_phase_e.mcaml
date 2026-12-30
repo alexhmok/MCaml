@@ -123,12 +123,12 @@ let rec sum_to_p n acc =
 let rec tree_sum t =
   match t with Leaf n -> n | Node (l, r) -> tree_sum l + tree_sum r
 
-(* E5: darr stays annotated (tvar uniform restriction); n inferred int
+(* E5: int array stays annotated (tvar uniform restriction); n inferred int
    through the for-loop bound — the lifted helper shares n's tvar ref *)
-let dsum (a : darr) n =
+let dsum (a : int array) n =
   let acc = ref 0 in
   for i = 0 to n do
-    acc := !acc + array_get a i
+    acc := !acc + a.(i)
   done;
   !acc
 
@@ -136,7 +136,7 @@ let dsum (a : darr) n =
    monomorphize must still clone per aid pair (pre-flight greps the
    clone files exist) *)
 let dotp3 (a : arr[int, 3]) (b : arr[int, 3]) k =
-  (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * k
+  (a.(0) * b.(0) + a.(1) * b.(1) + a.(2) * b.(2)) * k
 
 (* E6: z is never constrained — residual tvar defaults to TInt at the
    knormal boundary; the function still compiles and runs *)
@@ -328,13 +328,13 @@ let e34_adt_recursion_inferred () =
 
 (* ---------- E. interaction with Phases A/M/N (E5/E7) ---------- *)
 
-let e35_darr_forlift_shared_tvar () =
-  let a = array_make 5 0 in
-  array_set a 0 10;
-  array_set a 1 12;
-  array_set a 3 20;
+let e35_array_forlift_shared_tvar () =
+  let a = Array.make 5 0 in
+  a.(0) <- 10;
+  a.(1) <- 12;
+  a.(3) <- 20;
   if dsum a 5 = 42 then pass_one ()
-  else (cmd! "say [FAIL] e35_darr_forlift_shared_tvar"; fail_one ())
+  else (cmd! "say [FAIL] e35_array_forlift_shared_tvar"; fail_one ())
 
 let e36_template_with_inferred_param () =
   let u = [| 1; 2; 3 |] in
@@ -414,7 +414,7 @@ let run_all_e () : int =
   e32_record_pattern_pins ();
   e33_tuple_destructure_pins ();
   e34_adt_recursion_inferred ();
-  e35_darr_forlift_shared_tvar ();
+  e35_array_forlift_shared_tvar ();
   e36_template_with_inferred_param ();
   e37_forward_call_monotype ();
   e38_match_in_for_loop ();

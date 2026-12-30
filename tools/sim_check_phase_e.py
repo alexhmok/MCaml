@@ -73,10 +73,10 @@ REJECTS = [
     ("occurs_check_actionable",
      "let f x = if true then x else (x, 1)\n",
      "occurs check failed"),
-    ("tvar_uniform_restriction_darr",
-     "let f x = array_get x 0\n"
-     "let main () = f (array_make 3 0)\n",
-     "array_get: first arg must be a dynamic array"),
+    ("tvar_uniform_restriction_static_array",
+     "let f x = (x, 0)\n"
+     "let main () = let a = [| 1; 2 |] in let p = f a in 0\n",
+     "cannot infer a polymorphic type for a static array value"),
     ("float_star_rejected",
      "let f (x : float) = x * 2.0\n",
      "int-only; use `+.`/`-.`/`*.`/`/.` for float arithmetic"),
@@ -93,12 +93,6 @@ REJECTS = [
      "let f l = match l with [] -> 0 | _ :: _ -> 1 | _ -> 2\n"
      "let main () = f []\n",
      "unreachable"),
-    ("poly_use_before_decl",
-     "let c1 () = if pid true then 1 else 0\n"
-     "let c2 () = pid 3\n"
-     "let pid x = x\n"
-     "let main () = c1 () + c2 ()\n",
-     "App pid: arg type mismatch"),
     ("bool_comparison_rejected",
      "let main () = if true < false then 1 else 0\n",
      "Type mismatch in binary operation"),
@@ -117,11 +111,8 @@ def main() -> int:
     # --- layer 1: run the suite under sim -----------------------------
     w = sim.World()
     w.storage["mcaml:objpool"] = {"cells": []}
-    w.storage["mcaml:scratch"] = {"cells": []}
-    w.storage["mcaml:permheap"] = {"cells": []}
-    w.storage["mcaml:region_tmp"] = {"objpool": [], "scratch": []}
-    for s in ("$objpool_next", "$scratch_next", "$permheap_next"):
-        w.scores[s] = 0
+    w.storage["mcaml:region_tmp"] = {"objpool": []}
+    w.scores["$objpool_next"] = 0
 
     sim.run_function(w, "run_all_e")
 
@@ -137,15 +128,12 @@ def main() -> int:
 
     pool_next = w.scores.get("$objpool_next")
     cells = w.storage["mcaml:objpool"]["cells"]
-    scratch_next = w.scores.get("$scratch_next")
-    if pool_next != 0 or cells != [] or scratch_next != 0:
+    if pool_next != 0 or cells != []:
         print(f"FAIL: §4.4 arena reset did not fire — "
-              f"$objpool_next={pool_next}, cells={len(cells)}, "
-              f"$scratch_next={scratch_next}")
+              f"$objpool_next={pool_next}, cells={len(cells)}")
         ok = False
     else:
-        print("OK: §4.4 arena reset ($objpool_next=0, cells empty, "
-              "$scratch_next=0)")
+        print("OK: §4.4 arena reset ($objpool_next=0, cells empty)")
 
     # --- layer 2: grep pins -------------------------------------------
     emitted = [n + ".mcfunction" for n in layout.files(sim.DIR)]

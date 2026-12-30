@@ -1157,6 +1157,7 @@ def _rx(pattern: str):
 
 _RE_SCHED = _rx(r'schedule function mcaml:(\S+)')
 _RE_SET = _rx(r'scoreboard players set (\S+) (\S+) (-?\d+)\Z')
+_RE_RESET = _rx(r'scoreboard players reset (\S+) (\S+)\Z')
 _RE_GET = _rx(r'scoreboard players get (\S+) (\S+)\Z')
 _RE_ADD = _rx(r'scoreboard players add (\S+) (\S+) (-?\d+)\Z')
 _RE_REMOVE = _rx(r'scoreboard players remove (\S+) (\S+) (-?\d+)\Z')
@@ -1286,6 +1287,15 @@ def _compile_plain(cmd: str):
         def op(world, depth, macros):
             world.scores[name] = val
             return val
+        return op
+
+    m = _RE_RESET.match(cmd)
+    if m:
+        name = m.group(1)
+
+        def op(world, depth, macros):
+            world.scores.pop(name, None)
+            return 1
         return op
 
     m = _RE_GET.match(cmd)

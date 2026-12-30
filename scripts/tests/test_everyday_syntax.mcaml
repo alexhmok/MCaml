@@ -1,0 +1,276 @@
+(* Everyday OCaml syntax: `<>`, `mod`, `not`, `@@`, patterns and
+   annotations in `let`, `let .. and ..`, record shorthand, trailing `;`,
+   list patterns, operators as functions, `let f = fun ..`, top-level
+   `let () =`, `assert`. Every `t_` function returns the number
+   in its comment; tools/sim_check_everyday_syntax.py also runs the `a_`
+   functions, whose assertions may fail, and `__globals_init`, which runs
+   the top-level statements. *)
+
+(* Comments nest: (* one (* two *) one *) still the first.
+   A string hides what is in it: "*)" "\"*)" "(*", and so does a quoted
+   character: '"' and '\"'; an apostrophe doesn't. *)
+
+type point = { x : int; y : int; }
+type line = { a : point; b : point }
+type pair = Pair of int * int
+type box = Box of point
+type shape = Circle of int | Square of int
+
+let log = [| 0; 0; 0; 0 |]
+let table : arr[int, 3] = [| 5; 6; 7; |]
+and halves : arr[float, 2] = [| 0.5; 1.5 |]
+
+(* ---- operators ---- *)
+
+let same a b = if a <> b then 0 else 1
+
+let t_neq () = same 3 3 * 10 + same 3 4 (* 10 *)
+let t_neq_old () = if 3 != 4 && not (3 != 3) then 1 else 0 (* 1 *)
+let t_neq_float () = if 1.5 <> 2.5 then 1 else 0 (* 1 *)
+
+let md a b = a mod b
+let t_mod () = md 17 5 * 100 + (0 - 7) mod 3 (* 202 *)
+let t_mod_prec () = let f x = 1 + x mod 4 * 3 in f 7 (* 10 *)
+let t_mod_pct () = let f x = (x mod 5) - (x % 5) in f (-13) (* 0 *)
+
+let flip b = not b
+let int_of b = if b then 1 else 0
+let t_not () = int_of (flip true) * 10 + int_of (flip false) (* 1 *)
+let t_not_cmp () = let f x y = int_of (not (x < y)) in f 1 2 * 10 + f 2 2 (* 1 *)
+let t_not_not () = let f b = not (not b) in int_of (f true) (* 1 *)
+let t_not_and () = let f a b = not a && b in int_of (f false true) (* 1 *)
+let t_not_if () = let f b = if not b then 4 else 5 in f false * 10 + f true (* 45 *)
+let twice f x = f (f x)
+let t_not_value () = int_of (twice not true) (* 1 *)
+let t_not_local () = let not x = x + 1 in not 4 (* 5 *)
+let t_not_while () =
+  let i = ref 0 in
+  while not (!i = 7) do i := !i + 1 done;
+  !i (* 7 *)
+let t_not_guard () =
+  let f x = match x with n when not (n > 3) -> 1 | _ -> 2 in
+  f 3 * 10 + f 4 (* 12 *)
+
+let add a b = a + b
+let double x = x * 2
+let t_at () = double @@ 3 + 4 (* 14 *)
+let t_at_right () = double @@ add 1 @@ double 5 (* 22 *)
+let t_at_partial () = add 1 @@ 2 (* 3 *)
+let t_at_fun () = let app f = f 6 in app @@ fun v -> v * 7 (* 42 *)
+let t_at_not () = int_of @@ not @@ (1 = 2) (* 1 *)
+let t_at_pipe () = 3 |> add 1 |> double (* 8 *)
+let t_pipe_at () = 3 |> add @@ 10 (* 13 *)
+let t_pipe_fun () = 5 |> fun v -> v - 1 (* 4 *)
+let t_pipe_not () = int_of (false |> not) (* 1 *)
+
+(* ---- let ---- *)
+
+let t_let_unit () =
+  let () = log.(1) <- 6 in
+  let _ = double 3 in
+  log.(1) (* 6 *)
+
+let t_let_unit_param () =
+  let run f = let () = f 8 in 1 in
+  run (fun v -> log.(1) <- v) + log.(1) (* 9 *)
+
+let t_let_tuple () = let a, b = (3, 4) in let c, d = b, a in c * 10 + d (* 43 *)
+let t_let_nested () =
+  let (a, (b, _)), c as whole = ((1, (2, 3)), 4) in
+  let ((_, w), _) = whole in
+  let (_, z) = w in
+  a * 1000 + b * 100 + c * 10 + z (* 1243 *)
+let t_match_tuple () =
+  let f a b = match a, b with 0, _ -> 1 | 1, (0 | 1) -> 2 | x, y as p -> let (z, _) = p in x + y + z in
+  f 0 5 * 100 + f 1 1 * 10 + f 2 3 (* 127 *)
+let t_let_as () = let (a, b) as p = (5, 6) in let (c, _) = p in a + b + c (* 16 *)
+let t_let_ctor () =
+  let Pair (a, b) = Pair (7, 8) in
+  let Box { x; y = z } = Box { x = 1; y = 2 } in
+  a * 1000 + b * 100 + x * 10 + z (* 7812 *)
+let t_let_record () =
+  let l = { a = { x = 1; y = 2 }; b = { x = 3; y = 4 } } in
+  let { a = { x; _ }; b } = l in
+  let { y; _ } = b in
+  x * 10 + y (* 14 *)
+let t_let_annot () =
+  let x : int = 4 in
+  let (y : int) = 5 in
+  let ((a : int), (b, c : int * bool)) = (1, (2, true)) in
+  let f (n : int) : int = n + 1 in
+  let g : int -> int = fun v -> v * 2 in
+  let xs : int list = [] in
+  (match xs with [] -> x + y + a + b + int_of c | h :: _ -> h) + f 1 + g 3 (* 21 *)
+let t_annot () = ((3 : int) + (4 : int) : int) * int_of (1 < 2 : bool) (* 7 *)
+let t_annot_float () = to_int ((2.5 : float) *. 2.0) (* 5 *)
+let t_annot_ref () =
+  let r : int ref = ref 3 in
+  let a : arr[int, 2] = [| 1; 2 |] in
+  r := !r + a.(1);
+  !r (* 5 *)
+let t_annot_match () =
+  match (Circle 4 : shape) with (Circle r : shape) -> r | Square (s : int) -> s (* 4 *)
+
+let t_let_and () =
+  let x = 1 and y = 2 in
+  let x = y and y = x in
+  x * 10 + y (* 21 *)
+let t_let_and_fun () =
+  let n = 5 in
+  let f x = x + n and n = 100 and (p, q) = (n, 1) and () = log.(1) <- n in
+  f 1 * 1000 + n * 10 + p + q + log.(1) (* 7011 *)
+let t_let_and_rec () =
+  let f x = x * 2 in
+  let f x = f x + 1 and g x = f x in
+  f 10 * 100 + g 10 (* 2120 *)
+
+let one x = x + 1
+and two x = x + 2
+let t_top_and () = one 1 * 10 + two 1 + table.(2) * 100 (* 723 *)
+let t_top_annot () = to_int (halves.(1) *. 2.0) (* 3 *)
+
+(* ---- records, lists, sequences ---- *)
+
+let make x y = { x; y }
+let norm { x; y } = x * x + y * y
+let move ({ x; _ } as p) dx = let x = x + dx in { p with x }
+let t_pun () = norm (make 3 4) (* 25 *)
+let t_pun_with () = let y = 9 in let p = { (make 1 2) with y } in p.x * 10 + p.y (* 19 *)
+let t_pun_mixed () = let x = 2 in norm { x; y = 5; } (* 29 *)
+let t_pun_param () = (move (make 1 2) 10).x (* 11 *)
+let t_pun_match () = match make 6 7 with { y; _; } -> y (* 7 *)
+let t_trailing () =
+  let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t in
+  let n = begin log.(1) <- 1; len [1; 2; 3;]; end in
+  (log.(1) <- n; n + log.(1);) (* 6 *)
+
+(* ---- open constructs after an operator ---- *)
+
+let t_right_fun () = (5 |> fun v -> v + 1) + (double @@ 1 + match 2 with 2 -> 3 | _ -> 4) (* 14 *)
+let t_right_function () = 1 |> function 1 -> 20 | _ -> 30 (* 20 *)
+let t_right_if () =
+  let f c = match 1 :: if c then [2; 3] else [] with _ :: h :: _ -> h | _ -> 0 in
+  f true * 10 + f false (* 20 *)
+let t_right_match () =
+  let f x = 1 + match x with 0 -> 5 | _ -> 6 in
+  f 0 * 10 + f 1 (* 67 *)
+let t_right_let () = 2 * let x = 3 in x + 1 (* 8 *)
+let t_right_minus () = let f c = - if c then 1 else 2 in f true * 10 + f false (* -12 *)
+
+(* ---- definitions written with `fun` and `function` ---- *)
+
+type tree = Leaf | Node of tree * int * tree
+type op2 = int -> int -> int
+
+let rec size = function Leaf -> 0 | Node (l, _, r) -> size l + 1 + size r
+let plus = fun a b -> a + b
+let minus : int -> int -> int = fun a b -> a - b
+let times : op2 = fun a (b : int) -> a * b
+let nested : int -> int -> int = fun a -> fun b -> a * 10 + b
+let paren = (fun a -> a + 1 : int -> int)
+let result : int -> int -> int = fun a -> if a > 0 then plus a else minus a
+let nothing : unit -> int = fun () -> 5
+let mul_pair = fun (a, b) -> a * b
+let same_type = fun x -> x
+let rec even = function 0 -> true | n -> odd (n - 1)
+and odd : int -> bool = fun n -> if n = 0 then false else even (n - 1)
+let fst2 = function a, _ -> a
+and snd2 = fun (_, b) -> b
+
+let t_def_function () = size (Node (Node (Leaf, 1, Leaf), 2, Leaf)) (* 2 *)
+let t_def_fun () = plus 1 2 * 1000 + minus 9 4 * 100 + times 2 3 * 10 + nested 0 7 (* 3567 *)
+let t_def_paren () = paren 3 (* 4 *)
+let t_def_result () = result 3 4 * 10 + result (-3) 4 (* 63 *)
+let t_def_unit () = nothing () (* 5 *)
+let t_def_pattern () = mul_pair (3, 4) (* 12 *)
+let t_def_poly () = if same_type true then same_type 3 else 0 (* 3 *)
+let t_def_rec () = int_of (even 10) * 10 + int_of (odd 10) (* 10 *)
+let t_def_and () = fst2 (1, 2) * 10 + snd2 (3, 4) (* 14 *)
+let t_def_value () = twice (plus 3) 1 (* 7 *)
+let t_def_local () =
+  let rec down : int -> int = function 0 -> 7 | n -> down (n - 1)
+  and up = fun n -> if n > 9 then n else up (n + 1) in
+  down 5 * 100 + up 0 (* 710 *)
+
+(* ---- list patterns ---- *)
+
+let shape_of l =
+  match l with
+  | [] -> 1
+  | [_] -> 2
+  | [1; b] -> b * 10
+  | [_; (3 | 4 as b)] -> b * 100
+  | [a; _; c;] -> a + c
+  | _ :: _ -> 3
+let t_list_pat () =
+  shape_of [] + shape_of [9] * 10 + shape_of [2; 5] * 100 + shape_of [1; 2; 3; 4] * 1000 (* 3321 *)
+let t_list_pat_values () = shape_of [1; 7] * 10000 + shape_of [5; 4] * 10 + shape_of [2; 9; 6] (* 704008 *)
+let t_list_pat_nested () =
+  match [[1]; [2; 3]], (4, 5) with
+  | [[a]; [b; c]], (d, _) -> a * 1000 + b * 100 + c * 10 + d
+  | _ -> 0 (* 1234 *)
+
+(* ---- operators as functions ---- *)
+
+let rec fold f acc = function [] -> acc | h :: t -> fold f (f acc h) t
+let rec map f = function [] -> [] | h :: t -> f h :: map f t
+
+let t_op_fold () = fold ( + ) 0 [1; 2; 3] * 100 + fold ( * ) 1 [2; 5] + fold (-) 0 [1; 1] (* 608 *)
+let t_op_direct () = ( + ) 1 2 * 100 + (mod) (-7) 3 * 10 + ( ~- ) (-4) (* 324 *)
+let t_op_partial () = fold ( + ) 0 (map (( - ) 10) [1; 2]) + (3 |> ( * ) 2) (* 23 *)
+let t_op_at () = ( - ) 9 @@ 4 (* 5 *)
+let t_op_float () = to_int (fold ( +. ) 0.5 [1.5; 2.0]) + to_int (( ~-. ) 2.0) (* 2 *)
+let t_op_compare () =
+  let pick f a b = if f a b then a else b in
+  pick ( < ) 3 4 * 1000 + pick ( > ) 3 4 * 100 + pick ( <> ) 5 5 * 10 + int_of (( = ) 1 1) (* 3451 *)
+let t_op_bool () = int_of (( && ) true (not false)) * 10 + int_of (fold ( || ) false [false; true]) (* 11 *)
+let t_op_bits () = fold (lxor) 0 [5; 3] * 100 + ( lsl ) 1 3 * 10 + (lnot) 0 (* 679 *)
+let t_op_append () = fold ( + ) 0 (fold ( @ ) [1] [[2]; [3; 4]]) (* 10 *)
+let t_op_apply () = ( |> ) 3 double * 10 + ( @@ ) double 4 (* 68 *)
+let t_op_once () =
+  let n = ref 0 in
+  let next u = n := !n + 1; !n in
+  let f = ( - ) (next 0) in
+  f 0 * 100 + f 0 * 10 + !n (* 111 *)
+
+(* ---- negative literals ---- *)
+
+let t_negative () =
+  let f x = match x with -1 -> 10 | -2 -> 20 | n -> -n in
+  f (-1) + f (-2) + f 3 - -5 + abs_ (-4) (* 36 *)
+and abs_ n = if n < 0 then -n else n
+
+(* ---- assert ---- *)
+
+let t_assert_true () = assert (1 < 2); assert true; 5 (* 5 *)
+
+let checked n = assert (n > 0); n * 10
+let a_direct n = checked n + 1
+let rec a_deep n = if n = 0 then (assert (table.(0) = 5); 0) else 1 + a_deep (n - 1)
+let a_loop n =
+  let sum = ref 0 in
+  for i = 0 to n do
+    assert (i <> 40000);
+    sum := !sum + i mod 7
+  done;
+  log.(2) <- !sum;
+  !sum
+let a_false s = match s with 1 -> 10 | 2 -> 20 | _ -> assert false
+let a_unit b = (if b then log.(3) <- 1 else assert false); log.(3) <- log.(3) + 1; log.(3)
+let a_closure n =
+  let f = if n > 5 then (fun v -> (assert (v > n); v)) else (fun v -> v + n) in
+  let xs = [f 7; f 8] in
+  (match xs with a :: b :: _ -> a * 10 + b | _ -> 0) + n
+let a_heap n = let p = make n 1 in assert (p.x <> 3); p.x + p.y
+
+(* ---- top-level statements, run by __globals_init ---- *)
+
+let () = log.(0) <- table.(1) * 10
+let _ = double 3
+let () =
+  let total = ref 0 in
+  for i = 0 to 20000 do
+    total := !total + i mod 3
+  done;
+  log.(0) <- log.(0) + !total
+let () = assert (log.(0) > 100)

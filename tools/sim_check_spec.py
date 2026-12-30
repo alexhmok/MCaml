@@ -52,8 +52,6 @@ VALUES = [
 
 # (name, source, substring the diagnostic must contain)
 REJECTS = [
-    ("comments_do_not_nest",
-     "let f () : int = (* a (* b *) c *) 1\n", "Parser Error"),
     ("if_without_else_is_unit",
      "let f () : int = if true then 1\n", "If branches must have same type"),
     ("bool_literal_pattern",
@@ -94,18 +92,11 @@ REJECTS = [
      "let f () : arr[int, 2] = [| 1; 2 |]\n",
      "an array literal must be bound with let"),
     ("array_alias_rejected",
-     "let f () : int = let a = [| 1; 2 |] in let b = a in b[0]\n",
-     "does not name an array literal or array parameter"),
+     "let f () : int = let a = [| 1; 2 |] in let b = a in b.(0)\n",
+     "is compile-time storage, not a value"),
     ("matrix_rows_uniform",
      "let f () : int = let m = [| [| 1 |]; [| 2; 3 |] |] in 0\n",
      "arrays of int with matching length"),
-    ("array_make_zero_init",
-     "let f () : int = let a = array_make 3 7 in array_get a 0\n",
-     "only the initial value 0 is supported"),
-    ("array_make_let_rhs",
-     "let g (a : darr) : int = array_get a 0\n"
-     "let f () : int = g (array_make 3 0)\n",
-     "must be bound directly with let"),
     ("region_public_entry_only",
      "let g () : int = region (fun () -> 1)\nlet f () : int = g ()\n",
      "may only appear in an entry-point function"),

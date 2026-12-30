@@ -118,6 +118,10 @@ let runtime_names =
 
 let yield_file t = t ^ "__yield"
 
+(* A failed assertion (assertion.ml) ends in [fail_file]. *)
+let fail_file = "__fail"
+let abort_file = "__abort"
+
 (* Every record carries [c], what its continuation costs; the
    dispatcher charges it (plus its own per-record overhead) to $budget
    before running it, and checks the budget before taking the next
@@ -249,6 +253,25 @@ let busy_file_cmds =
   [ "tellraw @a {\"text\":\"[MCaml] busy: a paused run has not \
      finished yet; try again when $busy is 0\",\"color\":\"red\"}";
     "return fail" ]
+
+(* A failed assertion stops the run: [fail_file] returns 1, which every
+   caller up to the entry point (or [__resume_run]) passes on as it does
+   for a yield. The records and frames that leaves behind cannot be
+   dropped before the unwinding is over, so [abort_file] does it on the
+   next tick; until then [$busy] keeps entry points out. *)
+let abort_files ~heap =
+  [ (fail_file,
+     [ Printf.sprintf "scoreboard players set %s vars 1" busy;
+       "scoreboard players reset $ret vars";
+       Printf.sprintf "schedule function mcaml:%s 1t" abort_file;
+       "return 1" ]);
+    (abort_file,
+     [ Printf.sprintf "data modify storage %s U set value []" sched;
+       Printf.sprintf "data modify storage %s R set value []" sched;
+       "data modify storage mcaml:stk frames set value []" ]
+     @ heap @ release_cmds
+     @ [ Printf.sprintf "scoreboard players set %s vars 0" budget_fresh;
+         Printf.sprintf "scoreboard players set %s vars 0" busy ]) ]
 
 (* First line of every public entry point: refuse while a run is paused. *)
 let busy_guard =
@@ -720,9 +743,11 @@ let guard_entries ~(public_entries : string list)
   List.fold_left (fun files e ->
     if not (List.mem_assoc e files) then files
     else
+      (* __globals_init starts `__main` like a player would. *)
+      let outside n = n = "__globals_init" in
       let referenced =
-        List.exists (fun (_, c) ->
-          List.exists (fun l -> rename_refs ~a:e ~b:"\000" l <> l) c) files
+        List.exists (fun (n, c) ->
+          not (outside n) && List.exists (fun l -> rename_refs ~a:e ~b:"\000" l <> l) c) files
       in
       if not referenced then
         List.map (fun (n, c) -> if n = e then (n, busy_guard :: c) else (n, c))
@@ -730,7 +755,8 @@ let guard_entries ~(public_entries : string list)
       else
         let inner = e ^ "__e0" in
         List.concat_map (fun (n, c) ->
-          let c = List.map (rename_refs ~a:e ~b:inner) c in
+          let c =
+            if outside n then c else List.map (rename_refs ~a:e ~b:inner) c in
           if n = e then
             [ (e, [ busy_guard; "return run function mcaml:" ^ inner ]);
               (inner, c) ]
@@ -748,7 +774,8 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
          && List.exists (starts_with ~prefix:checkpoint_prefix) c then Some n
       else None) files
   in
-  if seeds = [] then files
+  let failing = List.mem_assoc fail_file files in
+  if seeds = [] && not failing then files
   else begin
     (* Fixed point: a file may yield if it holds a checkpoint or calls
        (non-scheduled) a file that may yield. *)
@@ -761,17 +788,25 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
                  if sch || not (Hashtbl.mem tbl x) then None else Some x)
                  (refs cmd)) c)) files
     in
-    let changed = ref true in
-    while !changed do
-      changed := false;
-      List.iter (fun (n, xs) ->
-        if not (Hashtbl.mem may n) && not (List.mem n runtime_names)
-           && List.exists (Hashtbl.mem may) xs then begin
-          Hashtbl.replace may n ();
-          changed := true
-        end) edges
-    done;
+    let close set =
+      let changed = ref true in
+      while !changed do
+        changed := false;
+        List.iter (fun (n, xs) ->
+          if not (Hashtbl.mem set n) && not (List.mem n runtime_names)
+             && List.exists (Hashtbl.mem set) xs then begin
+            Hashtbl.replace set n ();
+            changed := true
+          end) edges
+      done in
+    close may;
     let may_yield n = Hashtbl.mem may n in
+    (* The files a failed assertion can unwind through. A call to one that
+       cannot pause needs no continuation: it only passes the 1 on. *)
+    let fails : (string, unit) Hashtbl.t = Hashtbl.create 64 in
+    if failing then Hashtbl.replace fails fail_file ();
+    close fails;
+    let only_fails n = Hashtbl.mem fails n && not (may_yield n) in
     let price = cost_table tbl ~stop:may_yield in
     (* Entry points release the budget on their natural exit (the last
        slice if tick_split cut them). *)
@@ -795,8 +830,23 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
       drop c
     in
     let extra = ref [] in
+    let pass_on cmd =
+      match parse_call cmd with
+      | Some (guards, x, tail) when only_fails x ->
+          let g = if guards = "" then "" else guards ^ " " in
+          if tail = "" then
+            Printf.sprintf "execute %sif function mcaml:%s run return 1" g x
+          else
+            (* `if function` takes no `with`. *)
+            let w = x ^ "__w0" in
+            if not (List.mem_assoc w !extra) then
+              extra := (w, [ Printf.sprintf "return run function mcaml:%s%s"
+                               x tail ]) :: !extra;
+            Printf.sprintf "execute %sif function mcaml:%s run return 1" g w
+      | _ -> cmd in
     let out = List.map (fun (n, _) ->
       let c = Hashtbl.find tbl_tail n in
+      let c = if failing then List.map pass_on c else c in
       if not (may_yield n) then (n, c)
       else begin
         let arr = Array.of_list c in

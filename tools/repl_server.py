@@ -196,8 +196,8 @@ class ServerBackend:
             s.cmd(f"data remove storage {sid} {key}")
         # Whatever an earlier program left under the same storage ids.
         ids = {sid for sid, _ in roots} | {
-            f"mcaml:{n}" for n in ("heap", "stk", "tmp", "objpool", "scratch",
-                                   "permheap", "region_tmp")}
+            f"mcaml:{n}" for n in ("heap", "stk", "tmp", "objpool",
+                                   "region_tmp")}
         for sid in sorted(ids):
             out = s.cmd(f"data get storage {sid}")
             for key in top_keys(out[out.find("{"):] if "{" in out else ""):
@@ -259,6 +259,7 @@ class ServerBackend:
         # It pauses too if it is larger than a tick's budget.
         while self.score("$busy") == 1 and time.time() < deadline:
             self.step(deadline)
+        s.cmd("scoreboard players set $ret vars 0")   # a failed assertion unsets it
         s.cmd(f"say {mark}_begin")
         s.cmd(f"function mcaml:{entry}")
         ticks, pending = 0, None
@@ -275,16 +276,18 @@ class ServerBackend:
                 break
             self.step(deadline)
             ticks += 1
-        ret = self.score("$ret") or 0
+        ret = self.score("$ret")
         # Nothing may fire into the next input's world.
         for t in [*delays, *_RESUME]:
             s.cmd(f"schedule clear {t}")
         text = self.read_log(off, mark + "_end")
-        res: dict = {"ret": ret, "ticks": ticks, "notes": []}
+        res: dict = {"ret": ret or 0, "ticks": ticks, "notes": []}
         if _LIMIT in text:
             res["abort"] = {"limit": self.chain_limit, "at": None}
         elif pending:
             res["pending"] = pending
+        elif ret is None:
+            res["stopped"] = True
         body = text[text.index(mark + "_begin"):].splitlines()[1:]
         res["log"] = [("say", m.group(1)) for line in body
                       if (m := _CHAT.search(line))]

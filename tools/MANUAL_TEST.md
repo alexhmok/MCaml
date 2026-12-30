@@ -131,11 +131,8 @@ This is the gate that catches what `sim.py` cannot:
    sim.DIR = "/Users/alexmok/MCaml/build"   # the compiled -o dir
    w = sim.World()
    w.storage["mcaml:objpool"]  = {"cells": []}
-   w.storage["mcaml:scratch"]  = {"cells": []}
-   w.storage["mcaml:permheap"] = {"cells": []}
-   w.storage["mcaml:region_tmp"] = {"objpool": [], "scratch": []}
-   for s in ("$objpool_next", "$scratch_next", "$permheap_next"):
-       w.scores[s] = 0
+   w.storage["mcaml:region_tmp"] = {"objpool": []}
+   w.scores["$objpool_next"] = 0
    sim.run_function(w, "main_test")          # the entry point name
    print("$ret =", w.scores.get("$ret"))
    EOF

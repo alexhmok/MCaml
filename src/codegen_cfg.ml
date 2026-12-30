@@ -79,14 +79,9 @@ type state = {
        [None] write this slot? Slots it cannot write need no save. *)
   emitted_macros   : (aid, unit) Hashtbl.t;
   emitted_setters  : (aid, unit) Hashtbl.t;
-  (* Phase A: per-pool shared-macro-helper usage. Set the first time a
-     function emits an IHeapGet / IHeapSet for that pool. After the
-     block walk finishes, [emit] appends one [<pool>_get.mcfunction] /
-     [<pool>_set.mcfunction] pair per flagged pool. Multiple functions
-     will each emit their own copy; [main.ml] dedupes [all_files] by
-     filename before writing. *)
-  mutable heap_get_pools : Ast.heap_pool list;
-  mutable heap_set_pools : Ast.heap_pool list;
+  (* Shared helper files of the array operations this function uses;
+     main.ml keeps one of each name. *)
+  mutable array_helpers : (string * string list) list;
   (* Phase B: per-field cons macro helper usage. Set the first time a
      function emits an IHead / ITail. After the block walk, [emit]
      appends [cons_head.mcfunction] / [cons_tail.mcfunction] once per
@@ -105,8 +100,7 @@ type state = {
   mutable obj_field_indices : int list;
   (* Phase C: levels (k) for which IRegionExit fired in this function.
      After the block walk, [emit] appends the per-level truncation
-     helpers [region_truncate_<k>_scratch.mcfunction] and
-     [region_truncate_<k>_objpool.mcfunction] to [helpers]. Filename
+     helpers [region_truncate_<k>_objpool.mcfunction] to [helpers]. Filename
      dedup in main.ml collapses the copies across functions. *)
   mutable region_exit_levels : int list;
   (* Phase C / C5: flagged when any IRegionExit with a TList return
@@ -139,6 +133,9 @@ let add_helper (st : state) (name : string) (body : string list) : unit =
 (* Add-if-absent for the small flag lists recording which shared helper
    files this function needs (pools, field indices, region levels). *)
 let cons_uniq x xs = if List.mem x xs then xs else x :: xs
+
+let need_array st files =
+  List.iter (fun f -> st.array_helpers <- cons_uniq f st.array_helpers) files
 
 let ensure_macro_helper (st : state) (id : aid) : unit =
   if not (Hashtbl.mem st.emitted_macros id) then begin
@@ -179,15 +176,14 @@ let push_ret_copy (st : state) (prefix : (vreg * polarity) list) (d_opt : vreg o
    strict param_N) extended with codegen-only runtime slots. *)
 let is_reserved_slot (s : string) : bool =
   Cfg.is_reserved s ||
-  s = "$scratch_next" || s = "$permheap_next" || s = "$objpool_next" ||
+  s = "$objpool_next" ||
   s = "$arr_idx" ||
-  (* Phase C §4.1: region save slots, one pair per nesting level
-     (permheap intentionally not snapshotted per §4.4). v1 caps at
+  (* Phase C §4.1: region save slots, one pair per nesting level. v1 caps at
      4 levels (k ∈ [0,3]); cfg_build fails loudly above that. *)
-  s = "$region_save_0_scratch" || s = "$region_save_0_objpool" ||
-  s = "$region_save_1_scratch" || s = "$region_save_1_objpool" ||
-  s = "$region_save_2_scratch" || s = "$region_save_2_objpool" ||
-  s = "$region_save_3_scratch" || s = "$region_save_3_objpool" ||
+  s = "$region_save_0_objpool" ||
+  s = "$region_save_1_objpool" ||
+  s = "$region_save_2_objpool" ||
+  s = "$region_save_3_objpool" ||
   (* C5 deep-copy walker scratch slots (shared across levels). *)
   s = "$wr_h" || s = "$wr_cache_h" || s = "$wr_prev" || s = "$wr_tmp_h" ||
   (* Phase N / N6: Q16.16 fmul scratch. $c256 holds the literal 256 so
@@ -345,22 +341,19 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
   | IArrSet (id, idx, v) ->
       ensure_macro_setter st id;
       push_cmds st prefix (cmd_arr_set id idx v)
-  | IHeapAllocConst (d, p, n) ->
-      push_cmds st prefix (cmd_heap_alloc_const d p n)
-  | IHeapGet (d, p, base, idx) ->
-      st.heap_get_pools <- cons_uniq p st.heap_get_pools;
-      push_cmds st prefix (cmd_heap_get d p base idx)
-  | IHeapSet (p, base, idx, v) ->
-      st.heap_set_pools <- cons_uniq p st.heap_set_pools;
-      push_cmds st prefix (cmd_heap_set p base idx v)
-  | IHeapAlloc _ ->
-      Srcloc.at_site ("array_make in " ^ st.cfg.fname) @@ fun () ->
-      failwith
-        (Printf.sprintf
-           "in function '%s': array_make(n, 0) needs an integer literal \
-            length for now (a length computed at run time is not \
-            supported yet) — write e.g. array_make(8, 0)"
-           (Srcloc.user_fun st.cfg.fname))
+  | IArrayConst (d, n, k) -> push_cmds st prefix (cmd_array_const d n k)
+  | IArrayMake (d, n, x) ->
+      need_array st array_make_files;
+      push_cmds st prefix (cmd_array_make d n x)
+  | IArrayGet (d, a, i) ->
+      need_array st ["array_cell_get", [array_get_body]];
+      push_cmds st prefix (cmd_array_get d a i)
+  | IArraySet (a, i, v) ->
+      need_array st ["array_cell_set", [array_set_body]];
+      push_cmds st prefix (cmd_array_set a i v)
+  | IArrayLen (d, a) ->
+      need_array st ["array_cell_len", [array_len_body]];
+      push_cmds st prefix (cmd_array_len d a)
   | IClosureMake (d, fname, caps) ->
       let code = Closure_layout.code_of st.closure_layout fname in
       push_cmds st prefix (cmd_closure_make d code caps)
@@ -439,11 +432,11 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
                 st.emit_cons_head <- true;
                 st.emit_cons_tail <- true;
                 push_cmds st prefix (cmd_region_exit_list_int k r))
-       | Ast.TArrDyn _ ->
-           region_ret_error st "darr"
+       | Ast.TArray _ ->
+           region_ret_error st (Typing_unify.string_of_typ ret_typ)
        | Ast.TAdt _ ->
            (* Phase D / D5 settled decision: no generic tag-preserving
-              deep-copy walker yet. Same v1 posture as TArrDyn. *)
+              deep-copy walker yet. Same v1 posture as TArray. *)
            region_ret_error st (Typing_unify.string_of_typ ret_typ)
        | _ ->
            region_ret_error st (Typing_unify.string_of_typ ret_typ))
@@ -511,13 +504,7 @@ let emit_block (st : state) (b : block) : unit =
    identical across functions — so main.ml's filename dedupe collapses
    the copies produced by multiple functions. *)
 let append_flagged_helpers (st : state) : unit =
-  (* Phase A: per-pool shared macro helpers. *)
-  List.iter (fun p ->
-    add_helper st (Printf.sprintf "%s_get" (pool_name p)) [pool_get_body p]
-  ) st.heap_get_pools;
-  List.iter (fun p ->
-    add_helper st (Printf.sprintf "%s_set" (pool_name p)) [pool_set_body p]
-  ) st.heap_set_pools;
+  List.iter (fun (f, body) -> add_helper st f body) st.array_helpers;
   (* Phase B: cons-cell macro helpers. *)
   if st.emit_obj_cell then add_helper st "obj_cell" [obj_cell_body];
   if st.emit_cons_head then add_helper st "cons_head" [cons_head_body];
@@ -528,11 +515,9 @@ let append_flagged_helpers (st : state) : unit =
   List.iter (fun k ->
     add_helper st (Printf.sprintf "obj_f%d" k) [obj_field_body k]
   ) (List.sort compare st.obj_field_indices);
-  (* Phase C: per-level truncation helpers, one scratch and one
-     objpool helper per level observed in this function. *)
+  (* Phase C: per-level truncation helpers, one
+     per level observed in this function. *)
   List.iter (fun k ->
-    add_helper st (Printf.sprintf "region_truncate_%d_scratch" k)
-      (region_truncate_scratch_body k);
     add_helper st (Printf.sprintf "region_truncate_%d_objpool" k)
       (region_truncate_objpool_body k)
   ) st.region_exit_levels;
@@ -746,8 +731,7 @@ let emit ?(closure_layout = Closure_layout.empty)
     clobbers;
     emitted_macros = Hashtbl.create 8;
     emitted_setters = Hashtbl.create 8;
-    heap_get_pools = [];
-    heap_set_pools = [];
+    array_helpers = [];
     cell_form = Cell_share.analyze cfg;
     emit_obj_cell = false;
     emit_cons_head = false;

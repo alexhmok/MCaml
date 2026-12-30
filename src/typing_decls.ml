@@ -7,7 +7,7 @@ open Typing_core
 open Typing_unify
 
 (* ADT ctor fields must be single-scoreboard-int values (§12.1 uniform
-   representation): scalars and handles. TArrDyn is a (base, len) vreg
+   representation): scalars and handles. TArray is a (base, len) vreg
    PAIR per §3.4 so it doesn't fit one cell field — rejected in v1. *)
 (* G4: arity + type-variable-scope validator (§13.11 decision 6). A
    SEPARATE walk from check_field_type/check_record_field_type (which
@@ -23,23 +23,19 @@ open Typing_unify
 let rec check_typ_ok (allowed_params : string list) (t : typ) : unit =
   match resolve t with
   | TAdt (name, args) ->
-      (if Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name then
-         let arity =
-           match Hashtbl.find_opt adt_decls name with
-           | Some (params, _) -> List.length params
-           | None -> 0   (* record type: always arity 0 (decision 5) *)
-         in
-         if List.length args <> arity then
+      (match type_params name with
+       | Some ps when List.length args <> List.length ps ->
            raise (Error (Printf.sprintf
              "type %s expects %d type argument(s), got %d"
-             name arity (List.length args))));
+             name (List.length ps) (List.length args)))
+       | _ -> ());
         (* an unknown name is reported by the representability checker
            that runs alongside this one; don't duplicate the message *)
       List.iter (check_typ_ok allowed_params) args
   | TParam p ->
       if not (List.mem p allowed_params) then
         raise (Error (Printf.sprintf "unbound type variable '%s" p))
-  | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+  | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
       check_typ_ok allowed_params t
   | TTuple ts -> List.iter (check_typ_ok allowed_params) ts
   | TFun (ps, ret) ->
@@ -55,7 +51,7 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
          representable cell fields — so accepting it here is sound.
          Decl-time fields are always annotation-concrete anyway. *)
   | TInt | TFloat | TBool -> ()
-  | TList _ -> ()   (* single int handle *)
+  | TList _ | TArray _ -> ()   (* single int handle *)
   | TParam _ -> ()
       (* G4: a decl-side type var is representable by construction
          (every instantiation is one int, §13.1); scope (is this name
@@ -75,25 +71,34 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
            it before this type (v1 has no forward references between \
            type declarations)" decl cname n))
       else List.iter (check_field_type decl cname) args
-  | TArrDyn _ ->
-      raise (Error (Printf.sprintf
-        "type %s, constructor %s: darr fields are not supported in v1 \
-         (a dynamic array is a base+len pair, not a single handle)"
-        decl cname))
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TSelector | TPos ->
       raise (Error (Printf.sprintf
         "type %s, constructor %s: field type is not representable as an \
          ADT field" decl cname))
   | TArrStatic _ | TMat _ ->
       raise (Error (Printf.sprintf
         "type %s, constructor %s: static arrays/matrices are compile-time \
-         storage, not first-class values — use a darr-free encoding or \
+         storage, not first-class values — use Array.make or \
          a list" decl cname))
   | TRef _ ->
       raise (Error (Printf.sprintf
         "type %s, constructor %s: ref fields would break purity — \
          rejected" decl cname))
   | TFun _ -> ()   (* a handle like any other; called through `apply` *)
+
+(* G4b: multi-param decls make duplicate binders expressible
+   (`type ('a, 'a) t = ...`) — reject before registration so the
+   List.combine-based instantiation sites never silently shadow. *)
+let check_params (name : string) (params : string list) : unit =
+  let rec first_dup = function
+    | [] -> None
+    | p :: rest -> if List.mem p rest then Some p else first_dup rest
+  in
+  match first_dup params with
+  | Some p -> raise (Error (Printf.sprintf
+      "duplicate type parameter '%s in declaration of %s" p name))
+  | None -> ()
 
 (* [declared]: the name was entered by [register_types] already. *)
 let register_type_decl ?(declared = false) (name : string)
@@ -105,17 +110,7 @@ let register_type_decl ?(declared = false) (name : string)
      || not ((name.[0] >= 'a' && name.[0] <= 'z') || name.[0] = '_') then
     raise (Error (Printf.sprintf
       "type name '%s' must start with a lowercase letter" name));
-  (* G4b: multi-param decls make duplicate binders expressible
-     (`type ('a, 'a) t = ...`) — reject before registration so the
-     List.combine-based instantiation sites never silently shadow. *)
-  let rec first_dup = function
-    | [] -> None
-    | p :: rest -> if List.mem p rest then Some p else first_dup rest
-  in
-  (match first_dup params with
-   | Some p -> raise (Error (Printf.sprintf
-       "duplicate type parameter '%s in declaration of %s" p name))
-   | None -> ());
+  check_params name params;
   (* Register the name (and its param list/arity) before validating
      fields so self-recursive/self-applied fields resolve — D3,
      extended by G4 to the param list too (`type 'a tree = Leaf | Node
@@ -124,7 +119,8 @@ let register_type_decl ?(declared = false) (name : string)
   Hashtbl.replace adt_decls name (params, ctors);
   List.iteri (fun tag (cname, fields) ->
     if String.length cname = 0
-       || not (cname.[0] >= 'A' && cname.[0] <= 'Z') then
+       || not (cname.[0] >= 'A' && cname.[0] <= 'Z')
+       || String.contains cname '.' then
       raise (Error (Printf.sprintf
         "type %s: constructor '%s' must be Capitalized (this is how \
          patterns tell constructors from variables)" name cname));
@@ -144,12 +140,8 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
     : unit =
   match resolve ft with
   | TVar _ -> ()   (* Phase E: see check_field_type's TVar note *)
-  | TInt | TFloat | TBool | TList _ -> ()
-  | TParam _ -> ()
-      (* G4: representable in isolation; parameterized records are
-         deferred (decision 5), so check_typ_ok — called alongside
-         this checker with an EMPTY allowed-param set — is what
-         actually rejects a bare 'a in a record field. *)
+  | TInt | TFloat | TBool | TList _ | TArray _ -> ()
+  | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter (check_field_type decl fname) ts
   | TAdt (n, args) ->
       if not (Hashtbl.mem adt_decls n) && not (Hashtbl.mem record_decls n)
@@ -159,12 +151,8 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
            this type (v1 has no forward references between type \
            declarations)" decl fname n))
       else List.iter (check_field_type decl fname) args
-  | TArrDyn _ ->
-      raise (Error (Printf.sprintf
-        "type %s, field %s: darr fields are not supported in v1 \
-         (a dynamic array is a base+len pair, not a single handle)"
-        decl fname))
-  | TUnit | TSelector | TPos ->
+  | TUnit -> ()
+  | TSelector | TPos ->
       raise (Error (Printf.sprintf
         "type %s, field %s: field type is not representable as a \
          record field" decl fname))
@@ -178,8 +166,8 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
         decl fname))
   | TFun _ -> ()   (* a handle like any other; called through `apply` *)
 
-let register_record_decl ?(declared = false) (name : string) (fields : (string * typ) list)
-    : unit =
+let register_record_decl ?(declared = false) (name : string)
+    (params : string list) (fields : (string * typ) list) : unit =
   if not declared
      && (Hashtbl.mem adt_decls name || Hashtbl.mem record_decls name) then
     raise (Error ("duplicate type declaration: " ^ name));
@@ -187,13 +175,14 @@ let register_record_decl ?(declared = false) (name : string) (fields : (string *
      || not ((name.[0] >= 'a' && name.[0] <= 'z') || name.[0] = '_') then
     raise (Error (Printf.sprintf
       "type name '%s' must start with a lowercase letter" name));
+  check_params name params;
   if fields = [] then
     raise (Error (Printf.sprintf
       "record type %s must declare at least one field" name));
   (* Register the name first so self-recursive fields resolve
      (`type node = { v : int; next : node }` — the -1-free story for
      such a type is the user's problem, but the reference is legal). *)
-  Hashtbl.replace record_decls name fields;
+  Hashtbl.replace record_decls name (params, fields);
   List.iteri (fun idx (fname, ft) ->
     (match Hashtbl.find_opt record_fields fname with
      | Some (owner, _, _) ->
@@ -205,7 +194,7 @@ let register_record_decl ?(declared = false) (name : string) (fields : (string *
     (* a duplicate inside THIS decl is caught the same way because we
        insert as we go *)
     check_record_field_type name fname ft;
-    check_typ_ok [] ft;   (* G4: parameterized records deferred (decision 5) *)
+    check_typ_ok params ft;
     Hashtbl.replace record_fields fname (name, idx, ft)
   ) fields
 
@@ -219,9 +208,9 @@ and register_decl ~declared = function
   | TypeDecl (name, params, ctors) ->
       Srcloc.at_name name (fun () ->
         register_type_decl ~declared name params ctors)
-  | RecordDecl (name, fields) ->
+  | RecordDecl (name, params, fields) ->
       Srcloc.at_name name (fun () ->
-        register_record_decl ~declared name fields)
+        register_record_decl ~declared name params fields)
   | TypeRec ds ->
       List.iter (fun d ->
         let enter name add =
@@ -232,11 +221,11 @@ and register_decl ~declared = function
         match d with
         | TypeDecl (n, ps, cs) ->
             enter n (fun () -> Hashtbl.replace adt_decls n (ps, cs))
-        | RecordDecl (n, fs) ->
-            enter n (fun () -> Hashtbl.replace record_decls n fs)
+        | RecordDecl (n, ps, fs) ->
+            enter n (fun () -> Hashtbl.replace record_decls n (ps, fs))
         | _ -> ()) ds;
       List.iter (register_decl ~declared:true) ds
-  | Fun _ | Val _ | TypeAlias _ -> ()
+  | Fun _ | Val _ | Do _ | TypeAlias _ -> ()
 
 let build_sigs (prog : program) : unit =
   Hashtbl.clear fun_sigs;
@@ -251,7 +240,7 @@ let build_sigs (prog : program) : unit =
         List.iter (fun (_, t) -> check_typ_ok [] t) params;
         check_typ_ok [] ret;
         Hashtbl.replace fun_sigs name (List.map snd params, ret)
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
   ) prog
   ;
   sigs_complete := true
@@ -273,7 +262,7 @@ let register_ground_sigs (prog : program) : unit =
   let rec ground (t : typ) : bool =
     match t with
     | TInt | TFloat | TBool | TUnit | TSelector | TPos -> true
-    | TArrStatic (e, _) | TArrDyn e | TRef e | TList e -> ground e
+    | TArrStatic (e, _) | TArray e | TRef e | TList e -> ground e
     | TMat (e, _, _) -> ground e
     | TAdt (_, args) -> List.for_all ground args
     | TTuple ts -> List.for_all ground ts
@@ -287,5 +276,5 @@ let register_ground_sigs (prog : program) : unit =
         let tys = List.map snd params in
         if List.for_all ground tys && ground ret then
           Hashtbl.replace fun_sigs name (tys, ret)
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
   ) prog

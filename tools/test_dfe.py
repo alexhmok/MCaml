@@ -51,7 +51,7 @@ MCAML = os.path.join(REPO, "mcaml")
 REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
 CODE = re.compile(rb"\{tag:-2,code:(\d+)")
 # `let f a (b : int) =` at the start of a line, `let rec`/`and` included.
-FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+([a-z_][A-Za-z0-9_]*)"
+FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+(?!rec\b)([a-z_][A-Za-z0-9_]*)"
                  r"((?:\s+[a-z_][A-Za-z0-9_]*|\s*\([^)]*\))+)[^=\n]*=", re.M)
 PARAM = re.compile(r"\(([^)]*)\)|([a-z_][A-Za-z0-9_]*)")
 SHRINKS = {"__globals_init", "apply", "rt/apply"}
@@ -467,7 +467,7 @@ def fixed_cases(tmp):
     # owner's globals dropped: it is rejected.
     bypass = b"""let tbl = [|10;20;30;40|]
 let g (i : int) : int =
-  let a = tbl[i] in let b = tbl[i+1] in let c = a + b in
+  let a = tbl.(i) in let b = tbl.(i+1) in let c = a + b in
   let d = c * a in let e = d - b in let h = e * c in
   h + a + b + c + d + e
 let f (x : int) : int = cmd! "function mcaml:g__cont1"; 3
@@ -486,6 +486,14 @@ let f (x : int) : int = cmd! "function mcaml:g__cont1"; 3
     rc, err = build(bypass, d, ["-e", "f,g"], env=tb)
     if rc != 0 or dangling(read_files(d)):
         fail(f"cmd! naming a live function's helper: rc={rc} {err}")
+    # Top-level statements run at load, so they stay with any entry set.
+    d = os.path.join(tmp, "stmt")
+    rc, err = build(b"let log = [| 0 |]\nlet rec h x = if x < 1 then 0 else 2 + h (x - 1)\n"
+                    b"let f x = x + 1\nlet g x = x\nlet () = log.(0) <- h 3\n", d, ["-e", "f"])
+    files = read_files(d) if rc == 0 else {}
+    if (rc != 0 or not {"f", "h", "__main", "__globals_init"} <= set(files)
+            or "g" in files or dangling(files)):
+        fail(f"top-level statement: rc={rc} files={sorted(files)} {err}")
     print("  fixed cases done")
 
 

@@ -44,7 +44,7 @@ let classify_all () : int = classify (0 - 4) * 10000 + classify 0 * 100 + classi
 let arr_walk (a : arr[int, 4]) (i : int) (acc : int) : int =
   if i >= 4 then acc else arr_step a i acc
 let arr_step (a : arr[int, 4]) (i : int) (acc : int) : int =
-  arr_walk a (i + 1) (acc * 10 + a[i])
+  arr_walk a (i + 1) (acc * 10 + a.(i))
 let arr_test () : int =
   let v = [| 1; 2; 3; 4 |] in
   arr_walk v 0 0                                          (* 1234 *)

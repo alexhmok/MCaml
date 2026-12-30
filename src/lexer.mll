@@ -42,9 +42,14 @@ rule token = parse
   
   (* FIX: Ignore comments *)
   | "(*"     { let start = Lexing.lexeme_start lexbuf in
+               let opening = lexbuf.lex_start_p in
                let buf = Buffer.create 64 in
                Buffer.add_string buf "(*";
-               read_comment start buf lexbuf }
+               read_comment opening 1 buf lexbuf;
+               if !record_comments then
+                 comments := (start, Lexing.lexeme_end lexbuf,
+                              Buffer.contents buf) :: !comments;
+               token lexbuf }
 
   | int      { INT (int_of_string (Lexing.lexeme lexbuf)) }
   | float    { FLOAT (float_of_string (Lexing.lexeme lexbuf)) }
@@ -73,7 +78,7 @@ rule token = parse
   | "arr"    { T_ARR }
   | "mat"    { T_MAT }
   | "list"   { T_LIST }
-  | "darr"   { T_DARR }
+  | "array"  { T_ARRAY }
   | "region" { REGION }
   | "type"   { TYPE }
   | "match"  { MATCH }
@@ -95,7 +100,10 @@ rule token = parse
   | "lsr"    { SHIFTOP Ast.Lsr }
   | "asr"    { SHIFTOP Ast.Asr }
   | "lnot"   { LNOT }
+  | "mod"    { MOD }
+  | "assert" { ASSERT }
   | "->"     { ARROW }
+  | "<-"     { LARROW }
   | selector { SELECTOR (Lexing.lexeme lexbuf) }
   (* `xs @append_me`: a selector never runs on into a word, so this is
      list append; give back everything after the `@`. *)
@@ -105,6 +113,7 @@ rule token = parse
                lexbuf.lex_curr_p <- { start with pos_cnum = start.pos_cnum + 1 };
                AT }
   | "@"      { AT }
+  | "@@"     { ATAT }
   | "~"      { TILDE }
   | "^"      { CARET }
   | "|>"     { PIPE }
@@ -143,12 +152,16 @@ rule token = parse
   | "<="     { LEQ }
   | ">="     { GEQ }
   | "!="     { NEQ }
+  | "<>"     { LTGT }
   | "&&"     { AND }
   | "||"     { OR }
   | "|"      { BAR }
   | ":="     { COLEQ }
   | "!"      { BANG }
   | id       { ID (Lexing.lexeme lexbuf) }
+  (* `Array.make` and the other array functions: one name each. *)
+  | "Array." ['a'-'z'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
+             { ID (Lexing.lexeme lexbuf) }
   | tyvar    { TYVAR (Lexing.lexeme lexbuf) }
   | '"'      { let start = lexbuf.lex_start_p in
                let tok = read_string (Buffer.create 17) lexbuf in
@@ -173,38 +186,40 @@ and read_string buf = parse
   | _ { raise (SyntaxError ("Illegal string char: " ^ Lexing.lexeme lexbuf)) }
   | eof { raise (SyntaxError ("String not terminated")) }
 
-(* FIX: Comment Reader (Recursive) *)
-and read_comment start buf = parse
-  | "*)"     { if !record_comments then begin
-                 Buffer.add_string buf "*)";
-                 comments := (start, Lexing.lexeme_end lexbuf,
-                              Buffer.contents buf) :: !comments
-               end;
-               token lexbuf }
+(* The rest of a comment. Comments nest, and a string or a quoted
+   character inside one hides the delimiters it contains, as in OCaml.
+   [opening] is where the outermost comment starts; errors point there. *)
+and read_comment opening depth buf = parse
+  | "(*"     { Buffer.add_string buf "(*";
+               read_comment opening (depth + 1) buf lexbuf }
+  | "*)"     { Buffer.add_string buf "*)";
+               if depth > 1 then read_comment opening (depth - 1) buf lexbuf }
+  | '"'      { Buffer.add_char buf '"';
+               comment_string opening buf lexbuf;
+               read_comment opening depth buf lexbuf }
+  | "'\"'" | "'\\" ['\\' '"' '\'' 'n' 't' 'b' 'r' ' '] "'"
+             { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               read_comment opening depth buf lexbuf }
   | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
-               next_line lexbuf; read_comment start buf lexbuf }
+               next_line lexbuf; read_comment opening depth buf lexbuf }
   | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
-               read_comment start buf lexbuf }
-  | eof      { raise (SyntaxError ("Comment not terminated")) }
+               read_comment opening depth buf lexbuf }
+  | eof      { lexbuf.lex_start_p <- opening;
+               raise (SyntaxError ("Comment not terminated")) }
+
+and comment_string opening buf = parse
+  | '"'      { Buffer.add_char buf '"' }
+  | '\\' ['\\' '"']
+             { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               comment_string opening buf lexbuf }
+  | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               next_line lexbuf; comment_string opening buf lexbuf }
+  | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
+               comment_string opening buf lexbuf }
+  | eof      { lexbuf.lex_start_p <- opening;
+               raise (SyntaxError
+                 "Comment not terminated: a string inside it has no closing \"") }
 
 {
-  (* A `[` that touches the token before it is an index, `xs[0]`; with a
-     space it starts a list, `f [1; 2]`. *)
-  let last : (Lexing.lexbuf * token * int) option ref = ref None
-
-  let read (lexbuf : Lexing.lexbuf) : token =
-    let t = token lexbuf in
-    let glued ok =
-      match !last with
-      | Some (b, prev, stop) ->
-          b == lexbuf && stop = lexbuf.lex_start_p.pos_cnum && ok prev
-      | None -> false in
-    let t =
-      match t with
-      | LBRACK when glued (function ID _ | RPAREN | RBRACK | RBAR | RBRACE | END -> true
-                               | _ -> false) ->
-          LBRACK_INDEX
-      | t -> t in
-    last := Some (lexbuf, t, lexbuf.lex_curr_p.pos_cnum);
-    t
+  let read = token
 }

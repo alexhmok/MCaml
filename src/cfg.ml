@@ -54,7 +54,6 @@ type polarity = Pos | Neg
    precedes cfg in the build order) can reference it too. Opaque to every
    existing pass; copy_prop/inline/unroll/regalloc/monomorphize only
    rewrite the vreg operands. *)
-type heap_pool = Ast.heap_pool = PoolScratch | PoolPermheap
 
 type instr =
   | IConst        of vreg * int
@@ -69,19 +68,18 @@ type instr =
   | IArrGet       of vreg * aid * vreg
   | IArrSetStatic of aid * int * vreg      (* storage[aid][k] := val, side-effecting *)
   | IArrSet       of aid * vreg * vreg     (* storage[aid][idx] := val, side-effecting *)
-  (* Phase A dynamic heap ops. Side-effecting (bump counter / NBT write);
-     DCE and CSE must leave them alone. IHeapGet reads NBT, mirrors IArrGet.
-     [IHeapAllocConst] is the compile-time-known-size sibling of [IHeapAlloc];
-     codegen straight-lines the append sequence. The vreg-form [IHeapAlloc]
-     is still reached for runtime-n allocations but codegen_cfg fails on it
-     until a TCO'd allocator helper lands. *)
-  | IHeapAllocConst of vreg * heap_pool * int          (* d = pool_next; pool_next += n (const) *)
-  | IHeapAlloc      of vreg * heap_pool * vreg         (* d = pool_next; pool_next += <n_vreg> *)
-  | IHeapGet        of vreg * heap_pool * vreg * vreg  (* d := pool[base + idx] *)
-  | IHeapSet        of heap_pool * vreg * vreg * vreg  (* pool[base + idx] := v, side-effecting *)
+  (* Arrays: an objpool cell {a: [x0, x1, ...]}, the handle its index.
+     Side-effecting (allocation, NBT write, or the hidden $arr_result
+     write of a macro read): DCE and CSE leave them alone. An array is
+     mutable, so a read may never move across an [IArraySet] or a call. *)
+  | IArrayConst     of vreg * int * int                (* d := new array of n copies of the constant k *)
+  | IArrayMake      of vreg * vreg * vreg              (* d := new array of n copies of x *)
+  | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
+  | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
+  | IArrayLen       of vreg * vreg                     (* d := length of a *)
   (* Phase B cons-list ops. Cons cells live in the unified objpool
      (tag-discriminated compound cells {tag:1, h, t} per §13.5),
-     separate from scratch/permheap. ICons bumps $objpool_next
+     like arrays. ICons bumps $objpool_next
      and writes NBT (side-effecting). IHead/ITail read via per-field
      macro helpers (mirror IArrGet's hidden $arr_result write). *)
   | ICons           of vreg * vreg * vreg              (* d := cons(h, t), side-effecting *)
@@ -96,7 +94,7 @@ type instr =
   | IAdtAlloc       of vreg * int * vreg list          (* d := alloc {tag, f0..fn} *)
   | ITagGet         of vreg * vreg                     (* d := cells[c].tag *)
   | IFieldGet       of vreg * vreg * int               (* d := cells[c].f<k> *)
-  (* Phase C region brackets. [IRegionEnter k] snapshots $scratch_next/
+  (* Phase C region brackets. [IRegionEnter k] snapshots
      $objpool_next into $region_save_<k>_* ; [IRegionExit (k, ret, typ)]
      copies the return value into the parent arena (via a per-[typ]
      deep-copy walker, if the type carries heap handles), truncates the
@@ -230,10 +228,9 @@ let instr_def (i : instr) : vreg option =
   | IArrGet (d, _, _)       -> Some d
   | IArrSetStatic _         -> None
   | IArrSet _               -> None
-  | IHeapAllocConst (d, _, _) -> Some d
-  | IHeapAlloc (d, _, _)    -> Some d
-  | IHeapGet (d, _, _, _)   -> Some d
-  | IHeapSet _              -> None
+  | IArrayConst (d, _, _) | IArrayMake (d, _, _)
+  | IArrayGet (d, _, _) | IArrayLen (d, _) -> Some d
+  | IArraySet _             -> None
   | ICons (d, _, _)         -> Some d
   | IHead (d, _)            -> Some d
   | ITail (d, _)            -> Some d
@@ -262,10 +259,10 @@ let instr_uses (i : instr) : vreg list =
   | IArrGet (_, _, idx)     -> [idx]
   | IArrSetStatic (_, _, v) -> [v]
   | IArrSet (_, idx, v)     -> [idx; v]
-  | IHeapAllocConst _       -> []
-  | IHeapAlloc (_, _, n)    -> [n]
-  | IHeapGet (_, _, b, i)   -> [b; i]
-  | IHeapSet (_, b, i, v)   -> [b; i; v]
+  | IArrayConst _           -> []
+  | IArrayMake (_, x, y) | IArrayGet (_, x, y) -> [x; y]
+  | IArraySet (a, i, v)     -> [a; i; v]
+  | IArrayLen (_, a)        -> [a]
   | ICons (_, h, t)         -> [h; t]
   | IHead (_, c)            -> [c]
   | ITail (_, c)            -> [c]
@@ -303,10 +300,11 @@ let map_instr_operands ~(def : vreg -> vreg) ~(use : vreg -> vreg)
   | IArrGet (d, id, idx)     -> IArrGet (def d, id, use idx)
   | IArrSetStatic (id, k, v) -> IArrSetStatic (id, k, use v)
   | IArrSet (id, idx, v)     -> IArrSet (id, use idx, use v)
-  | IHeapAllocConst (d, p, n) -> IHeapAllocConst (def d, p, n)
-  | IHeapAlloc (d, p, n)     -> IHeapAlloc (def d, p, use n)
-  | IHeapGet (d, p, b, idx)  -> IHeapGet (def d, p, use b, use idx)
-  | IHeapSet (p, b, idx, v)  -> IHeapSet (p, use b, use idx, use v)
+  | IArrayConst (d, n, k)   -> IArrayConst (def d, n, k)
+  | IArrayMake (d, n, x)    -> IArrayMake (def d, use n, use x)
+  | IArrayGet (d, a, i)     -> IArrayGet (def d, use a, use i)
+  | IArraySet (a, i, v)     -> IArraySet (use a, use i, use v)
+  | IArrayLen (d, a)        -> IArrayLen (def d, use a)
   | ICons (d, h, t)          -> ICons (def d, use h, use t)
   | IHead (d, c)             -> IHead (def d, use c)
   | ITail (d, c)             -> ITail (def d, use c)
@@ -455,18 +453,11 @@ let string_of_instr (i : instr) : string =
   | IArrGet (d, id, idx) -> Printf.sprintf "%s := %s[%s]" d id idx
   | IArrSetStatic (id, k, v) -> Printf.sprintf "%s[%d] := %s" id k v
   | IArrSet (id, idx, v) -> Printf.sprintf "%s[%s] := %s" id idx v
-  | IHeapAllocConst (d, p, n) ->
-      Printf.sprintf "%s := halloc[%s](%d)" d
-        (match p with PoolScratch -> "scratch" | PoolPermheap -> "permheap") n
-  | IHeapAlloc (d, p, n) ->
-      Printf.sprintf "%s := halloc[%s](%s)" d
-        (match p with PoolScratch -> "scratch" | PoolPermheap -> "permheap") n
-  | IHeapGet (d, p, b, i) ->
-      Printf.sprintf "%s := hget[%s](%s + %s)" d
-        (match p with PoolScratch -> "scratch" | PoolPermheap -> "permheap") b i
-  | IHeapSet (p, b, i, v) ->
-      Printf.sprintf "hset[%s](%s + %s) := %s"
-        (match p with PoolScratch -> "scratch" | PoolPermheap -> "permheap") b i v
+  | IArrayConst (d, n, k) -> Printf.sprintf "%s := array_const %d %d" d n k
+  | IArrayMake (d, n, x)  -> Printf.sprintf "%s := array_make %s %s" d n x
+  | IArrayGet (d, a, i)   -> Printf.sprintf "%s := %s.(%s)" d a i
+  | IArraySet (a, i, v)   -> Printf.sprintf "%s.(%s) <- %s" a i v
+  | IArrayLen (d, a)      -> Printf.sprintf "%s := array_length %s" d a
   | ICons (d, h, t) -> Printf.sprintf "%s := cons(%s, %s)" d h t
   | IHead (d, c)    -> Printf.sprintf "%s := head(%s)" d c
   | ITail (d, c)    -> Printf.sprintf "%s := tail(%s)" d c

@@ -73,16 +73,16 @@ let tour_data () : int =
 let dot4 (u : arr[int, 4]) (v : arr[int, 4]) : int =
   let r = ref 0 in
   for i = 0 to 4 do
-    r := !r + u[i] * v[i]
+    r := !r + u.(i) * v.(i)
   done;
   !r
 
 let tour_arrays () : int =
   let a = [| 1; 2; 3; 4 |] in
-  a[0] := a[0] + lut[2];               (* a[0] = 1 + 4 = 5 *)
+  a.(0) <- a.(0) + lut.(2);               (* a.(0) = 1 + 4 = 5 *)
   let m = [| [| 1; 2 |]; [| 3; 4 |] |] in   (* promotes to mat[int, 2, 2] *)
   let w = [| 2; 2; 2; 2 |] in
-  dot4 a w + m[1, 0]                 (* 28 + 3 = 31 *)
+  dot4 a w + m.(1).(0)                 (* 28 + 3 = 31 *)
 
 (* ---- 7. Q16.16 fixed-point floats ------------------------------- *)
 let tour_floats () : int =
