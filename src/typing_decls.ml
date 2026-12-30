@@ -236,7 +236,7 @@ and register_decl ~declared = function
             enter n (fun () -> Hashtbl.replace record_decls n fs)
         | _ -> ()) ds;
       List.iter (register_decl ~declared:true) ds
-  | Fun _ | Val _ | TypeAlias _ -> ()
+  | Fun _ | Val _ | Do _ | TypeAlias _ -> ()
 
 let build_sigs (prog : program) : unit =
   Hashtbl.clear fun_sigs;
@@ -251,7 +251,7 @@ let build_sigs (prog : program) : unit =
         List.iter (fun (_, t) -> check_typ_ok [] t) params;
         check_typ_ok [] ret;
         Hashtbl.replace fun_sigs name (List.map snd params, ret)
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
   ) prog
   ;
   sigs_complete := true
@@ -287,5 +287,5 @@ let register_ground_sigs (prog : program) : unit =
         let tys = List.map snd params in
         if List.for_all ground tys && ground ret then
           Hashtbl.replace fun_sigs name (tys, ret)
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
   ) prog

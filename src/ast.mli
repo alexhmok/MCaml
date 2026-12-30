@@ -28,6 +28,7 @@ type pattern =
   | PRecord of (string * pattern) list
   | POr of pattern list
   | PAs of pattern * string
+  | PAnnot of pattern * typ   (* (p : t); `()` is (_ : unit) *)
 type binop =
     Add
   | Sub
@@ -84,6 +85,8 @@ type expr =
   | When of expr * expr   (* only as the direct body of a match arm *)
   | Apply of expr * expr list   (* f x y; gone after partial_app *)
   | LetFun of bool * local_fun list * expr
+  | LetAnd of let_binding list * expr   (* let .. and .. in e; gone after alpha *)
+  | Annot of expr * typ   (* (e : t); gone after typing (erase.ml) *)
   | Sugar of sugar        (* gone after desugar.ml *)
   (* Source location of the wrapped expression (diagnostics only). The
      parser wraps compound expressions and cmd! commands (statement-
@@ -96,6 +99,9 @@ type expr =
      is byte-identical. *)
   | Loc of Srcloc.t * expr
 and local_fun = string * (string * typ) list * typ * expr
+and let_binding =
+    BPat of pattern * expr
+  | BFun of local_fun
 and sugar =
     IfThen of expr * expr
   | While of expr * expr
@@ -106,12 +112,15 @@ and sugar =
   | Bit of bitop * expr * expr
   | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
+  | AppRight of expr * expr   (* f @@ x *)
+  | Assert of Srcloc.t * expr
 type def =
     Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list
   | RecordDecl of string * (string * typ) list
   | TypeAlias of string * string list * typ
+  | Do of pattern * expr   (* let () = e, let _ = e; gone after desugar *)
   | TypeRec of def list
 type program = def list
 
@@ -144,7 +153,15 @@ val pattern_binders : pattern -> string list
 (* The or-free patterns a pattern stands for, in matching order. *)
 val expand_or : pattern -> pattern list
 
-(* Remove every location wrapper, recursively (tests compare AST shapes). *)
+(* Remove every location wrapper, recursively. *)
 val strip_locs : expr -> expr
 val strip_locs_def : def -> def
+
+(* The same, and forget the position `assert` prints: two definitions that
+   differ only in layout become equal. *)
+val strip_positions_def : def -> def
+
+(* [e] with a function applied to its direct subexpressions, and [pat] to
+   its patterns. *)
+val map_sub : ?pat:(pattern -> pattern) -> (expr -> expr) -> expr -> expr
 

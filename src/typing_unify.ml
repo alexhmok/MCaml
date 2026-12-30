@@ -129,6 +129,10 @@ let tvar_bindable (t : typ) : string option =
      only because TParam is a new typ constructor (exhaustiveness). *)
   | TParam _ -> Some "type parameter"
 
+(* The types of code that is never reached (`assert false`). Unlike other
+   variables, one may stand for unit too: no value is ever produced. *)
+let unreached : typ option ref list ref = ref []
+
 let rec unify (t1 : typ) (t2 : typ) : unit =
   let t1 = resolve t1 and t2 = resolve t2 in
   match t1, t2 with
@@ -141,6 +145,12 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
         "internal error: unsubstituted type parameter '%s reached \
          unification — this is a compiler bug" p))
   | TVar r1, TVar r2 when r1 == r2 -> ()
+  | (TVar r, TUnit | TUnit, TVar r) when List.memq r !unreached ->
+      set_tvar r (Some TUnit)
+  (* The general variable stays, with its restriction. *)
+  | (TVar s as t), TVar r when List.memq r !unreached
+                               && not (List.memq s !unreached) ->
+      set_tvar r (Some t)
   | TVar r, t | t, TVar r ->
       if occurs r t then
         raise (Error (Printf.sprintf
@@ -182,6 +192,13 @@ let unify_msg (t1 : typ) (t2 : typ) (msg : string) : unit =
        the expected one. *)
     raise (Error (Printf.sprintf "%s (got %s, expected %s)" msg
                     (string_of_typ (resolve t1)) (string_of_typ (resolve t2))))
+
+(* [t] is written as [annot] by the user, which decides even where
+   inference may not: an open type can be unit if it says so. *)
+let unify_annot (t : typ) (annot : typ) (msg : string) : unit =
+  match resolve t, resolve annot with
+  | TVar r, TUnit -> set_tvar r (Some TUnit)
+  | _ -> unify_msg t annot msg
 
 (* For checks where NEITHER side is "the expected type" (the two
    operands of a binop, the two branches of an if, two match arms):
@@ -337,7 +354,7 @@ let global_free_tvars ~(except : string) () : typ option ref list =
 let rec is_value (e : expr) : bool =
   match e with
   | Int _ | Float _ | Bool _ | Unit | Nil | Var _ -> true
-  | Loc (_, e) -> is_value e
+  | Loc (_, e) | Annot (e, _) -> is_value e
   | Tuple es -> List.for_all is_value es
   | Record fs -> List.for_all (fun (_, e) -> is_value e) fs
   | Cons (h, t) -> is_value h && is_value t
@@ -390,4 +407,5 @@ let reset_state () : unit =
   tvar_names := [];
   trailing := false;
   trail := [];
+  unreached := [];
   Hashtbl.reset fun_schemes

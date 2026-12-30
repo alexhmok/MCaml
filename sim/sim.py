@@ -739,6 +739,7 @@ def _noop(world, depth, macros):
 
 _RE_SCHED = re.compile(r'schedule function mcaml:(\S+)')
 _RE_SET = re.compile(r'scoreboard players set (\S+) (\S+) (-?\d+)$')
+_RE_RESET = re.compile(r'scoreboard players reset (\S+) (\S+)$')
 _RE_GET = re.compile(r'scoreboard players get (\S+) (\S+)$')
 _RE_ADD = re.compile(r'scoreboard players add (\S+) (\S+) (-?\d+)$')
 _RE_REMOVE = re.compile(r'scoreboard players remove (\S+) (\S+) (-?\d+)$')
@@ -838,6 +839,15 @@ def _compile_plain(cmd: str):
         def op(world, depth, macros):
             world.scores[name] = val
             return val
+        return op
+
+    m = _RE_RESET.match(cmd)
+    if m:
+        name = m.group(1)
+
+        def op(world, depth, macros):
+            world.scores.pop(name, None)
+            return 1
         return op
 
     m = _RE_GET.match(cmd)

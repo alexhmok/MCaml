@@ -20,6 +20,7 @@ Builds into private temp folders (parallel-safe).
 import collections
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,22 +30,48 @@ FMT = os.path.join(REPO, "_build", "default", "fmt", "mcamlfmt.exe")
 MCAML = os.path.join(REPO, "_build", "default", "src", "main.exe")
 
 
+def string_end(src: str, i: int) -> int:
+    """Offset after the string literal that opens at i."""
+    i += 1
+    while i < len(src) and src[i] != '"':
+        i += 2 if src[i] == "\\" else 1
+    return i + 1
+
+
+# A quoted character in a comment; the only ones that matter hold a `"`.
+_CHAR = re.compile(r"'(?:[^\\'\n]|\\.)'")
+
+
+def comment_end(src: str, i: int) -> int:
+    """Offset after the comment that opens at i. As in OCaml, comments
+    nest, and a string or quoted character in one hides its contents."""
+    depth, i, n = 1, i + 2, len(src)
+    while i < n:
+        if src.startswith("(*", i):
+            depth, i = depth + 1, i + 2
+        elif src.startswith("*)", i):
+            depth, i = depth - 1, i + 2
+            if depth == 0:
+                return i
+        elif src[i] == '"':
+            i = string_end(src, i)
+        elif src[i] == "'" and (m := _CHAR.match(src, i)):
+            i = m.end()
+        else:
+            i += 1
+    raise ValueError("unterminated comment")
+
+
 def comments(src: str) -> list:
-    """Comment texts, mirroring lexer.mll: strings (with backslash
-    escapes) hide comment openers; comments do not nest."""
+    """Comment texts, mirroring lexer.mll."""
     out, i, n = [], 0, len(src)
     while i < n:
         if src.startswith("(*", i):
-            j = src.find("*)", i + 2)
-            if j < 0:
-                raise ValueError("unterminated comment")
-            out.append(src[i:j + 2])
-            i = j + 2
+            j = comment_end(src, i)
+            out.append(src[i:j])
+            i = j
         elif src[i] == '"':
-            i += 1
-            while i < n and src[i] != '"':
-                i += 2 if src[i] == "\\" else 1
-            i += 1
+            i = string_end(src, i)
         else:
             i += 1
     return out
@@ -55,12 +82,9 @@ def code_gaps(src: str) -> list:
     out, i, n = [], 0, len(src)
     while i < n:
         if src.startswith("(*", i):
-            i = src.find("*)", i + 2) + 2
+            i = comment_end(src, i)
         elif src[i] == '"':
-            i += 1
-            while i < n and src[i] != '"':
-                i += 2 if src[i] == "\\" else 1
-            i += 1
+            i = string_end(src, i)
         else:
             if src[i] in " \n":
                 out.append(i)
@@ -99,7 +123,9 @@ def tree(d: str) -> dict:
         for name in names:
             p = os.path.join(root, name)
             with open(p, "rb") as f:
-                files[os.path.relpath(p, d)] = f.read()
+                # formatting moves code, so the line an `assert` names may change
+                files[os.path.relpath(p, d)] = re.sub(
+                    rb"(Assertion failed: [^"]*):\d+", rb"\1", f.read())
     return files
 
 

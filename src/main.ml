@@ -190,7 +190,7 @@ let zonk_program program =
     | Fun (name, params, ret, body) ->
         Fun (name,
              List.map (fun (n, t) -> (n, Typing.zonk_default t)) params,
-             Typing.zonk_default ret, body)
+             Typing.zonk_default ret, Erase.expr body)
     | d -> d) program
 
 (* ---- Phase 1c: lower every Fun to a cfg_func ---- *)
@@ -206,7 +206,7 @@ let build_fn_table program
   let fn_order : string list ref = ref [] in
   ignore (per_def_errors (fun def ->
     match def with
-    | Val _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
+    | Val _ | Do _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> ()
     | Fun (name, _, _, _) ->
         (match Codegen.compile_def_to_cfg def with
          | None -> ()
@@ -776,15 +776,19 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
    per global val. Only emitted when the program has at least one
    val, so canary byte-diffs on programs without globals are
    unaffected. *)
-let globals_init_files globals : (string * string list) list =
-  if globals = [] then []
+let globals_init_files ~main globals : (string * string list) list =
+  if globals = [] && not main then []
   else
     let cmds =
       List.map (fun (name, _ty, ints) ->
         Codegen_helpers.cmd_arr_lit_const ("__g_" ^ name) ints
       ) globals
     in
-    [("__globals_init", cmds)]
+    (* The top-level `let () = e`: the file runs at datapack load, once
+       the arrays above have their values. *)
+    [("__globals_init",
+      cmds @ if main then ["return run function mcaml:" ^ Desugar.main_name]
+             else [])]
 
 (* Phase F5: shared apply-dispatch runtime. Emitted once per program
    (not per function) iff at least one closure shape survived
@@ -975,7 +979,17 @@ let () =
     Layout.set_user_functions
       (List.filter_map (function Fun (n, _, _, _) -> Some n | _ -> None)
          program);
-    let user_fns = user_funs in
+    (* A top-level `let () = e` is an entry point of its own, with or
+       without an entry set. *)
+    let has_main =
+      List.exists (function Fun (n, _, _, _) -> n = Desugar.main_name
+                          | _ -> false) program in
+    if has_main && List.mem Desugar.main_name user_funs then
+      failwith (Printf.sprintf
+        "the name '%s' is reserved for the top-level `let () = ..`"
+        Desugar.main_name);
+    let user_fns =
+      if has_main then Desugar.main_name :: user_funs else user_funs in
 
     (* Alpha-rename once up front so for_lift sees globally-unique binders. *)
     let program = per_def_errors (Alpha.h Alpha.M.empty) program in
@@ -1025,7 +1039,8 @@ let () =
             (check_names parsed @ check_definitions ~entries parsed));
     let live =
       if entries = [] then None
-      else Some (Dfe.reachable_functions fn_table entries)
+      else Some (Dfe.reachable_functions fn_table
+                   (if has_main then entries @ [Desugar.main_name] else entries))
     in
 
     (* Dead-val elimination (TODO.md): post-inline/monomorphize (so
@@ -1069,7 +1084,7 @@ let () =
     Closure_spec.print_report
       ~extra:(Closure_layout.extra_per_call ?live:is_live closure_layout);
 
-    let globals_files = globals_init_files globals in
+    let globals_files = globals_init_files ~main:has_main globals in
     let dispatch_files =
       apply_dispatch_files
         ?live:is_live
@@ -1078,6 +1093,20 @@ let () =
     Layout.register_root globals_files;
     Layout.register_shared dispatch_files;
     let all_files = all_files @ globals_files @ dispatch_files in
+    let all_files =
+      let asserts =
+        List.exists (fun (_, c) ->
+          List.exists (fun l ->
+            List.exists (fun (x, _) -> Assertion.is_file x) (Cost.refs l)) c)
+          all_files in
+      if not asserts then all_files
+      else begin
+        let files =
+          Assertion.files ~heap:(if any_dyn_heap_use then reset_cmds else []) in
+        Layout.register_shared files;
+        all_files @ files
+      end
+    in
     (* MCAML_REWRITES: before the scheduling passes, which must see them. *)
     let all_files =
       match Rewrites.from_env () with

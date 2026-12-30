@@ -116,6 +116,8 @@ let run (fn_table : (string, cfg_func) Hashtbl.t)
                not inside this call. Anything not a known function
                (another namespace, a #tag, a helper name) clobbers all. *)
             List.iter (function
+              (* a failed assertion never comes back *)
+              | Some g when Assertion.is_file g -> ()
               | Some g -> add g
               | None -> Hashtbl.replace unknown f ())
               (command_calls c)

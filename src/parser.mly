@@ -66,6 +66,73 @@ let func ps body =
   | [ (n, TUnit) ] when n == unit_param -> ([], body)
   | ps -> (ps, body)
 
+let as_pattern p x =
+  if is_ctor_name x || x = "_" then
+    Srcloc.at_name x (fun () -> failwith (Printf.sprintf
+      "pattern ... as %s: expected a variable name" x));
+  PAs (p, x)
+
+(* The pattern `()`. *)
+let unit_pattern = PAnnot (PWild, TUnit)
+
+(* `let name params : ret = body`: a function, or a constructor pattern
+   (`let Pair (a, b) = e`). *)
+let binding name ps ret body =
+  match ps with
+  | [ (p, t, _) ] when is_ctor_name name ->
+      let p =
+        match p, t with
+        | PVar x, _ when x == unit_param -> unit_pattern
+        | p, TVar _ -> p
+        | p, t -> PAnnot (p, t) in
+      BPat (PCtor (name, [ p ]),
+            match ret with None -> body | Some t -> Annot (body, t))
+  | _ ->
+      let (ps, body) = func ps body in
+      BFun (name, ps, (match ret with None -> fresh () | Some t -> t), body)
+
+let let_in pos b body =
+  at pos
+    (match b with
+     | BFun f -> LetFun (false, [ f ], body)
+     | BPat (PVar x, e) -> Let (x, e, body)
+     | BPat (PWild, e) -> Let ("_", e, body)
+     | BPat (p, e) -> Match (e, [ (p, body) ]))
+
+let let_def pos = function
+  | BFun (name, ps, t, body) ->
+      nonrec_funs := name :: !nonrec_funs;
+      Fun (name, ps, t, body)
+  | BPat ((PVar x | PCtor (x, [])), e) -> Val (x, e)
+  | BPat ((PWild | PAnnot (PWild, _)) as p, e) -> Do (p, e)
+  | BPat _ ->
+      error_at pos "a definition binds one name: write `let x = ..`, \
+                    `let () = ..` or `let _ = ..` at the top level, and take \
+                    values apart inside a function"
+
+(* `let a = .. and b = ..` at the top level *)
+let let_defs pos bs =
+  let names =
+    List.filter_map (function
+      | BFun (x, _, _, _) | BPat (PVar x, _) -> Some x
+      | BPat _ -> None) bs in
+  let rec check = function
+    | [] -> ()
+    | x :: rest when List.mem x rest ->
+        Srcloc.at_name (List.find (( = ) x) rest) (fun () ->
+          failwith (Printf.sprintf
+            "'%s' is bound twice in the same `let .. and ..`" x))
+    | _ :: rest -> check rest in
+  check names;
+  List.map (let_def pos) bs
+
+(* `_` in a record pattern stands for the fields not listed. *)
+let field_pats f rest =
+  if fst f = "_" && rest <> [] then
+    Srcloc.at_name (fst f) (fun () ->
+      failwith "`_` comes last in a record pattern: `{ x; _ }`");
+  f :: rest
+
 %}
 
 /* Tokens */
@@ -85,14 +152,14 @@ let func ps body =
 /* Symbols */
 %token LPAREN RPAREN LBRACE RBRACE COMMA COLON SEMICOLON
 %token DOT
-%token EQUAL PLUS MINUS TIMES DIV PERCENT LT GT LEQ GEQ NEQ AND OR
+%token EQUAL PLUS MINUS TIMES DIV PERCENT MOD LT GT LEQ GEQ NEQ LTGT AND OR
 %token PLUSDOT MINUSDOT TIMESDOT DIVDOT
 %token TILDE CARET EOF
 %token LBAR RBAR LBRACK LBRACK_INDEX RBRACK
 %token CONS
 %token REGION ARROW
 %token TYPE MATCH WITH OF BAR
-%token ANDKW REC WHEN AS FUNCTION WHILE DOWNTO BEGIN END AT LNOT
+%token ANDKW REC WHEN AS FUNCTION WHILE DOWNTO BEGIN END AT ATAT LNOT ASSERT
 %token <Ast.bitop> BITOP SHIFTOP
 
 /* Virtual precedence marker used to lower seq_expr reduction below operators */
@@ -113,9 +180,16 @@ let func ps body =
 %type <Ast.def list> let_definition
 %type <Ast.def list> pub_definition
 %type <Ast.def> let_fun
+%type <Ast.let_binding> let_binding
+%type <Ast.let_binding list> and_bindings
+%type <Ast.pattern> let_pattern
+%type <Ast.pattern> full_pattern
+%type <Ast.expr> rhs
+%type <Ast.pattern> nonid_pattern
+%type <string * Ast.expr> record_field_expr
+%type <string * Ast.pattern> record_field_pat
 %type <Ast.expr> simple
 %type <Ast.expr list> args
-%type <Ast.expr> pipe_target
 %type <(Ast.pattern * Ast.typ * Lexing.position) list> params
 %type <Ast.pattern * Ast.typ * Lexing.position> param
 %type <Ast.def> type_binding
@@ -157,6 +231,9 @@ let func ps body =
 
 /* Precedence */
 %nonassoc BELOW_SEMI
+/* `a; let ..`: the `let` goes on, rather than starting a definition after a
+   trailing `;`. */
+%nonassoc LET FUN
 %right SEMICOLON
 %nonassoc BELOW_BAR
 %left BAR
@@ -166,11 +243,11 @@ let func ps body =
 %right COLEQ
 %left OR
 %left AND
-%left EQUAL NEQ LT GT LEQ GEQ PIPE
-%right AT
+%left EQUAL NEQ LTGT LT GT LEQ GEQ PIPE
+%right AT ATAT
 %right CONS
 %left PLUS MINUS PLUSDOT MINUSDOT
-%left TIMES DIV PERCENT TIMESDOT DIVDOT BITOP
+%left TIMES DIV PERCENT MOD TIMESDOT DIVDOT BITOP
 %right SHIFTOP
 %left LBRACK_INDEX DOT
 /* `!r.x` is `(!r).x`, as in OCaml. */
@@ -201,15 +278,11 @@ params:
 param:
   | name = ID { (pattern_of_id name, fresh (), $startpos) }
   | LPAREN RPAREN { (PVar unit_param, TUnit, $startpos) }
-  | LPAREN p = pattern RPAREN { (p, fresh (), $startpos) }
-  | LPAREN p = pattern COLON t = typ RPAREN { (p, t, $startpos) }
-  | LPAREN p = pattern COMMA ps = pattern_comma_list RPAREN
-    { (PTuple (p :: ps), fresh (), $startpos) }
-  | LPAREN p = pattern COMMA ps = pattern_comma_list COLON t = typ RPAREN
-    { (PTuple (p :: ps), t, $startpos) }
+  | LPAREN p = full_pattern RPAREN { (p, fresh (), $startpos) }
+  | LPAREN p = full_pattern COLON t = typ RPAREN { (p, t, $startpos) }
   | LBRACE fields = record_field_pats RBRACE
     { (PRecord fields, fresh (), $startpos) }
-  | LPAREN pattern COLON typ COMMA
+  | LPAREN full_pattern COLON typ COMMA
     { error_at $startpos "write one parameter per pair of parentheses: \
         `f (a : int) (b : int)`" }
 
@@ -224,13 +297,42 @@ let_funs:
   | d = let_fun ANDKW rest = let_funs { d :: rest }
 
 let_definition:
-  | LET d = let_fun
-    { (match d with
-       | Fun (name, _, _, _) -> nonrec_funs := name :: !nonrec_funs
-       | _ -> ());
-      [d] }
+  | LET b = let_binding bs = and_bindings
+    { let_defs $startpos(b) (b :: bs) }
   | LET REC ds = let_funs { ds }
-  | LET name = ID EQUAL e = seq_expr { [Val (name, e)] }
+
+and_bindings:
+  | { [] }
+  | ANDKW b = let_binding rest = and_bindings { b :: rest }
+
+let_binding:
+  | x = ID e = rhs { BPat (pattern_of_id x, e) }
+  | x = ID COLON t = typ e = rhs { BPat (pattern_of_id x, Annot (e, t)) }
+  | p = let_pattern e = rhs { BPat (p, e) }
+  | p = let_pattern COLON t = typ e = rhs { BPat (p, Annot (e, t)) }
+  | name = ID ps = params body = rhs { binding name ps None body }
+  | name = ID ps = params COLON ret = typ body = rhs
+    { binding name ps (Some ret) body }
+
+/* A tuple needs no parentheses here; it is located at the token before
+   its first element, as one in parentheses is. */
+rhs:
+  | EQUAL e = seq_expr { e }
+  | EQUAL e = expr COMMA es = nonempty_arg_list { at $startpos (Tuple (e :: es)) }
+
+/* Patterns of `let` other than a name and `C p`, which start like a
+   function definition (see [let_binding]). */
+let_pattern:
+  | p = nonid_pattern { p }
+  | p = nonid_pattern AS x = ID { as_pattern p x }
+  | x = ID COMMA ps = pattern_comma_list { PTuple (pattern_of_id x :: ps) }
+  | p = nonid_pattern COMMA ps = pattern_comma_list { PTuple (p :: ps) }
+  | x = ID COMMA ps = pattern_comma_list AS y = ID
+    { as_pattern (PTuple (pattern_of_id x :: ps)) y }
+  | p = nonid_pattern COMMA ps = pattern_comma_list AS y = ID
+    { as_pattern (PTuple (p :: ps)) y }
+  | x = ID CONS p = cons_pattern { PCons (pattern_of_id x, p) }
+  | p = nonid_pattern CONS q = cons_pattern { PCons (p, q) }
 
 definition:
   | VAL name = ID
@@ -287,6 +389,7 @@ alias_typ:
 
 record_field_decls:
   | f = ID COLON t = typ { [(f, t)] }
+  | f = ID COLON t = typ SEMICOLON { [(f, t)] }
   | f = ID COLON t = typ SEMICOLON rest = record_field_decls { (f, t) :: rest }
 
 %inline opt_bar:
@@ -394,6 +497,7 @@ typ_atom_nonid:
 
 seq_expr:
   | e = expr %prec BELOW_SEMI { e }
+  | e = expr SEMICOLON %prec BELOW_SEMI { e }
   | e1 = expr SEMICOLON e2 = seq_expr { Seq(e1, e2) }
 
 (* What can stand as an argument, and be applied, without parentheses. *)
@@ -406,7 +510,10 @@ simple:
   | id = ID { Var id }
   | LPAREN RPAREN { Unit }
   | LPAREN e = seq_expr RPAREN { e }
+  | LPAREN e = seq_expr COLON t = typ RPAREN { at $startpos (Annot (e, t)) }
   | LPAREN e = expr COMMA rest = nonempty_arg_list RPAREN { at $startpos (Tuple (e :: rest)) }
+  | LPAREN e = expr COMMA rest = nonempty_arg_list COLON t = typ RPAREN
+    { at $startpos (Annot (at $startpos (Tuple (e :: rest)), t)) }
   /* begin/end are parentheses, as in OCaml. */
   | BEGIN e = seq_expr END { e }
   | BEGIN END { Unit }
@@ -429,11 +536,6 @@ args:
   | a = simple { [a] }
   | a = simple rest = args { a :: rest }
 
-/* `x |> f a b`, `x |> r.f` */
-pipe_target:
-  | f = simple { f }
-  | f = simple a = args { at $startpos (Apply (f, a)) }
-
 expr:
   | e = simple { e }
   | f = simple a = args { at $startpos (Apply (f, a)) }
@@ -449,23 +551,23 @@ expr:
   | e1 = expr AT e2 = expr { at $startpos($2) (Sugar (Append(e1, e2))) }
   | e1 = expr op = BITOP e2 = expr { at $startpos(op) (Sugar (Bit(op, e1, e2))) }
   | e1 = expr op = SHIFTOP e2 = expr { at $startpos(op) (Sugar (Bit(op, e1, e2))) }
+  | f = expr ATAT x = expr { at $startpos($2) (Sugar (AppRight (f, x))) }
   | LNOT e = simple { at $startpos (Sugar (Lnot e)) }
+  | ASSERT e = simple
+    { at $startpos (Sugar (Assert (Srcloc.of_lexpos $startpos, e))) }
   | e1 = expr CONS e2 = expr { at $startpos($2) (Cons(e1, e2)) }
 
-  | LET x = ID EQUAL e1 = seq_expr IN e2 = seq_expr { at $startpos (Let(x, e1, e2)) }
-  /* D7: destructuring let — parse-time sugar for a one-arm match.
-     Tuple patterns only (records destructure via match). Typing's
-     exhaustiveness check rejects a refutable pattern here (e.g.
-     `let (0, b) = e`) exactly as it would a one-arm match. */
-  | LET LPAREN p = pattern COMMA ps = pattern_comma_list RPAREN EQUAL e1 = seq_expr IN e2 = seq_expr
-      { at $startpos (Match(e1, [ (PTuple (p :: ps), e2) ])) }
-  | LET f = local_fun IN e2 = seq_expr { at $startpos (LetFun(false, [f], e2)) }
+  /* A pattern other than a name is a one-arm match, whose exhaustiveness
+     check rejects one that can fail. */
+  | LET b = let_binding IN e2 = seq_expr { let_in $startpos b e2 }
+  | LET b = let_binding ANDKW b2 = let_binding bs = and_bindings IN e2 = seq_expr
+      { at $startpos (LetAnd (b :: b2 :: bs, e2)) }
   | LET REC fs = local_funs IN e2 = seq_expr { at $startpos (LetFun(true, fs, e2)) }
   | IF cond = expr THEN e1 = expr %prec THEN { at $startpos (Sugar (IfThen(cond, e1))) }
   | IF cond = expr THEN e1 = expr ELSE e2 = expr { at $startpos (If(cond, e1, e2)) }
 
   /* `x |> f a` is `f a x`. */
-  | arg = expr PIPE target = pipe_target
+  | arg = expr PIPE target = expr
     { at $startpos(target)
         (Sugar (Pipe (arg, target))) }
 
@@ -508,6 +610,8 @@ expr:
     { let (ps, body) = func params body in at $startpos (Lambda (ps, body)) }
 
   | MATCH e = seq_expr WITH opt_bar arms = match_arms { at $startpos (Match(e, arms)) }
+  | MATCH e = expr COMMA es = nonempty_arg_list WITH opt_bar arms = match_arms
+    { at $startpos (Match(at $startpos (Tuple (e :: es)), arms)) }
   | FUNCTION opt_bar arms = match_arms { at $startpos (Sugar (Function arms)) }
 
 local_fun:
@@ -530,8 +634,8 @@ match_arm:
      (shift) instead of reducing the arm and making the whole match the
      left operand. Same resolution gives trailing `| arm`s to the
      innermost match. */
-  | p = pattern ARROW body = expr %prec BELOW_BAR { (p, body) }
-  | p = pattern WHEN g = expr ARROW body = expr %prec BELOW_BAR { (p, When(g, body)) }
+  | p = full_pattern ARROW body = expr %prec BELOW_BAR { (p, body) }
+  | p = full_pattern WHEN g = expr ARROW body = expr %prec BELOW_BAR { (p, When(g, body)) }
 
 /* D6: `::` in pattern position. A layered grammar (atom / cons chain)
    gives right associativity without touching the expr-level %right CONS
@@ -542,11 +646,15 @@ match_arm:
 /* OCaml's layering: `as` loosest, then `|`, then `::`. */
 pattern:
   | p = or_pattern { p }
-  | p = pattern AS x = ID
-      { if is_ctor_name x || x = "_" then
-          Srcloc.at_name x (fun () -> failwith (Printf.sprintf
-            "pattern ... as %s: expected a variable name" x));
-        PAs(p, x) }
+  | p = pattern AS x = ID { as_pattern p x }
+
+/* A pattern where `,` cannot mean anything else. `as` names the whole
+   tuple before it. */
+full_pattern:
+  | p = pattern { p }
+  | p = pattern COMMA ps = pattern_comma_list { PTuple (p :: ps) }
+  | p = pattern COMMA ps = pattern_comma_list AS x = ID
+    { as_pattern (PTuple (p :: ps)) x }
 
 or_pattern:
   | p = cons_pattern { p }
@@ -564,29 +672,43 @@ app_pattern:
   | c = ID p = atom_pattern { ctor_pattern c [p] }
 
 atom_pattern:
+  | name = ID { pattern_of_id name }
+  | p = nonid_pattern { p }
+
+nonid_pattern:
   | i = INT { PInt i }
   | MINUS i = INT { PInt (-i) }
-  | name = ID { pattern_of_id name }
+  | LPAREN RPAREN { unit_pattern }
+  | LPAREN p = full_pattern COLON t = typ RPAREN { PAnnot (p, t) }
   | LBRACK RBRACK { PNil }
-  | LPAREN p = pattern RPAREN { p }
-  /* D7: tuple pattern — (p1, p2, ...). One-element parens stay
-     grouping (the arm above). */
-  | LPAREN p = pattern COMMA ps = pattern_comma_list RPAREN { PTuple (p :: ps) }
+  /* D7: grouping, or a tuple pattern — (p1, p2, ...). */
+  | LPAREN p = full_pattern RPAREN { p }
   /* D8: record pattern — fields permutable and omittable (missing =
      PWild; resolution against the decl is typing's job). */
   | LBRACE fields = record_field_pats RBRACE { PRecord fields }
 
 pattern_comma_list:
-  | p = pattern { [p] }
-  | p = pattern COMMA rest = pattern_comma_list { p :: rest }
+  | p = or_pattern { [p] }
+  | p = or_pattern COMMA rest = pattern_comma_list { p :: rest }
+
+/* `{ x }` is `{ x = x }`; the formatter knows it by the shared string. */
+record_field_expr:
+  | f = ID EQUAL e = expr { (f, e) }
+  | f = ID { (f, Var f) }
 
 record_field_exprs:
-  | f = ID EQUAL e = expr { [(f, e)] }
-  | f = ID EQUAL e = expr SEMICOLON rest = record_field_exprs { (f, e) :: rest }
+  | f = record_field_expr { [f] }
+  | f = record_field_expr SEMICOLON { [f] }
+  | f = record_field_expr SEMICOLON rest = record_field_exprs { f :: rest }
+
+record_field_pat:
+  | f = ID EQUAL p = pattern { (f, p) }
+  | f = ID { (f, if f = "_" then PWild else PVar f) }
 
 record_field_pats:
-  | f = ID EQUAL p = pattern { [(f, p)] }
-  | f = ID EQUAL p = pattern SEMICOLON rest = record_field_pats { (f, p) :: rest }
+  | f = record_field_pat { [f] }
+  | f = record_field_pat SEMICOLON { [f] }
+  | f = record_field_pat SEMICOLON rest = record_field_pats { field_pats f rest }
 
 expr_semi_list:
   | { [] }
@@ -594,6 +716,7 @@ expr_semi_list:
 
 nonempty_expr_semi_list:
   | e = expr { [e] }
+  | e = expr SEMICOLON { [e] }
   | e = expr SEMICOLON rest = nonempty_expr_semi_list { e :: rest }
 
 nonempty_arg_list:
@@ -617,7 +740,7 @@ coord_part:
   | CARET MINUS i = INT   { Local (Some (float_of_int (-i))) }
 
 %inline binop:
-  | PLUS { Add } | MINUS { Sub } | TIMES { Mult } | DIV { Div } | PERCENT { Mod }
+  | PLUS { Add } | MINUS { Sub } | TIMES { Mult } | DIV { Div } | PERCENT { Mod } | MOD { Mod }
   | PLUSDOT { FAdd } | MINUSDOT { FSub } | TIMESDOT { FMult } | DIVDOT { FDiv }
-  | EQUAL { Eq } | NEQ { Neq } | LT { Lt } | GT { Gt } | LEQ { Leq } | GEQ { Geq }
+  | EQUAL { Eq } | NEQ { Neq } | LTGT { Neq } | LT { Lt } | GT { Gt } | LEQ { Leq } | GEQ { Geq }
   | AND { And } | OR { Or }

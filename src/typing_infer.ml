@@ -58,7 +58,8 @@ let is_builtin_app (f : string) (args : expr list) : bool =
   | "is_nil", [_] | "to_float", [_] | "to_int", [_]
   | "raw_of_float", [_] | "float_of_raw", [_]
   | "array_make", [_; _] | "array_get", [_; _] | "array_set", [_; _; _]
-  | "head", [_] | "tail", [_] -> true
+  | "head", [_] | "tail", [_] | "__not", [_] -> true
+  | f, [] -> f = Assertion.absurd
   | _ -> false
 
 (* [ret], the return type of [f], is that of its body. [unify] never lets
@@ -86,6 +87,13 @@ let rec infer env e =
     at_expr e (fun () -> unify_msg te t msg) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> infer env e)
+  | Annot (e, t) ->
+      let te = infer env e in
+      at_expr e (fun () ->
+        unify_annot te t
+          (if t = TUnit then "this must be of type unit"
+           else "the value does not have the type it is given"));
+      t
   | Int _ -> TInt
   | Float _ -> TFloat
     (* Phase N / N1: Float literals now have a real type. The Q16.16
@@ -341,7 +349,7 @@ let rec infer env e =
               admits exactly their legal ones). *)
            let builtin_arity = function
              | "is_nil" | "to_float" | "to_int" | "raw_of_float"
-             | "float_of_raw" | "head" | "tail" -> Some 1
+             | "float_of_raw" | "head" | "tail" | "not" -> Some 1
              | "array_make" | "array_get" -> Some 2
              | "array_set" -> Some 3
              | _ -> None
@@ -619,7 +627,7 @@ let rec infer env e =
         fs;
       infer env' e2
 
-  | Sugar _ | Apply _ -> raise (Error "internal error: surface syntax reached typing")
+  | Sugar _ | Apply _ | LetAnd _ -> raise (Error "internal error: surface syntax reached typing")
 
   | Nil ->
       (* E4b: 'a list — every [] mention gets a fresh element tvar,
@@ -728,6 +736,14 @@ and infer_builtin_app env f args =
       unify_at env arg (TList (fresh_tvar ()))
         "is_nil: arg must be a list";
       TBool
+
+  | "__not", [a] ->
+      unify_at env a TBool "not: arg must be bool";
+      TBool
+  | _, [] ->
+      (match fresh_tvar () with
+       | TVar r as t -> unreached := r :: !unreached; t
+       | t -> t)
 
   | "to_float", [a] ->
       unify_at env a TInt "to_float: arg must be int";

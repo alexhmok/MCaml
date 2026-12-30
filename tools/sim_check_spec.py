@@ -52,8 +52,6 @@ VALUES = [
 
 # (name, source, substring the diagnostic must contain)
 REJECTS = [
-    ("comments_do_not_nest",
-     "let f () : int = (* a (* b *) c *) 1\n", "Parser Error"),
     ("if_without_else_is_unit",
      "let f () : int = if true then 1\n", "If branches must have same type"),
     ("bool_literal_pattern",

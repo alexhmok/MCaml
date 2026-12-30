@@ -8,7 +8,7 @@
 open Ast
 
 let parse (src : string) : Ast.program =
-  List.map Ast.strip_locs_def (Parser.prog Lexer.read (Lexing.from_string src))
+  List.map Ast.strip_positions_def (Parser.prog Lexer.read (Lexing.from_string src))
 
 let fmt s = Mcfmt.format_string s
 
@@ -45,7 +45,10 @@ let gen_param () =
 let rec gen_pat d =
   if d = 0 then pick [ PWild; PVar "p"; PInt 3; PInt (-2); PCtor ("A", []); PNil ]
   else
-    match Random.State.int rnd 8 with
+    match Random.State.int rnd 11 with
+    | 8 -> PAnnot (gen_pat (d - 1), gen_typ ())
+    | 9 -> PAnnot (PWild, TUnit)
+    | 10 -> let f = "f" in PRecord [ (f, PVar f); ("_", PWild) ]
     | 0 -> PCtor ("B", [ gen_pat (d - 1) ])
     | 1 -> PCons (gen_pat (d - 1), gen_pat (d - 1))
     | 2 -> PTuple [ gen_pat (d - 1); gen_pat (d - 1) ]
@@ -70,7 +73,16 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 36 with
+    match Random.State.int rnd 44 with
+    | 36 -> Annot (g (), gen_typ ())
+    | 37 -> Sugar (AppRight (g (), g ()))
+    | 38 -> Sugar (Assert (Srcloc.none, g ()))
+    | 39 | 40 ->
+        LetAnd (List.init (2 + Random.State.int rnd 2) (fun _ ->
+          if chance 3 then BFun (gen_local g) else BPat (gen_pat 2, g ())), g ())
+    | 41 -> Let ("a", Annot (g (), gen_typ ()), g ())
+    | 42 -> let f = "f" in Record [ (f, Var f); ("g", g ()) ]
+    | 43 -> let f = "f" in Sugar (Update (g (), [ (f, Var f) ]))
     | 0 | 1 -> BinOp (pick binops, g (), g ())
     | 2 -> BinOp (Sub, Int 0, g ())
     | 3 -> Let (pick [ "a"; "b" ], g (), g ())
@@ -127,7 +139,9 @@ let gen_type_def () =
   | _ -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
 
 let gen_def () =
-  match Random.State.int rnd 8 with
+  match Random.State.int rnd 10 with
+  | 8 -> Do (pick [ PWild; PAnnot (PWild, TUnit); PAnnot (PWild, TInt) ], gen 4)
+  | 9 -> Val ("v", Annot (gen 3, gen_typ ()))
   | 6 -> gen_type_def ()
   | 7 -> TypeRec (List.init (2 + Random.State.int rnd 2) (fun _ -> gen_type_def ()))
   | 0 -> Val ("v", gen 4)
@@ -195,6 +209,17 @@ let traps () =
       ("loops", "let f r = while !r > 0; true do (* c *) r := !r - 1 done; for i = !r downto 0 do g i (* d *) done\n");
       ("type group", "type 'a t = A of 'a * u (* 1 *)\n\n(* 2 *)\nand u = { x : int; (* 3 *) y : t }\nand v = int * int -> bool\ntype w = v\n");
       ("field call", "let f b x = ((b.act 1 (* c *) x).next ())[0] + (!b).act x(* d *) * -b.act ()\n");
+      ("let patterns", "let f p q = let a, (b : int), _ as c = p in let { x; y = (z, _); _ } = q in let () : unit = g () in let _ = 1 in let C (d, e) = q in let (D 3 | E) = q in let F = q in let h :: _ = p in let (i as j) = 1, 2 in a\n");
+      ("let and", "let f x = (* 1 *) let a = 1 (* 2 *) and b, c = x, 2 (* 3 *) and (* 4 *) g y : int = y + a and () = () (* 5 *) in (* 6 *) a + b; (let a = 1 and b = 2 in a); b\n");
+      ("annotations", "let f x = ((* 1 *) x + 1 (* 2 *) : int (* 3 *)) + (fun y -> y : int -> int) (2 : int); (x; y : bool); let z : int * int = (1, 2 : int * int) in let w = (z : int) in w\n");
+      ("@@ and |>", "let f g x = g @@ g 1 @@ x + 1; (g @@ x) @ y; (g @@ fun y -> y) + 1; g @@ (fun y -> y); 2; x |> g @@ 1 |> h; x |> (fun y -> y) |> function _ -> 1\n");
+      ("both spellings", "let f a b = a <> b (* 1 *) && a != b || a mod b * 3 % 2 = (a <> b) mod (a % b)\n");
+      ("not and assert", "let f a b = assert (not a && not (a <> b)); assert a; assert false; (assert (a) : unit); g (assert a) not\n");
+      ("puns", "let f { x; y = y; _ } r = { x; y = y } = { r with x; (* a *) z = z } && { x = x; } = { (g x) with x }\n");
+      ("trailing semicolons", "type t = { a : int; b : int; }\nlet f x = begin x; [1; 2; (* a *)]; [| 1; |]; (x; y;) (* b *); end\n");
+      ("tuples without parentheses", "let f a b = let c, d = b, a in let e = c, (* 1 *) d in match a, (* 2 *) b with | 0, _ -> 1 | c, d as e when c > d -> 2\nlet g x = x, 1\n");
+      ("top-level statements", "(* a *) let () = f () (* b *)\nlet _ = 1, 2\n(* c *)\nlet a = [| 1 |] (* d *) and b : arr[int, 1] = [| 2 |]\n\nand h x = (* e *) x\n");
+      ("nested comments", "(* a (* b *) \"*)\" '\"' c *) let f x = x (* (* *) *)\n");
       ("empty things", "let f () = g [||] [] () (h ())\n") ]
 
 (* ---- layout and comments ------------------------------------------- *)
@@ -215,6 +240,17 @@ let layout () =
   check_fmt "blank lines kept, collapsed"
     "let a () = 1\n\n\n\nlet b () =\n  cmd! \"x\";\n\n\n  2\nlet c () = 3\n"
     "let a () = 1\n\nlet b () =\n  cmd! \"x\";\n\n  2\nlet c () = 3\n"
+
+let everyday () =
+  check_fmt "spellings and short forms kept"
+    "let f a b = a<>b && a != b && a mod b = a%b && not a\nlet g x y={x;y}\nlet h {x; _} = { x with y=y }\n"
+    "let f a b = a <> b && a != b && a mod b = a % b && not a\nlet g x y = { x; y }\nlet h { x; _ } = { x with y = y }\n";
+  check_fmt "let and"
+    "let f () = let a=1 and b : int=2 in let g x=x and () = h () in g a+b\nlet a = [|1|]\nand b = [|2|]\n"
+    "let f () =\n  let a = 1\n  and b : int = 2 in\n  let g x = x\n  and () = h () in\n  g a + b\nlet a = [| 1 |]\nand b = [| 2 |]\n";
+  check_fmt "a function after @@"
+    "let f g = g @@ fun x->x+1\nlet () = f  @@ 3\n"
+    "let f g = g @@ fun x -> x + 1\nlet () = f @@ 3\n"
 
 let comments () =
   check_fmt "comment placement"
@@ -255,6 +291,7 @@ let suite =
       Alcotest.test_case "random AST round trip" `Quick random_roundtrip;
       Alcotest.test_case "precedence traps" `Quick traps;
       Alcotest.test_case "layout" `Quick layout;
+      Alcotest.test_case "everyday forms" `Quick everyday;
       Alcotest.test_case "comments" `Quick comments;
       Alcotest.test_case "include directives" `Quick includes;
     ]) ]

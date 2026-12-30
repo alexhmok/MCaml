@@ -128,6 +128,7 @@ let rec zip_pat w (p : pattern) (q : pattern) =
     when List.length ps = List.length qs -> List.iter2 (zip_pat w) ps qs
   | PCons (a, b), PCons (c, d) -> zip_pat w a c; zip_pat w b d
   | PAs (p, x), PAs (q, y) -> zip_pat w p q; note w ~binder:true x y
+  | PAnnot (p, _), PAnnot (q, _) -> zip_pat w p q
   | POr (p :: ps), POr (q :: qs) when List.length ps = List.length qs ->
       zip_pat w p q;
       (* later alternatives mention the first one's variables *)
@@ -140,6 +141,7 @@ let rec zip_pat w (p : pattern) (q : pattern) =
         | PRecord fs, PRecord gs ->
             List.iter2 (fun (_, a) (_, b) -> again a b) fs gs
         | PAs (p, x), PAs (q, y) -> again p q; note w ~binder:false x y
+        | PAnnot (p, _), PAnnot (q, _) -> again p q
         | _ -> () in
       List.iter2 again ps qs
   | PRecord fs, PRecord gs when List.length fs = List.length gs ->
@@ -163,6 +165,23 @@ let rec zip w (pre : expr) (post : expr) =
         List.iter2 (fun (p, _) (q, _) -> note w ~binder:true p q) ps qs;
         zip w a b) fs gs;
       zip w a b
+  (* alpha nests the bindings of `let .. and ..`, the first outermost *)
+  | LetAnd ([], a), b -> zip w a b
+  | LetAnd (BPat (p, a) :: rest, body), post ->
+      (match p, post with
+       | PVar x, Let (y, b, post) ->
+           note w ~binder:true x y; zip w a b; zip w (LetAnd (rest, body)) post
+       | PAnnot (PVar x, _), Let (y, Annot (b, _), post) ->
+           note w ~binder:true x y; zip w a b; zip w (LetAnd (rest, body)) post
+       | PWild, Let (_, b, post)
+       | PAnnot (PWild, TUnit), Seq (Annot (b, _), post) ->
+           zip w a b; zip w (LetAnd (rest, body)) post
+       | p, Match (b, [ (q, post) ]) ->
+           zip_pat w p q; zip w a b; zip w (LetAnd (rest, body)) post
+       | _ -> ())
+  | LetAnd (BFun f :: rest, body), LetFun (r, [ g ], post) ->
+      zip w (LetFun (r, [ f ], Unit)) (LetFun (r, [ g ], Unit));
+      zip w (LetAnd (rest, body)) post
   | For (i, a1, a2, a3), For (j, b1, b2, b3) ->
       note w ~binder:true i j; Hashtbl.replace w.for_vars j ();
       zip w a1 b1; zip w a2 b2; zip w a3 b3
@@ -302,7 +321,7 @@ let analyze ~(path : string) (text : string) : t =
         | Fun (name, params, ret, body) ->
             Fun (name,
                  List.map (fun (n, t) -> (n, Typing.zonk_default t)) params,
-                 Typing.zonk_default ret, body)
+                 Typing.zonk_default ret, Erase.expr body)
         | d -> d) program
       in
       Knormal.seed_ref_env program;

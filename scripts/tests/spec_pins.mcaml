@@ -129,7 +129,7 @@ let sp23_neg_int_pattern () : int =
   | -3 -> 2
   | _ -> 3                                    (* 2 *)
 
-(* SPEC §17: cmd! emits its string verbatim (after \" \\ escapes), and
+(* SPEC §17: cmd! emits its string verbatim (after its backslash escapes), and
    inside an if-arm it runs only when the arm is taken. *)
 let sp24_cmd_verbatim () : int =
   cmd! "say a\"b\\c";

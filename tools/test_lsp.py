@@ -318,6 +318,35 @@ def check_7g(c, tmp):
           f"included-file URI is percent-encoded {want} (got {res})")
 
 
+def check_7h(c, tmp):
+    # 7h. Names bound by `let .. and ..`, short record fields and
+    # patterns with a type; a top-level statement.
+    uri = "file://" + os.path.join(tmp, "everyday.mcaml")
+    text = ("type p = { wide : int; tall : int }\n"
+            "let area { wide; tall } = wide * tall\n"
+            "let go () : int =\n"
+            "  let wide = 1 and tall = 2 in\n"
+            "  let ((first : int), _) = (wide, 3) in\n"
+            "  area { wide; tall } + first\n"
+            "let () = assert (go () = 3)\n")
+    d = open_doc(c, uri, text)
+    check(d == [], f"everyday forms: no diagnostics (got {d})")
+    lines = text.split("\n")
+
+    def target(line, word):
+        r = c.request("textDocument/definition", {
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": lines[line].index(word)}})
+        s = ((r.get("result") or {}).get("range") or {}).get("start") or {}
+        return s.get("line"), s.get("character")
+    check(target(5, "tall") == (3, lines[3].index("tall")),
+          f"a short field leads to its variable (got {target(5, 'tall')})")
+    check(target(5, "first") == (4, lines[4].index("first")),
+          f"a name in an annotated pattern (got {target(5, 'first')})")
+    check(target(6, "go") == (2, lines[2].index("go")),
+          f"a call in a top-level statement (got {target(6, 'go')})")
+
+
 def new_client():
     c = Client()
     c.request("initialize", {"processId": None, "rootUri": None,
@@ -330,7 +359,8 @@ def more_checks(tmp):
     """Each section on a fresh server, so one failure cannot mask the
     next (an invalid-UTF-8 reply, say, aborts its own section only)."""
     for name, fn in [("7a", check_7a), ("7b", check_7b), ("7c", check_7c),
-                     ("7d", check_7d), ("7e", check_7e), ("7f", check_7f), ("7g", check_7g)]:
+                     ("7d", check_7d), ("7e", check_7e), ("7f", check_7f), ("7g", check_7g),
+                     ("7h", check_7h)]:
         c = new_client()
         try:
             fn(c, tmp)

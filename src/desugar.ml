@@ -18,7 +18,12 @@
      Node (l, v, r)              the constructor's three fields, when its
                                  declaration has three; patterns likewise
      let f (x : unit) = ..       let f () = let x = () in ..
-     x |> f a                    f a x
+     x |> f a, f a @@ x          f a x
+     let () = e in b             (e : unit); b
+     let (x : t) = e in b        let x = (e : t) in b
+     let () = e, let _ = e       at the top level: statements of one
+                                 function, `__main`, in source order
+     assert e                    if e then () else <run __assert<N>>
      a land b, ..                arithmetic for constant shifts and
                                  2^k - 1 masks, else __land(a, b), ..
      lnot a                      -1 - a
@@ -179,6 +184,26 @@ let bit env op a b =
 
 (* ---- expressions -------------------------------------------------------- *)
 
+(* A type annotation on an expression or a pattern. *)
+let annotation env (t : typ) : typ =
+  let t = expand env t in
+  let rec check = function
+    | TAdt (n, ts) ->
+        (match Hashtbl.find_opt env.arity n with
+         | None -> error "unknown type '%s'" n
+         | Some k when k <> List.length ts ->
+             error "type %s expects %d type argument(s), got %d" n k
+               (List.length ts)
+         | Some _ -> List.iter check ts)
+    | TParam p -> error "unbound type variable '%s" p
+    | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        check t
+    | TTuple ts -> List.iter check ts
+    | TFun (ts, r) -> List.iter check (r :: ts)
+    | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> () in
+  check t;
+  t
+
 let note_ctor env c = if c = "None" || c = "Some" then env.uses_option <- true
 
 let rec pattern env (p : pattern) : pattern =
@@ -195,9 +220,15 @@ let rec pattern env (p : pattern) : pattern =
       PCtor (c, List.map r ps)
   | PTuple ps -> PTuple (List.map r ps)
   | POr ps -> POr (List.map r ps)
-  | PRecord fs -> PRecord (List.map (fun (f, p) -> (f, r p)) fs)
+  | PRecord fs ->
+      (* `{ x; _ }`: fields may be left out anyway. *)
+      (match List.filter (fun (f, p) -> not (f = "_" && p = PWild)) fs with
+       | [] -> error "a record pattern names at least one field: `_` alone \
+                      matches any value"
+       | fs -> PRecord (List.map (fun (f, p) -> (f, r p)) fs))
   | PCons (a, b) -> let a = r a in PCons (a, r b)
   | PAs (p, x) -> PAs (r p, x)
+  | PAnnot (p, t) -> let t = annotation env t in PAnnot (r p, t)
 
 (* A lone parameter of type unit is no parameter: `f ()` passes nothing. *)
 let no_unit_param ps body =
@@ -247,7 +278,10 @@ let rec ends_in_unit (e : expr) : bool =
   match e with
   | Unit | Command _ | RefSet _ | For _ | IndexSet1 _ | IndexSet2 _
   | Sugar (IfThen _ | While _ | Downto _) -> true
-  | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) | When (_, e) ->
+  | Annot (_, TUnit) -> true
+  | Sugar (Assert (_, c)) -> strip_loc c <> Bool false
+  | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) | When (_, e)
+  | LetAnd (_, e) ->
       ends_in_unit e
   | If (_, a, b) -> ends_in_unit a || ends_in_unit b
   | Match (_, arms) -> List.exists (fun (_, b) -> ends_in_unit b) arms
@@ -257,6 +291,21 @@ let return_type env t body =
   match t with
   | TVar { contents = None } when ends_in_unit body -> TUnit
   | t -> expand env t
+
+(* [f] given one more argument, the last. *)
+let rec apply_last f x =
+  match strip_loc f with
+  | Apply (g, es) -> Apply (g, es @ [x])
+  | Sugar (AppRight (g, y)) -> apply_last (apply_last g y) x
+  | g -> Apply (g, [x])
+
+(* The failed branch of an assertion leaves the function through its file
+   `__assert<N>` (see assertion.ml). *)
+let assert_ loc (c : expr) : expr =
+  let fail = Loc (loc, Command (Assertion.fail_command loc)) in
+  match strip_loc c with
+  | Bool false -> Seq (fail, App (Assertion.absurd, []))
+  | _ -> If (c, Unit, fail)
 
 let rec ex env (e : expr) : expr =
   let r = ex env in
@@ -301,7 +350,22 @@ let rec ex env (e : expr) : expr =
   | For (i, lo, hi, b) -> let lo = r lo in let hi = r hi in For (i, lo, hi, r b)
   | Cons (a, b) -> let a = r a in Cons (a, r b)
   | Region (tr, a) -> Region (tr, r a)
+  | Match (s, [ (PAnnot (PWild, TUnit), b) ])
+    when (match b with When _ -> false | _ -> true) ->
+      let s = r s in Seq (Annot (s, TUnit), r b)
+  | Match (s, [ (PAnnot (PVar x, t), b) ])
+    when (match b with When _ -> false | _ -> true) ->
+      let s = r s in let t = annotation env t in Let (x, Annot (s, t), r b)
   | Match (s, arms) -> let s = r s in Match (s, List.map arm arms)
+  | Annot (e, t) -> let t = annotation env t in Annot (r e, t)
+  | LetAnd (bs, b) ->
+      let bs = List.map (function
+        | BPat (p, e) -> let p = pattern env p in BPat (p, r e)
+        | BFun (n, ps, t, b) ->
+            let t = return_type env t b in
+            let ps, b = no_unit_param (params ps) b in
+            BFun (n, ps, t, r b)) bs in
+      LetAnd (bs, r b)
   | Tuple es -> Tuple (List.map r es)
   | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
   | Field (a, f) -> Field (r a, f)
@@ -336,10 +400,8 @@ let rec ex env (e : expr) : expr =
            let a = r a in App ("__append", [a; r b])
        | Bit (op, a, b) -> let a = r a in bit env op a (r b)
        | Lnot a -> BinOp (Sub, Int (-1), r a)
-       | Pipe (x, f) ->
-           (match strip_loc f with
-            | Apply (g, es) -> r (Apply (g, es @ [x]))
-            | g -> r (Apply (g, [x]))))
+       | Pipe (x, f) | AppRight (f, x) -> r (apply_last f x)
+       | Assert (l, c) -> assert_ l (r c))
 
 and call_field a f es =
   (* Named after the field for messages, unless an argument
@@ -358,6 +420,7 @@ let rec def env (d : def) : def =
   let ty = expand env in
   match d with
   | Val (n, e) -> Val (n, ex env e)
+  | Do (p, e) -> Do (pattern env p, ex env e)
   | Fun (n, ps, t, b) ->
       Srcloc.at_name n @@ fun () ->
       let ps, b = no_unit_param (List.map (fun (p, t) -> (p, ty t)) ps) b in
@@ -409,12 +472,27 @@ let rec without_aliases (ds : def list) : def list =
         (match without_aliases ds with [] -> [] | ds -> [TypeRec ds])
     | d -> [d]) ds
 
+(* The top-level `let () = e` and `let _ = e` as one function, which
+   `__globals_init` ends by running (main.ml). *)
+let main_name = "__main"
+
+let gather_main (ds : def list) : def list =
+  let stmts, ds =
+    List.partition_map (function Do (p, e) -> Left (p, e) | d -> Right d) ds in
+  if stmts = [] then ds
+  else
+    let typed (p, e) =
+      match p with PAnnot (_, t) -> Annot (e, t) | _ -> e in
+    ds @ [ Fun (main_name, [], TUnit,
+                List.fold_right (fun s b -> Seq (typed s, b)) stmts Unit) ]
+
 (* [each] maps the rewriting over the definitions; the driver passes one
    that collects the first error of every definition. *)
 let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
   let env = { aliases = Hashtbl.create 8; records = Hashtbl.create 8;
               arity = Hashtbl.create 8; fields = Hashtbl.create 16; used = []; uses_option = false } in
   let own_option = ref false in
+  Assertion.reset ();
   let rec declare = function
     | TypeDecl (n, ps, cs) ->
         Hashtbl.replace env.arity n (List.length ps);
@@ -435,7 +513,7 @@ let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
         if n = "option" then own_option := true;
         Hashtbl.replace env.aliases n (ps, t)
     | TypeRec ds -> List.iter declare ds
-    | Fun _ | Val _ -> () in
+    | Fun _ | Val _ | Do _ -> () in
   List.iter declare program;
   (* A type declared after an alias of the same name. *)
   let rec clash = function
@@ -445,7 +523,7 @@ let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
     | _ -> () in
   List.iter clash program;
   if not !own_option then Hashtbl.replace env.arity "option" 1;
-  let program = without_aliases (each (def env) program) in
+  let program = gather_main (without_aliases (each (def env) program)) in
   let helpers =
     List.filter_map (fun (n, _, src) ->
       if List.mem n env.used then Some (parse_prelude src) else None) prelude in
