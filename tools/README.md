@@ -81,6 +81,13 @@ red "busy" message; wait for `$busy` 0.
 as `0`); you can ignore it. `cmd!` strings — including `say` — execute
 in-line, so output lands in chat as the function runs.
 
+`print_string`, `Printf.printf` and the other printing functions send
+`tellraw @a`: every player sees a line once it is complete. Functions
+that take or return strings are not useful as entry points: a string is
+passed as the number of a storage cell, which is emptied when the entry
+point ends. Print the text instead. `char` parameters are codes (`97` for
+`'a'`).
+
 ### Worked example: `test_full_chain.mcaml`
 
 This program is parameterless: `main_test()` builds two length-4 arrays

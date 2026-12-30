@@ -127,7 +127,8 @@ let slot_index (s : string) : int =
   try int_of_string (String.sub s 2 (String.length s - 2))
   with _ -> max_int
 
-let write ?(keep : (string -> bool) option) (out_dir : string) : unit =
+let write ?(keep : (string -> bool) option)
+    ~(text_type : string -> string option) (out_dir : string) : unit =
   let b = Buffer.create 4096 in
   Buffer.add_string b "{\n  \"version\": 1,\n  \"functions\": {";
   let fnames = List.rev !order in
@@ -154,15 +155,30 @@ let write ?(keep : (string -> bool) option) (out_dir : string) : unit =
                  |> List.map (fun (lo, hi) -> Printf.sprintf "[%d, %d]" lo hi)
                  |> String.concat ", " in
         Buffer.add_string b
-          (Printf.sprintf "{\"name\": %s, \"vreg\": %s, \"file\": %s, \"lines\": [%s]}"
+          (Printf.sprintf "{\"name\": %s, \"vreg\": %s, \"file\": %s, \"lines\": [%s]%s}"
              (json_string e.name) (json_string e.vreg)
-             (json_string e.file) rs))
+             (json_string e.file) rs
+             (match text_type (strip_pass_prefix e.vreg) with
+              | Some t -> ", \"type\": " ^ json_string t
+              | None -> "")))
         es;
       Buffer.add_string b "]")
       keys;
     Buffer.add_string b (if keys = [] then "}}" else "\n    }}"))
     fnames;
-  Buffer.add_string b (if fnames = [] then "}\n}\n" else "\n  }\n}\n");
+  Buffer.add_string b (if fnames = [] then "}" else "\n  }");
+  let refs =
+    Hashtbl.fold (fun x _ acc ->
+      match text_type ("ref " ^ x) with
+      | Some t -> (x, t) :: acc
+      | None -> acc) Alpha.source_names []
+    |> List.sort compare in
+  if refs <> [] then
+    Buffer.add_string b
+      (Printf.sprintf ",\n  \"refs\": {%s}"
+         (String.concat ", " (List.map (fun (x, t) ->
+            json_string ("$ref_" ^ x) ^ ": " ^ json_string t) refs)));
+  Buffer.add_string b "\n}\n";
   let oc = open_out (Filename.concat out_dir "debuginfo.json") in
   Buffer.output_buffer oc b;
   close_out oc

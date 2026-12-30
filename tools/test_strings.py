@@ -10,6 +10,7 @@
     python3 tools/test_strings.py [--jobs N]
 """
 import concurrent.futures
+import json
 import os
 import shutil
 import subprocess
@@ -237,9 +238,29 @@ def programs(config):
     return bad
 
 
+def packed() -> list:
+    """The packed program stores its literals when it is loaded."""
+    with tempfile.TemporaryDirectory() as d:
+        out, pack = os.path.join(d, "out"), os.path.join(d, "pack")
+        subprocess.run([os.path.join(REPO, "mcaml"), "-o", out], check=True,
+                       text=True, stdout=subprocess.DEVNULL,
+                       input='let f () = print_endline "a"\n')
+        subprocess.run([sys.executable, os.path.join(REPO, "tools", "pack_datapack.py"),
+                        "--input", out, "--name", "t", "--output", pack],
+                       check=True, stdout=subprocess.DEVNULL)
+        data = os.path.join(pack, "data")
+        with open(os.path.join(data, "minecraft/tags/function/load.json")) as f:
+            tag = json.load(f)["values"]
+        with open(os.path.join(data, "mcaml/function/__globals_init.mcfunction")) as f:
+            first = f.readline().strip()
+    ok = (tag == ["mcaml:init", "mcaml:__globals_init"]
+          and first == "function mcaml:__strings_init")
+    return [] if ok else [f"packed: load tag {tag}, first line {first!r}"]
+
+
 def main() -> int:
     jobs = int(sys.argv[2]) if sys.argv[1:2] == ["--jobs"] else 3
-    bad = []
+    bad = packed()
     with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
         for r in pool.map(suite, CONFIGS):
             if r:

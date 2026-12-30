@@ -12,8 +12,12 @@ val record :
    renumbering). *)
 val rebase : string -> (string -> string) -> unit
 
-(* [keep]: only these functions (dead-function elimination). *)
-val write : ?keep:(string -> bool) -> string -> unit
+(* [keep]: only these functions (dead-function elimination).
+   [text_type]: "string" or "char" for a variable of that type, by its
+   unique name; ["ref " ^ name] asks for what a ref holds. *)
+val write :
+  ?keep:(string -> bool) -> text_type:(string -> string option) ->
+  string -> unit
 
 (* Debug builds: drop markers that mark no command (superseded, trailing,
    or restating the line already in force). Commands are untouched. *)

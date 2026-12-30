@@ -84,7 +84,7 @@ class DapDebugger(debug.Debugger):
         if self.capture is not None:
             self.capture.append(s)
             return
-        cat = 'stdout' if s.startswith('[say] ') else 'console'
+        cat = 'stdout' if s.startswith(('[say] ', '[chat] ')) else 'console'
         self.server.event('output', {'category': cat, 'output': s + '\n'})
 
     def real(self, path: str) -> str:
@@ -473,7 +473,7 @@ class Server:
         elif ref > LOCALS_BASE:
             fr = self.frame(ref - LOCALS_BASE)
             for n, s in d.visible(fr):
-                vs.append({'name': n, 'value': str(d.slot_value(fr, s)),
+                vs.append({'name': n, 'value': str(d.var_value(fr, n, s)),
                            'type': s, 'evaluateName': n,
                            'variablesReference': 0})
         self.respond(req, {'variables': vs})

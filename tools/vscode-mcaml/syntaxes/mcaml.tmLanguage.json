@@ -4,13 +4,17 @@
   "scopeName": "source.mcaml",
   "patterns": [
     { "include": "#comment" },
+    { "include": "#command" },
+    { "include": "#printf" },
     { "include": "#string" },
+    { "include": "#char" },
     { "include": "#type-def" },
     { "include": "#function-def" },
     { "include": "#keyword" },
     { "include": "#type" },
     { "include": "#tyvar" },
     { "include": "#constant" },
+    { "include": "#library" },
     { "include": "#constructor" },
     { "include": "#selector" },
     { "include": "#number" },
@@ -28,16 +32,52 @@
       "patterns": [
         { "include": "#comment" },
         { "include": "#string" },
-        { "match": "'([^\\\\'\\n]|\\\\.)'" }
+        { "include": "#char" }
+      ]
+    },
+    "command": {
+      "begin": "\\b(cmd!)\\s*(\")",
+      "end": "\"",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.command.mcaml" },
+        "2": { "name": "string.quoted.double.mcaml" }
+      },
+      "endCaptures": { "0": { "name": "string.quoted.double.mcaml" } },
+      "contentName": "string.quoted.double.mcaml",
+      "patterns": [ { "include": "#escape" } ]
+    },
+    "printf": {
+      "begin": "\\b((?:Printf\\.)?s?printf)\\s*(\")",
+      "end": "\"",
+      "beginCaptures": {
+        "1": { "name": "support.function.mcaml" },
+        "2": { "name": "string.quoted.double.mcaml" }
+      },
+      "endCaptures": { "0": { "name": "string.quoted.double.mcaml" } },
+      "contentName": "string.quoted.double.mcaml",
+      "patterns": [
+        { "include": "#escape" },
+        { "name": "constant.other.placeholder.mcaml", "match": "%[discbB%!]" }
       ]
     },
     "string": {
       "name": "string.quoted.double.mcaml",
       "begin": "\"",
       "end": "\"",
-      "patterns": [
-        { "name": "constant.character.escape.mcaml", "match": "\\\\(/|\"|\\\\|b|f|n|r|t)" }
-      ]
+      "patterns": [ { "include": "#escape" } ]
+    },
+    "escape": {
+      "name": "constant.character.escape.mcaml",
+      "match": "\\\\([\\\\\"'/ bfnrt]|[0-9]{3}|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|$)"
+    },
+    "char": {
+      "name": "string.quoted.single.mcaml",
+      "match": "'(?:[^\\\\'\\n]|(\\\\(?:[\\\\\"' bnrt]|[0-9]{3}|x[0-9a-fA-F]{2})))'",
+      "captures": { "1": { "name": "constant.character.escape.mcaml" } }
+    },
+    "library": {
+      "name": "support.function.mcaml",
+      "match": "\\b((String|Char|Printf|Array|Stdlib)\\.[a-z_][a-zA-Z0-9_]*|print_(string|endline|int|char|newline)|string_of_(int|bool)|int_of_string_opt|compare)\\b"
     },
     "type-def": {
       "match": "\\b(type|and)\\s+([a-z_][a-zA-Z0-9_]*)",
@@ -71,7 +111,7 @@
     },
     "type": {
       "name": "support.type.mcaml",
-      "match": "\\b(int|float|bool|unit|sel|pos|arr|mat|list|array)\\b"
+      "match": "\\b(int|float|bool|char|string|unit|sel|pos|arr|mat|list|array)\\b"
     },
     "tyvar": {
       "name": "support.type.type-variable.mcaml",
@@ -107,7 +147,8 @@
         { "name": "keyword.operator.arithmetic.mcaml", "match": "\\+|-|\\*|/|%" },
         { "name": "keyword.operator.assignment.mcaml", "match": "=" },
         { "name": "keyword.operator.match-arm.mcaml", "match": "\\|(?![\\]|])" },
-        { "name": "keyword.operator.coord.mcaml", "match": "~|\\^" }
+        { "name": "keyword.operator.concatenation.mcaml", "match": "\\^" },
+        { "name": "keyword.operator.coord.mcaml", "match": "~" }
       ]
     },
     "wildcard": {

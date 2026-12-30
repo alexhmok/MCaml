@@ -171,6 +171,24 @@ let type_user_funs =
     ~each:(fun f ds -> ignore (per_def_errors f ds))
     ~refs:For_lift.ref_captures_of ~is_loop:For_lift.is_synthetic_name
 
+(* For debuginfo.json: which variables hold a string or a char. *)
+let text_type program =
+  let types = Hashtbl.copy Typing_core.bind_types in
+  List.iter (function
+    | Ast.Fun (_, params, _, _) ->
+        List.iter (fun (x, t) -> Hashtbl.replace types x t) params
+    | _ -> ()) program;
+  let text = function
+    | Ast.TString -> Some "string" | Ast.TChar -> Some "char" | _ -> None in
+  let find x = Option.map Typing_unify.resolve (Hashtbl.find_opt types x) in
+  fun x ->
+    match String.split_on_char ' ' x with
+    | [ "ref"; r ] ->
+        (match find r with
+         | Some (Ast.TRef t) -> text (Typing_unify.resolve t)
+         | _ -> None)
+    | _ -> Option.bind (find x) text
+
 (* Phase 1b (E6): zonk every def — residual tvars are bound to TInt
    (§13.10 decision 5) — so knormal and everything below see fully
    resolved, concrete typs. All typing (including for_lift's oracle)
@@ -1212,7 +1230,7 @@ let () =
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)
     if Srcloc.debug_info then
-      Debuginfo.write ?keep:debuginfo_keep out_dir
+      Debuginfo.write ?keep:debuginfo_keep ~text_type:(text_type program) out_dir
   with
   | Lexer.SyntaxError m ->
       Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2

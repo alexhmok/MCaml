@@ -354,6 +354,37 @@ def check_7h(c, tmp):
           f"a name in a list pattern of `let f = function` (got {s})")
 
 
+def check_7i(c, tmp):
+    # 7i. Strings, chars and printing.
+    uri = "file://" + os.path.join(tmp, "text.mcaml")
+    text = ("let greet (who : string) (n : int) : string =\n"
+            "  let mark = if who = \"\u00e9\" then '?' else who.[0] in\n"
+            "  let line = \"hi \" ^ who ^ String.make n mark in\n"
+            "  Printf.printf \"%s, %d\\n\" line n;\n"
+            "  match line with \"\" -> \"none\" | rest -> rest\n")
+    d = open_doc(c, uri, text)
+    check(d == [], f"strings: no diagnostics (got {d})")
+    for word, nth, want in (("mark", 1, "char"), ("line", 2, "string"),
+                            ("who", 2, "string"), ("rest", 1, "string")):
+        h = hover_text(c, uri, text, word, nth)
+        check(h is not None and f": {want}" in h, f"hover on {word}: {h}")
+    lines = text.split("\n")
+    r = c.request("textDocument/definition", {
+        "textDocument": {"uri": uri},
+        "position": {"line": 3, "character": lines[3].index("line")}})
+    s = (r.get("result") or {}).get("range", {}).get("start")
+    check(s == {"line": 2, "character": lines[2].index("line")},
+          f"an argument of printf leads to its definition (got {s})")
+    for bad, what in (("let f (s : string) : int = s + 1\n", "string"),
+                      ("let f () = print_int \"a\"\n", "string"),
+                      ("let f () = Printf.printf \"%q\" 1\n", "%q"),
+                      ("let f (c : char) = match c with 'a' -> 1\n", "match")):
+        d = open_doc(c, uri, bad, 2)
+        check(len(d) == 1 and what in d[0]["message"]
+              and d[0]["range"]["start"]["line"] == 0,
+              f"one diagnostic naming {what}: {d}")
+
+
 def new_client():
     c = Client()
     c.request("initialize", {"processId": None, "rootUri": None,
@@ -367,7 +398,7 @@ def more_checks(tmp):
     next (an invalid-UTF-8 reply, say, aborts its own section only)."""
     for name, fn in [("7a", check_7a), ("7b", check_7b), ("7c", check_7c),
                      ("7d", check_7d), ("7e", check_7e), ("7f", check_7f), ("7g", check_7g),
-                     ("7h", check_7h)]:
+                     ("7h", check_7h), ("7i", check_7i)]:
         c = new_client()
         try:
             fn(c, tmp)

@@ -69,8 +69,9 @@ LOAD_JSON = {"values": ["mcaml:init"]}
 
 # Phase G: when a compiled build contains __globals_init.mcfunction,
 # the load tag must fire it after `init` so top-level val arrays are
-# populated in storage before any user function can read them. Absent
-# the file, the load tag is unchanged (canary-safe).
+# populated in storage before any user function can read them. A program
+# with strings has one too: it starts with `__strings_init`, which stores
+# the literals. Absent the file, the load tag is unchanged (canary-safe).
 LOAD_JSON_WITH_GLOBALS = {"values": ["mcaml:init", "mcaml:__globals_init"]}
 
 DETERMINISTIC_DATE = (2000, 1, 1, 0, 0, 0)

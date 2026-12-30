@@ -499,7 +499,7 @@ let let_pat_s (p : pattern) : string =
   match p with
   | PCtor (n, _) when n = list_ctor -> pat_s p
   | PCtor (_, [ PCtor (n, _) ]) when n = list_ctor -> "(" ^ pat_s p ^ ")"
-  | PCtor (_, [ (PInt _ | PNil) ]) | PAs ((PVar _ | PWild | PCtor (_, [])), _) ->
+  | PCtor (_, [ (PInt _ | PChar _ | PStr _ | PNil) ]) | PAs ((PVar _ | PWild | PCtor (_, [])), _) ->
       "(" ^ pat_s p ^ ")"
   | PCtor _ -> pat_app_s p
   | PAs (p, x) -> pat_atom_s p ^ " as " ^ x

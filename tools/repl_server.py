@@ -91,6 +91,19 @@ def top_keys(snbt: str) -> list[str]:
     return keys
 
 
+def snbt_string(out: str) -> str | None:
+    """The string in the answer to `data get storage … PATH`."""
+    m = re.search(r"""contents: ("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$""",
+                  out, re.S)
+    if m is None:
+        return None
+    named = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "s": " "}
+    return re.sub(
+        r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))",
+        lambda e: (chr(int(e[1] or e[2], 16)) if e[1] or e[2]
+                   else named.get(e[3], e[3])), m[1][1:-1], flags=re.S)
+
+
 class ServerBackend:
     name = "server"
 
@@ -220,20 +233,22 @@ class ServerBackend:
         return os.path.getsize(os.path.join(self.s.dir, "stdout.log"))
 
     # -- one evaluation --------------------------------------------------
-    def run(self, outdir: str, entry: str) -> dict:
+    def run(self, outdir: str, entry: str,
+            text_at: str | None = None) -> dict:
         """Same result keys as repl.run_sim, plus `error` and `notes`."""
         if self.s is None:                  # lost in an earlier input
             why = self.start()
             if why:
                 return {"error": why}
         try:
-            return self._run(load_build(outdir), entry)
+            return self._run(load_build(outdir), entry, text_at)
         except (OSError, RuntimeError, ValueError) as e:
             self.close()
             return {"error": f"lost the Minecraft server ({e}); the next "
                              "evaluation reconnects"}
 
-    def _run(self, files: dict[str, str], entry: str) -> dict:
+    def _run(self, files: dict[str, str], entry: str,
+             text_at: str | None) -> dict:
         s = self.s
         mark = f"__repl_{time.time_ns()}"
         off = self.log_size()
@@ -288,6 +303,9 @@ class ServerBackend:
             res["pending"] = pending
         elif ret is None:
             res["stopped"] = True
+        if text_at and ret is not None:
+            res["text"] = snbt_string(
+                s.cmd("data get storage " + text_at % ret).strip())
         body = text[text.index(mark + "_begin"):].splitlines()[1:]
         res["log"] = [("say", m.group(1)) for line in body
                       if (m := _CHAT.search(line))]
