@@ -55,6 +55,7 @@ let reset () =
   Partial_app.reset ();
   For_lift.reset ();
   Typing.reset ();
+  Storage.reset ();
   Knormal.reset ()
 
 (* ---- positions -------------------------------------------------------- *)
@@ -298,7 +299,7 @@ let analyze ~(path : string) (text : string) : t =
       final_program := program;
       Typing.build_sigs program;
       register_globals loc_of_id program;
-      Typing_program.run ~each:List.iter ~refs:For_lift.ref_captures_of
+      Typing_program.run ~each:List.iter
         ~is_loop:For_lift.is_synthetic_name program;
       render ();
       Region_check.check program;
@@ -313,6 +314,7 @@ let analyze ~(path : string) (text : string) : t =
                  Typing.zonk_default ret, Erase.expr body)
         | d -> d) program
       in
+      let program = Storage.run program in
       Knormal.seed_ref_env program;
       List.iter (fun d -> ignore (Codegen.compile_def_to_cfg d)) program;
       (* Warnings that need no whole-program pass, once it all compiles

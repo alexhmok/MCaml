@@ -70,6 +70,7 @@ type expr =
   | Array of expr list                     (* [| e1; e2; ...; eN |] — flat; nested becomes matrix in typing *)
   | Index1 of expr * expr                  (* a.(i); a matrix element is a.(i).(j) *)
   | IndexSet1 of expr * expr * expr        (* a.(i) <- v — unit-typed *)
+  | FieldSet of expr * string * expr         (* r.x <- v — unit-typed *)
   | Unit                                   (* unit literal () *)
   | Ref of expr                            (* ref e — allocate cell *)
   | Deref of expr                          (* !r — read cell *)
@@ -176,6 +177,9 @@ let pub_funs : (string * Srcloc.t) list ref = ref []
    such a name in its own body. *)
 let nonrec_funs : string list ref = ref []
 
+(* (record type, field) for each field declared `mutable`. *)
+let mutable_fields : (string * string) list ref = ref []
+
 (* The parser's `let f = fun x -> ..` (or `function`): a [Fun] or local
    function whose one parameter has this name, whose return type is the
    type given to f, and whose body is the `fun`. desugar.ml takes the
@@ -189,6 +193,23 @@ let list_ctor = "[]"
 (* Peel location wrappers off an expression (shallow: only the head). *)
 let rec strip_loc (e : expr) : expr =
   match e with Loc (_, e) -> strip_loc e | e -> e
+
+(* The rows of a matrix literal: an array of array literals of the same
+   length, at least one, whose elements are not array literals. Any other
+   array of arrays holds its rows as values. *)
+let matrix_rows (elems : expr list) : expr list list option =
+  let row e =
+    match strip_loc e with
+    | Array es
+      when es <> [] && not (List.exists (fun e -> match strip_loc e with
+             | Array _ -> true | _ -> false) es) -> Some es
+    | _ -> None in
+  match List.map row elems with
+  | Some r :: _ as rows
+    when List.for_all (function
+           | Some r' -> List.compare_lengths r r' = 0 | None -> false) rows ->
+      Some (List.filter_map Fun.id rows)
+  | _ -> None
 
 (* Run [f], attributing an error it raises to [e]'s own position: its
    [Loc], or the name itself for a variable. Other atoms have none, so
@@ -215,7 +236,7 @@ let sub_exprs (e : expr) : expr list =
   | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> []
   | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
-  | Let (_, a, b) -> [a; b]
+  | Let (_, a, b) | FieldSet (a, _, b) -> [a; b]
   | If (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) -> [a; b; c]
   | App (_, es) | Array es | Tuple es | Closure (_, es) -> es
@@ -301,6 +322,7 @@ let map_sub ?(pat = fun (p : pattern) -> p) (r : expr -> expr) (e : expr) : expr
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> Index1 (r a, r i)
   | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
+  | FieldSet (a, f, v) -> FieldSet (r a, f, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> RefSet (r a, r b)

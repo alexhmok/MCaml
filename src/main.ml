@@ -169,7 +169,7 @@ let collect_globals = Global_vals.collect
 let type_user_funs =
   Typing_program.run
     ~each:(fun f ds -> ignore (per_def_errors f ds))
-    ~refs:For_lift.ref_captures_of ~is_loop:For_lift.is_synthetic_name
+    ~is_loop:For_lift.is_synthetic_name
 
 (* Phase 1b (E6): zonk every def — residual tvars are bound to TInt
    (§13.10 decision 5) — so knormal and everything below see fully
@@ -400,7 +400,7 @@ let run_dump_hooks fn_table fn_order =
 let compute_entry_info fn_table closure_layout
   : bool * (string -> bool) =
   let called_by_other : (string, unit) Hashtbl.t = Hashtbl.create 16 in
-  let any_dyn_heap_use = ref false in
+  let any_dyn_heap_use = ref (!Storage.globals_on_heap <> []) in
   Hashtbl.iter (fun _ (cfg : Cfg.cfg_func) ->
     if not cfg.Cfg.is_template then
       Array.iter (fun (b : Cfg.block) ->
@@ -408,7 +408,7 @@ let compute_entry_info fn_table closure_layout
           (match instr with
            | Cfg.ICall (_, f, _) -> Hashtbl.replace called_by_other f ()
            | Cfg.IArrayConst _ | Cfg.IArrayMake _ | Cfg.IArrayGet _
-           | Cfg.IArraySet _ | Cfg.IArrayLen _
+           | Cfg.IArraySet _ | Cfg.IArrayLen _ | Cfg.IArrayLit _
            (* Phase B: cons ops also consume dynamic memory (the
               objpool), so a cons-only program still needs the
               end-of-invocation arena reset. *)
@@ -416,7 +416,8 @@ let compute_entry_info fn_table closure_layout
            (* Phase D: ADT cells also live in the objpool, so an
               ADT-only program still needs the end-of-invocation
               arena reset. *)
-           | Cfg.IAdtAlloc _ | Cfg.ITagGet _ | Cfg.IFieldGet _ ->
+           | Cfg.IAdtAlloc _ | Cfg.ITagGet _ | Cfg.IFieldGet _
+           | Cfg.IFieldSet _ ->
                any_dyn_heap_use := true
            | _ -> ())
         ) b.Cfg.instrs
@@ -491,10 +492,43 @@ let compute_entry_info fn_table closure_layout
   (!any_dyn_heap_use, is_public_entry)
 
 (* Reset block from DYNMEM_PLAN.md §4.4. *)
-let reset_cmds = [
+let reset_cmds = ref [
   "data modify storage mcaml:objpool cells set value []";
   "scoreboard players set $objpool_next vars 0";
 ]
+
+(* Top-level arrays that are used as values are cells 0, 1, .. of the pool,
+   and keep their contents between runs like the fixed ones: `mcaml:rt lits`
+   holds a copy of these cells, brought up to date before the pool is
+   emptied and put back after. Their elements are ints and floats, so no
+   copy can mention a cell that is gone. Returns the commands that make
+   them, for __globals_init. *)
+let permanent_cells fn_table (globals : (string * typ * int list) list)
+  : string list =
+  match !Storage.globals_on_heap with
+  | [] -> []
+  | names ->
+      let stores =
+        Hashtbl.fold (fun _ (cfg : Cfg.cfg_func) found ->
+          found || Array.exists (fun (b : Cfg.block) ->
+            List.exists (function Cfg.IArraySet _ -> true | _ -> false)
+              b.Cfg.instrs) cfg.Cfg.blocks) fn_table false in
+      let restore =
+        [ "data modify storage mcaml:objpool cells set from storage mcaml:rt lits";
+          Printf.sprintf "scoreboard players set $objpool_next vars %d"
+            (List.length names) ] in
+      let save =
+        List.mapi (fun i _ ->
+          Printf.sprintf
+            "data modify storage mcaml:rt lits[%d] set from storage \
+             mcaml:objpool cells[%d]" i i) names in
+      reset_cmds := (if stores then save else []) @ restore;
+      let cell g =
+        let (_, _, ints) = List.find (fun (n, _, _) -> n = g) globals in
+        "{a:[" ^ String.concat "," (List.map string_of_int ints) ^ "]}" in
+      ("data modify storage mcaml:rt lits set value ["
+       ^ String.concat "," (List.map cell names) ^ "]")
+      :: restore
 
 (* Target: the body file if LICM split fired (else the main file).
    Append must happen before tick_split so reset commands ride into
@@ -504,7 +538,7 @@ let append_reset (name : string)
     : (string * string list) list =
   let target = Tick_guard.entry_file_name files name in
   List.map (fun (f, cmds) ->
-    if f = target then (f, cmds @ reset_cmds) else (f, cmds)
+    if f = target then (f, cmds @ !reset_cmds) else (f, cmds)
   ) files
 
 (* ---- Phase 3: optimize, regalloc, codegen ---- *)
@@ -764,8 +798,8 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
    per global val. Only emitted when the program has at least one
    val, so canary byte-diffs on programs without globals are
    unaffected. *)
-let globals_init_files ~main globals : (string * string list) list =
-  if globals = [] && not main then []
+let globals_init_files ~main ~permanent globals : (string * string list) list =
+  if globals = [] && permanent = [] && not main then []
   else
     let cmds =
       List.map (fun (name, _ty, ints) ->
@@ -775,7 +809,7 @@ let globals_init_files ~main globals : (string * string list) list =
     (* The top-level `let () = e`: the file runs at datapack load, once
        the arrays above have their values. *)
     [("__globals_init",
-      cmds @ if main then ["return run function mcaml:" ^ Desugar.main_name]
+      cmds @ permanent @ if main then ["return run function mcaml:" ^ Desugar.main_name]
              else [])]
 
 (* Phase F5: shared apply-dispatch runtime. Emitted once per program
@@ -1011,11 +1045,12 @@ let () =
 
     type_user_funs program;
     Region_check.check program;
-    let program = zonk_program program in
+    let program = Storage.run (zonk_program program) in
 
     let fn_table, fn_order = build_fn_table program in
     let closure_layout = run_whole_program_passes fn_table in
     let fn_order = extend_fn_order fn_table fn_order in
+    let permanent = permanent_cells fn_table globals in
     run_dump_hooks fn_table fn_order;
 
     (* 4a: entry set -> reachable functions (None = keep everything). *)
@@ -1040,7 +1075,9 @@ let () =
        in-game LUT inspection. *)
     let no_deadval = Cfg.pass_disabled "MCAML_NO_DEADVAL" in
     let globals, dead_get_filter =
-      if no_deadval then globals, (fun files -> files)
+      if no_deadval then
+        List.filter (fun (g, _, _) -> not (Storage.on_heap g)) globals,
+        (fun files -> files)
       else begin
         (* With an entry set, only the survivors' references count. *)
         let table =
@@ -1070,10 +1107,11 @@ let () =
        on; a lambda-free program never populates the report table, so
        this prints nothing. *)
     let is_live = Option.map (fun l f -> Hashtbl.mem l f) live in
+    Storage.print_report program;
     Closure_spec.print_report
       ~extra:(Closure_layout.extra_per_call ?live:is_live closure_layout);
 
-    let globals_files = globals_init_files ~main:has_main globals in
+    let globals_files = globals_init_files ~main:has_main ~permanent globals in
     let dispatch_files =
       apply_dispatch_files
         ?live:is_live
@@ -1091,7 +1129,7 @@ let () =
       if not asserts then all_files
       else begin
         let files =
-          Assertion.files ~heap:(if any_dyn_heap_use then reset_cmds else []) in
+          Assertion.files ~heap:(if any_dyn_heap_use then !reset_cmds else []) in
         Layout.register_shared files;
         all_files @ files
       end

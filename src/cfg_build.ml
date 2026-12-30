@@ -190,6 +190,8 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
   | Knormal.KArrayGet (d, a, i) -> add_instr b.cur (IArrayGet (d, a, i))
   | Knormal.KArraySet (a, i, v) -> add_instr b.cur (IArraySet (a, i, v))
   | Knormal.KArrayLen (d, a) -> add_instr b.cur (IArrayLen (d, a))
+  | Knormal.KArrayLit (d, ks, vs) -> add_instr b.cur (IArrayLit (d, ks, vs))
+  | Knormal.KFieldSet (c, k, v) -> add_instr b.cur (IFieldSet (c, k, v))
 
   | Knormal.KCons (d, h, t) ->
       add_instr b.cur (ICons (d, h, t))

@@ -185,6 +185,7 @@ let rec g env e =
   | Array elems -> Array (List.map (g env) elems)
   | Index1 (e, i) -> Index1 (g env e, g env i)
   | IndexSet1 (a, i, v) -> IndexSet1 (g env a, g env i, g env v)
+  | FieldSet (a, f, v) -> FieldSet (g env a, f, g env v)
   | Unit -> Unit
   | Ref e -> Ref (g env e)
   | Deref e -> Deref (g env e)
@@ -337,4 +338,5 @@ let h env d =
 let reset () =
   counter := 0;
   nonrec_funs := [];
+  mutable_fields := [];
   Hashtbl.reset source_names

@@ -103,12 +103,6 @@ let within ~scopes ~groups f =
   active := groups;
   Fun.protect f ~finally:(fun () -> outer := o; active := a)
 
-(* The types under which lifted helpers borrow ref [x] are the type of [x]. *)
-let tie_borrowed (x : string) (t : typ) : unit =
-  List.iter (fun b ->
-    unify_msg b t (Printf.sprintf "internal error: captured ref %s" x))
-    (Hashtbl.find_all borrowed_refs x)
-
 (* A builtin named without its arguments [ps]. *)
 let not_a_value f ps =
   raise (Error (Printf.sprintf
@@ -131,6 +125,28 @@ let bad_result f ret tbody =
           "fun %s: declared return type %s does not match body type %s"
           (shown f) (string_of_typ ret) (string_of_typ tbody)))
 
+let rec is_array_literal e =
+  match e with
+  | Loc (_, e) | Annot (e, _) -> is_array_literal e
+  | Array _ -> true
+  | _ -> false
+
+(* An array used as a value is a `t array`, however it was written. *)
+let decay (t : typ) : typ =
+  match resolve t with
+  | TArrStatic (t, _) -> TArray t
+  | TMat (t, _, _) -> TArray (TArray t)
+  | t -> t
+
+(* An array element is one score, like a cell field. *)
+let check_array_elem (t : typ) : unit =
+  match resolve t with
+  | TVar _ | TUnit -> ()
+  | t ->
+      Option.iter (fun kind ->
+        raise (Error (Printf.sprintf "an array cannot hold a %s" kind)))
+        (tvar_bindable t)
+
 (* Phase E: [infer] is unification-based. The env maps name -> scheme
    (§13.10 decision 2); a public wrapper below restores the historical
    (string * typ) list signature for main.ml / for_lift call sites.
@@ -139,17 +155,17 @@ let bad_result f ret tbody =
 let rec infer env e =
   (* Check [e] against [t]; a mismatch is reported at [e] itself. *)
   let unify_at env e t msg =
-    let te = infer env e in
+    let te = infer_arg env e t in
     at_expr e (fun () -> unify_msg te t msg) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> infer env e)
   | Annot (e, t) ->
-      let te = infer env e in
+      let te = infer_arg env e t in
       at_expr e (fun () ->
         unify_annot te t
           (if t = TUnit then "this must be of type unit"
            else "the value does not have the type it is given"));
-      t
+      decay t
   | Int _ -> TInt
   | Float _ -> TFloat
     (* Phase N / N1: Float literals now have a real type. The Q16.16
@@ -163,40 +179,12 @@ let rec infer env e =
          through cmd! "..." (a Command, not a Str). *)
       raise (Error "string literals are not supported as values \
                     (use cmd! \"...\" to run a Minecraft command)")
-  | Var x ->
-      Srcloc.at_name x @@ fun () ->
-      (match List.assoc_opt x env with
-       | Some s -> instantiate s
-       | None ->
-         (* Phase G: fall back to global val env before erroring. *)
-         (match Hashtbl.find_opt global_vals x with
-          | Some ty -> ty
-          | None ->
-              (* Phase D: a bare Capitalized name is a nullary ctor
-                 (the parser emits Var for it — no dedicated node). *)
-              (match Hashtbl.find_opt ctor_info x with
-               | Some (adt, [], _) ->
-                   (* G4: even a nullary ctor's owner may be
-                      parameterized (`None : 'a option`) — mint fresh
-                      args per mention (§13.11 decision 6). *)
-                   let (params, _) = Hashtbl.find adt_decls adt in
-                   TAdt (adt, List.map (fun _ -> fresh_tvar ()) params)
-               | Some (_, fields, _) ->
-                   raise (Error (Printf.sprintf
-                     "constructor %s expects %d argument(s): write %s(...)"
-                     x (List.length fields) x))
-               | None ->
-                   (match x with
-                    | "Array.length" -> not_a_value x "a"
-                    | "Array.make" -> not_a_value x "n x"
-                    | "Array.get" -> not_a_value x "a i"
-                    | "Array.set" -> not_a_value x "a i v"
-                    | _ -> raise (Error ("Undefined variable: " ^ x))))))
+  | Var x -> decay (raw env (Var x))
 
   | Selector _ -> TSelector
   | Coord _ -> TPos
   | Command _ -> TUnit
-  
+
   | BinOp (op, e1, e2) ->
       let t1 = infer env e1 in
       let t2 = infer env e2 in
@@ -257,7 +245,7 @@ let rec infer env e =
 
   | Let (x, e1, e2) ->
       let mark = !deferred in
-      let t1 = infer env e1 in
+      let t1 = if is_array_literal e1 then raw env e1 else infer env e1 in
       (* E3: syntactic values generalize (§13.10 decision 3); expansive
          RHSes — `ref e` above all — stay monomorphic. *)
       let s1 =
@@ -268,7 +256,6 @@ let rec infer env e =
         end
         else generalize env x t1 in
       bound x t1;
-      tie_borrowed x t1;
       infer ((x, s1) :: env) e2
 
   | If (cond, e1, e2) ->
@@ -403,7 +390,10 @@ let rec infer env e =
       in
       (match sig_opt with
        | Some (param_types, ret_type) ->
-           let arg_types = List.map (infer env) args in
+           let arg_types =
+             if List.compare_lengths args param_types = 0
+             then List.map2 (infer_arg env) args param_types
+             else List.map (infer env) args in
            if List.length arg_types <> List.length param_types then
              raise (Error (Printf.sprintf
                "App %s: expected %d args, got %d" (shown f)
@@ -453,54 +443,7 @@ let rec infer env e =
            List.iter (fun a -> let _ = infer env a in ()) args;
            TInt)
 
-  | Array elems ->
-      (match elems with
-       | [] -> TArrStatic (TInt, 0)
-       | _ ->
-           (* Static array literals stay equality-checked on resolved
-              types: their element types are always literal-concrete
-              (ints, floats, nested rows), never tvars. *)
-           let ts = List.map (fun e -> resolve (infer env e)) elems in
-           (* ...except an element whose type is still a variable: a
-              local closure's call result (lambda helpers carry an
-              unresolved return type until their own typing) or a
-              binder of an unconstrained `[]` scrutinee. Pin such
-              elements to the literal's scalar element type — the first
-              resolved one, int by default — instead of rejecting a
-              well-typed literal. *)
-           let ts =
-             if not (List.exists (function TVar _ -> true | _ -> false) ts)
-             then ts
-             else
-               let target =
-                 match List.find_opt (function TVar _ -> false | _ -> true) ts with
-                 | Some (TFloat as t) -> t
-                 | _ -> TInt
-               in
-               List.map (fun t ->
-                 match t with
-                 | TVar _ -> unify t target; target
-                 | t -> t) ts
-           in
-           if List.for_all (fun t -> t = TInt) ts then
-             TArrStatic (TInt, List.length elems)
-           (* Phase Math: accept uniform float element arrays. Runtime
-              representation is still int (Q16.16) per §12.1, but the
-              declared element type matters for downstream fmul/fdiv
-              unification. *)
-           else if List.for_all (fun t -> t = TFloat) ts then
-             TArrStatic (TFloat, List.length elems)
-           else
-             let get_inner_len t =
-               match t with
-               | TArrStatic (TInt, k) -> k
-               | _ -> raise (Error "Array elements must all be int or all be arrays of int with matching length")
-             in
-             let k = get_inner_len (List.hd ts) in
-             if List.for_all (fun t -> t = TArrStatic (TInt, k)) ts then
-               TMat (TInt, List.length elems, k)
-             else
-               raise (Error "Array elements must all be int or all be arrays of int with matching length"))
+  | Array _ -> decay (raw env e)
 
   | Index1 (e, i) ->
       let t = element env e in
@@ -520,11 +463,11 @@ let rec infer env e =
       TRef t
 
   | Deref e ->
-      (* No TVar arm: tvar_bindable rejects TRef, so a ref must be
-         annotation- or literal-concrete — refs stay second-class. *)
       (match resolve (infer env e) with
        | TRef t -> t
-       | _ -> at_expr e (fun () -> raise (Error "! requires a ref")))
+       | tr -> at_expr e (fun () ->
+           let t = fresh_tvar () in
+           unify_msg tr (TRef t) "! requires a ref"; t))
 
   | RefSet (r, v) ->
       let tr = infer env r in
@@ -534,7 +477,19 @@ let rec infer env e =
            unify_pair t tv "ref := value type mismatch"
              ("ref holds", "value is");
            TUnit
-       | _ -> at_expr r (fun () -> raise (Error ":= requires a ref on the left")))
+       | tr -> at_expr r (fun () ->
+           unify_msg tr (TRef tv) ":= requires a ref on the left"; TUnit))
+
+  | FieldSet (r, f, v) ->
+      let t = infer env (Field (r, f)) in
+      let (owner, _, _) = Hashtbl.find record_fields f in
+      if not (List.mem (owner, f) !mutable_fields) then
+        raise (Error (Printf.sprintf
+          "field %s of record type %s cannot be changed: declare it \
+           `mutable %s : ...`" f owner f));
+      unify_at env v t (Printf.sprintf
+        "record type %s: field %s type mismatch" owner f);
+      TUnit
 
   | Tuple es ->
       (* D7: structural tuple. Every element must be representable as
@@ -772,6 +727,73 @@ let rec infer env e =
       (* body may type as anything; for-loops are statements, result is unit *)
       TUnit
 
+(* The type of [e] where an array that is named, or written out, may stay
+   compile-time storage: arr[..] / mat[..]. [infer] gives the type of the
+   same array as a value. *)
+and raw env e =
+  match e with
+  | Loc (l, e) -> Srcloc.with_loc l (fun () -> raw env e)
+  | Var x ->
+      Srcloc.at_name x @@ fun () ->
+      (match List.assoc_opt x env with
+       | Some s -> instantiate s
+       | None ->
+         (* Phase G: fall back to global val env before erroring. *)
+         (match Hashtbl.find_opt global_vals x with
+          | Some ty -> ty
+          | None ->
+              (* Phase D: a bare Capitalized name is a nullary ctor
+                 (the parser emits Var for it — no dedicated node). *)
+              (match Hashtbl.find_opt ctor_info x with
+               | Some (adt, [], _) ->
+                   (* G4: even a nullary ctor's owner may be
+                      parameterized (`None : 'a option`) — mint fresh
+                      args per mention (§13.11 decision 6). *)
+                   let (params, _) = Hashtbl.find adt_decls adt in
+                   TAdt (adt, List.map (fun _ -> fresh_tvar ()) params)
+               | Some (_, fields, _) ->
+                   raise (Error (Printf.sprintf
+                     "constructor %s expects %d argument(s): write %s(...)"
+                     x (List.length fields) x))
+               | None ->
+                   (match x with
+                    | "Array.length" -> not_a_value x "a"
+                    | "Array.make" -> not_a_value x "n x"
+                    | "Array.get" -> not_a_value x "a i"
+                    | "Array.set" -> not_a_value x "a i v"
+                    | _ -> raise (Error ("Undefined variable: " ^ x))))))
+
+  | Array [] -> TArrStatic (fresh_tvar (), 0)
+  | Array elems ->
+      let elem = fresh_tvar () in
+      let check es =
+        List.iter (fun e ->
+          let t = infer env e in
+          at_expr e (fun () ->
+            check_array_elem t;
+            unify_msg t elem
+              "the elements of an array must all have the same type")) es in
+      (match Ast.matrix_rows elems with
+       | Some rows ->
+           List.iter check rows;
+           TMat (elem, List.length rows, List.length (List.hd rows))
+       | None -> check elems; TArrStatic (elem, List.length elems))
+  | Annot (a, t) when is_array_literal a ->
+      let ta = raw env a in
+      let static =
+        match resolve t with TArrStatic _ | TMat _ -> true | _ -> false in
+      at_expr a (fun () ->
+        unify_annot (if static then ta else decay ta) t
+          "the value does not have the type it is given");
+      ta
+  | e -> infer env e
+
+(* An argument for a parameter of type [t]. *)
+and infer_arg env e t =
+  match resolve t with
+  | TArrStatic _ | TMat _ -> raw env e
+  | _ -> infer env e
+
 (* Type a lifted local function's body, once, when it is first used (not
    by for_lift's oracle, which undoes what it binds). *)
 and type_pending f =
@@ -780,9 +802,8 @@ and type_pending f =
   | None -> ()
   | Some d -> Hashtbl.remove pending_local f; type_lifted f d
 
-and type_lifted f { params; ret; body; borrowed; _ } =
-  List.iter (fun (n, t) -> tie_borrowed n t) params;
-  let t = infer (List.map (fun (n, t) -> (n, mono t)) (borrowed @ params)) body in
+and type_lifted f { params; ret; body; _ } =
+  let t = infer (List.map (fun (n, t) -> (n, mono t)) params) body in
   at_expr body (fun () -> at_expr (tail_expr body) (fun () ->
     try unify ret t with Unify_fail _ -> bad_result f ret t))
 
@@ -795,7 +816,7 @@ and type_local env f args =
       Hashtbl.remove pending_local f;
       List.iteri (fun i (_, t) ->
         if i < d.n_caps then
-          try unify (infer env (List.nth args i)) t with Unify_fail _ -> ())
+          try unify (infer_arg env (List.nth args i) t) t with Unify_fail _ -> ())
         d.params;
       let scopes = env :: !outer in
       match List.assoc_opt d.group !active with
@@ -834,10 +855,9 @@ and type_loop env f =
   match Hashtbl.find_opt loop_bodies f with
   | _ when not !sigs_complete -> ()
   | None -> ()
-  | Some (i, body, borrowed) ->
+  | Some (i, body) ->
       Hashtbl.replace typed f ();
-      ignore (infer (((i, mono TInt) :: env)
-                     @ List.map (fun (n, t) -> (n, mono t)) borrowed) body)
+      ignore (infer ((i, mono TInt) :: env) body)
 
 (* Hard-coded builtin signatures, dispatched from the guarded App arm
    in [infer] via [is_builtin_app] — the two must list the same
@@ -886,18 +906,12 @@ and infer_builtin_app env f args =
   | "Array.make", [n; v] ->
       unify_at env n TInt "Array.make: length must be int";
       let tv = infer env v in
-      (match resolve tv with
-       | TVar _ -> ()
-       | t ->
-           Option.iter (fun kind ->
-             at_expr v (fun () -> raise (Error (Printf.sprintf
-               "Array.make: an array cannot hold a %s" kind))))
-             (tvar_bindable t));
+      at_expr v (fun () -> check_array_elem tv);
       TArray tv
   | "Array.get", [a; i] -> infer env (Index1 (a, i))
   | "Array.set", [a; i; v] -> infer env (IndexSet1 (a, i, v))
   | "Array.length", [a] ->
-      (match resolve (infer env a) with
+      (match resolve (raw env a) with
        | TArrStatic _ | TMat _ -> ()
        | t -> at_expr a (fun () ->
            unify_msg t (TArray (fresh_tvar ()))
@@ -916,15 +930,14 @@ and infer_builtin_app env f args =
          exactly the pairs above *)
       assert false
 
-(* The element type of [e] in `e.(i)`. A matrix is only indexed twice, by
-   name: `m.(i).(j)`. *)
+(* The element type of [e] in `e.(i)`. *)
 and element env e =
   let matrix =
     match strip_loc e with
     | Index1 (m, i) ->
         (match strip_loc m with
          | Var _ ->
-             (match resolve (infer env m) with
+             (match resolve (raw env m) with
               | TMat (t, _, _) -> Some (t, i)
               | _ -> None)
          | _ -> None)
@@ -935,11 +948,9 @@ and element env e =
       at_expr i (fun () -> unify_msg ti TInt "array index must be int");
       t
   | None ->
-      match resolve (infer env e) with
+      match resolve (raw env e) with
       | TArrStatic (t, _) | TArray t -> t
-      | TMat _ ->
-          at_expr e (fun () -> raise (Error
-            "a matrix element is m.(i).(j); a row on its own is not a value"))
+      | TMat (t, _, _) -> TArray t
       | t ->
           let elt = fresh_tvar () in
           at_expr e (fun () ->
@@ -960,11 +971,6 @@ let infer (env : (string * typ) list) (e : expr) : typ =
    type error (§13.10 decision 6, a documented strengthening over the
    pre-E decorative return type) — then generalizes the signature into
    fun_schemes for later call sites. *)
-(* [extra_env] carries bindings that are visible to the body but are
-   NOT part of the signature — today the ref-typed captures a __lam
-   helper borrows by slot name (For_lift.ref_captures_of, threaded in
-   by main.ml). They participate in inference only; generalization
-   still uses [params] alone. *)
 (* for_lift's pre-typing oracle: the type [infer] gives [e] now, without
    keeping any binding it made. Its env is imprecise (match binders are
    int, calls are typed before build_sigs), so a kept binding could pin
@@ -980,12 +986,10 @@ let infer_speculative (env : (string * typ) list) (e : expr) : typ =
   | t -> let t = zonk_keep t in finish (); t
   | exception ex -> finish (); raise ex
 
-let type_fun_def ?(extra_env : (string * typ) list = [])
-    (name : string) (params : (string * typ) list)
+let type_fun_def (name : string) (params : (string * typ) list)
     (ret : typ) (body : expr) : unit =
   let check params ret =
-    List.iter (fun (n, t) -> tie_borrowed n t) params;
-    let tbody = infer (extra_env @ params) body in
+    let tbody = infer params body in
     (* A return-type mismatch is reported at the value returned. *)
     let at_body f =
       Srcloc.at_name name (fun () ->

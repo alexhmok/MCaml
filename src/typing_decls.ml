@@ -78,13 +78,9 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
          ADT field" decl cname))
   | TArrStatic _ | TMat _ ->
       raise (Error (Printf.sprintf
-        "type %s, constructor %s: static arrays/matrices are compile-time \
-         storage, not first-class values — use Array.make or \
-         a list" decl cname))
-  | TRef _ ->
-      raise (Error (Printf.sprintf
-        "type %s, constructor %s: ref fields would break purity — \
-         rejected" decl cname))
+        "type %s, constructor %s: arr[..] and mat[..] are only for parameters; \
+         write `int array`" decl cname))
+  | TRef t -> check_field_type decl cname t
   | TFun _ -> ()   (* a handle like any other; called through `apply` *)
 
 (* G4b: multi-param decls make duplicate binders expressible
@@ -136,7 +132,7 @@ let register_type_decl ?(declared = false) (name : string)
 
 (* D8: record registration. Same validation posture as
    register_type_decl, plus the global-field-namespace check. *)
-let check_record_field_type (decl : string) (fname : string) (ft : typ)
+let rec check_record_field_type (decl : string) (fname : string) (ft : typ)
     : unit =
   match resolve ft with
   | TVar _ -> ()   (* Phase E: see check_field_type's TVar note *)
@@ -158,12 +154,9 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
          record field" decl fname))
   | TArrStatic _ | TMat _ ->
       raise (Error (Printf.sprintf
-        "type %s, field %s: static arrays/matrices are compile-time \
-         storage, not first-class values" decl fname))
-  | TRef _ ->
-      raise (Error (Printf.sprintf
-        "type %s, field %s: ref fields would break purity — rejected"
-        decl fname))
+        "type %s, field %s: arr[..] and mat[..] are only for parameters; \
+         write `int array`" decl fname))
+  | TRef t -> check_record_field_type decl fname t
   | TFun _ -> ()   (* a handle like any other; called through `apply` *)
 
 let register_record_decl ?(declared = false) (name : string)

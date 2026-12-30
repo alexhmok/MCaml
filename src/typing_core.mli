@@ -22,19 +22,17 @@ type lifted_fun = {
   n_caps : int;
   ret : Ast.typ;
   body : Ast.expr;
-  borrowed : (string * Ast.typ) list;
   group : int;
 }
 val pending_local : (string, lifted_fun) Hashtbl.t
 val lambda_defs : (string, lifted_fun) Hashtbl.t
 val loop_bodies :
-  (string, string * Ast.expr * (string * Ast.typ) list) Hashtbl.t
+  (string, string * Ast.expr) Hashtbl.t
 
 (* Set while Typing_program makes its second, more general attempt. *)
 val general : bool ref
 val shown_as : (string, string) Hashtbl.t
 val shown : string -> string
-val borrowed_refs : (string, Ast.typ) Hashtbl.t
 (* Language server: called with each let/pattern binder and its type. *)
 val on_bind : (string -> Ast.typ -> unit) ref
 val bind_types : (string, Ast.typ) Hashtbl.t

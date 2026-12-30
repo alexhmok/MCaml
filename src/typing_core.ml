@@ -87,7 +87,6 @@ type lifted_fun = {
   n_caps : int;
   ret : typ;
   body : expr;
-  borrowed : (string * typ) list;     (* refs used by name *)
   group : int;                        (* same for one `let rec .. and ..` *)
 }
 
@@ -98,11 +97,9 @@ let pending_local : (string, lifted_fun) Hashtbl.t = Hashtbl.create 16
 
 let lambda_defs : (string, lifted_fun) Hashtbl.t = Hashtbl.create 16
 
-(* The body of each lifted `for` loop, with its variable and the refs it
-   borrows. [infer] types it at the call that starts the loop, in the
-   scope the loop was written in. *)
-let loop_bodies : (string, string * expr * (string * typ) list) Hashtbl.t =
-  Hashtbl.create 16
+(* The body of each lifted `for` loop, with its variable. [infer] types it
+   at the call that starts the loop, in the scope the loop was written in. *)
+let loop_bodies : (string, string * expr) Hashtbl.t = Hashtbl.create 16
 
 (* Typing_program's second attempt: definitions are typed after the ones
    they use, and local functions and let-bound lambdas are generalized. *)
@@ -113,10 +110,6 @@ let shown_as : (string, string) Hashtbl.t = Hashtbl.create 16
 
 let shown (f : string) : string =
   Option.value (Hashtbl.find_opt shown_as f) ~default:f
-
-(* Types under which lifted functions borrow an enclosing def's ref, by
-   ref name: tied to the ref's real type where it is bound. *)
-let borrowed_refs : (string, typ) Hashtbl.t = Hashtbl.create 16
 
 (* Language-server support (lsp/): observe every let/pattern binder the
    typing walk meets, with its (not yet zonked) type. A no-op unless a
@@ -144,6 +137,5 @@ let reset_tables () : unit =
   Hashtbl.reset loop_bodies;
   general := false;
   Hashtbl.reset shown_as;
-  Hashtbl.reset borrowed_refs;
   Hashtbl.reset bind_types;
   sigs_complete := false

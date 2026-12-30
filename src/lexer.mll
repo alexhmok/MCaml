@@ -87,6 +87,7 @@ rule token = parse
   | "and"    { ANDKW }
   | "rec"    { REC }
   | "when"   { WHEN }
+  | "mutable" { MUTABLE }
   | "as"     { AS }
   | "function" { FUNCTION }
   | "while"  { WHILE }

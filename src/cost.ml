@@ -80,6 +80,7 @@ let estimate (i : instr) : int =
   | IArrayGet _                 -> 4
   | IArraySet _                 -> 4
   | IArrayLen _                 -> 3
+  | IArrayLit (_, _, vs)        -> 3 + List.length vs
   (* Phase B cons ops per §5.1–5.2: ICons is the 5-command inline
      sequence; IHead/ITail each lower to 3 commands via a per-field
      macro helper (1 or 3 lines when Cell_share shares a copy). *)
@@ -92,6 +93,7 @@ let estimate (i : instr) : int =
   | IAdtAlloc (_, _, args)      -> 3 + List.length args
   | ITagGet _                   -> 3
   | IFieldGet _                 -> 3
+  | IFieldSet _                 -> 3
   (* Phase C region brackets. Enter saves the bump
      counter. Exit for primitive return calls region_truncate_<k>. Heap returns
      add the walker cost but that lands with C5 — primitive-return

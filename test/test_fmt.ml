@@ -35,7 +35,7 @@ let gen_typ () =
          TFun ([ TInt; TBool ], TInt); TFun ([ TFun ([ TInt ], TInt) ], TInt);
          TTuple [ TInt; TBool ]; TAdt ("t", []); TAdt ("option", [ TInt ]);
          TAdt ("either", [ TInt; TBool ]); TList TInt; TList TFloat;
-         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TArray TInt;
+         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TRef (TList TInt); TArray TInt;
          TFun ([ TTuple [ TInt; TInt ] ], TInt) ]
 
 let gen_param () =
@@ -75,7 +75,7 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 47 with
+    match Random.State.int rnd 48 with
     | 44 | 45 -> Sugar (Operator (fst (pick Desugar.operators)))
     | 46 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
                             (fun _ -> gen_value g), g ())
@@ -99,6 +99,7 @@ let rec gen d =
     | 8 -> Index1 (g (), g ())
     | 9 -> Index1 (Index1 (g (), g ()), g ())
     | 10 -> RefSet (g (), g ())
+    | 47 -> FieldSet (g (), "f", g ())
     | 11 -> Ref (g ())
     | 12 -> Deref (g ())
     | 13 -> For ("i", g (), g (), g ())
