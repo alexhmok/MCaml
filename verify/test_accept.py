@@ -25,7 +25,9 @@ def fast(seven):
     return ["#! like loop__body",
             "#! given if score $ref_licm_0 vars matches 0 if score $ref_licm_1 vars matches 1 "
             f"if score $ref_licm_2 vars matches {seven}",
-            f"execute if score param_0 vars matches ..0 run return run {S}operation $ret vars = param_1 vars",
+            # (Not `return run scoreboard …`: the original loop returns nothing.)
+            f"execute if score param_0 vars matches ..0 run {S}operation $ret vars = param_1 vars",
+            "execute if score param_0 vars matches ..0 run return 0",
             S + "operation $r4 vars = param_0 vars",
             S + "operation $r4 vars %= $ref_licm_2 vars",
             S + "operation param_1 vars += $r4 vars",
