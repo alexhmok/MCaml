@@ -4,9 +4,9 @@ MCaml is a small ML-family language that compiles to Minecraft
 `.mcfunction` files. You write ordinary functional code — typed
 functions, pattern matching, closures, arrays — and the compiler emits
 a flat directory of command files that run in **vanilla Minecraft**
-(1.20.5+, no mods): integers live in a scoreboard objective, structured
-data lives in command storage, and control flow becomes `execute
-if/unless` chains and `function` dispatch.
+(Java Edition 1.21.11 or later, no mods): integers live in a scoreboard
+objective, structured data lives in command storage, and control flow
+becomes `execute if/unless` chains and `function` dispatch.
 
 The compiler is written in OCaml and built around a real optimizing
 middle end: programs are lowered through A-normal form to a CFG-based
@@ -423,7 +423,7 @@ python3 tools/pack_datapack.py \
 ```
 
 The packager copies every `.mcfunction` into `data/mcaml/function/` and
-synthesizes `pack.mcmeta` (loads on 1.20.5 through 1.21.x), an
+synthesizes `pack.mcmeta` (loads on 1.21.11 through 26.3), an
 `init.mcfunction` that sets up the scoreboard objective and storage
 roots, and a `load.json` tag that runs it at world load. The function
 name `init` is reserved by the compiler for this reason. Zip output is
@@ -503,7 +503,7 @@ once with `MCAML_O0`.
 | --- | --- | --- |
 | `MCAML_NO_TICK_SPLIT=1` | off | Skip splitting oversized files into scheduled continuation chains. |
 | `MCAML_NO_TICK_GUARD=1` | off | Skip per-tick budgets entirely: no run ever pauses. |
-| `--chain-limit N`, `MCAML_CHAIN_LIMIT=N` | 65536 | The target world's command-chain limit (`maxCommandChainLength` / `max_command_sequence_length`). The two budgets below scale with it. The flag wins over the variable. |
+| `--chain-limit N`, `MCAML_CHAIN_LIMIT=N` | 65536 | The target world's command-chain limit (`max_command_sequence_length`). The two budgets below scale with it. The flag wins over the variable. |
 | `MCAML_TICK_BUDGET=N` | 50000/65536 of the chain limit | Chain cost (called functions included) above which a function is split. |
 | `MCAML_YIELD_UNWIND=0` | on | Use the legacy per-loop guard instead of the scheduler. |
 | `MCAML_SPLIT_BY_LINES=1` | off | Split by line count, as before the scheduler (A/B only). |
@@ -620,8 +620,8 @@ players (slots):
 **Dispatch.** Every function compiles to `function mcaml:<name>` (plus
 synthesized helper files: per-call-site save/restore helpers
 `<fname>_callN`, macro getters/setters, loop continuation files).
-Self-recursive tail calls compile to `return run function mcaml:<self>`
-— this is why the emitted packs require Minecraft **1.20.5+**.
+Self-recursive tail calls compile to `return run function mcaml:<self>`.
+The emitted packs require Minecraft **1.21.11 or later**.
 
 **Semantics pinned to vanilla.** Booleans are 0/1 and `if` tests
 `matches 1`; comparisons use `execute store success`; integer division

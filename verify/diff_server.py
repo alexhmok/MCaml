@@ -180,12 +180,8 @@ class Ground:
         return lines[b + 1:e]
 
     def set_chain_limit(self, n):
-        """Set maxCommandChainLength under this version's rule name."""
-        new, old, _ = next(r for r in mcserver.GAMERULES
-                           if r[1] == "maxCommandChainLength")
-        out = self.s.cmd(f"gamerule {new} {n}")
-        if "now set" not in out and "set to" not in out:
-            self.s.cmd(f"gamerule {old} {n}")
+        """Set the command-chain limit."""
+        self.s.cmd(f"gamerule max_command_sequence_length {n}")
 
     def run_limited(self, fn, n):
         """Run fn with maxCommandChainLength n; return (say lines, whether
@@ -618,7 +614,7 @@ def packed_run(a, g, build_root, ref_root):
                     if "ERROR" in l or "Failed to" in l or "Couldn't" in l
                     or "missing following references" in l]
             enabled = g.s.cmd("datapack list enabled")
-            rule = g.s.gamerule("max_command_sequence_length", "maxCommandChainLength")
+            rule = g.s.cmd("gamerule max_command_sequence_length")
             m = re.search(r"(-?\d+)\s*$", rule.strip())
             checks = {
                 "pack enabled": f"file/{packed_id}" in enabled,

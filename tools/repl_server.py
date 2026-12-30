@@ -149,11 +149,7 @@ class ServerBackend:
     # -- helpers -------------------------------------------------------
     @staticmethod
     def gamerule(s, n: int) -> None:
-        new, old, _ = next(r for r in mcserver.GAMERULES
-                           if r[1] == "maxCommandChainLength")
-        out = s.cmd(f"gamerule {new} {n}")
-        if "now set" not in out and "set to" not in out:
-            s.cmd(f"gamerule {old} {n}")
+        s.cmd(f"gamerule max_command_sequence_length {n}")
 
     def score(self, name: str) -> int | None:
         m = re.search(r" has (-?\d+) \[",

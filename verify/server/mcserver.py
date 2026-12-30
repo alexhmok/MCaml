@@ -43,8 +43,7 @@ PACK = "mcverify"          # datapack folder name inside the world
 
 
 def data_pack_format(version: str = VERSION) -> int:
-    """The data pack format the server jar declares in its version.json
-    (`data_major` from 1.21.9 on, `data` before)."""
+    """The data pack format the server jar declares in its version.json."""
     import io
     import zipfile
     with zipfile.ZipFile(ensure_jar(version)) as outer:
@@ -52,21 +51,19 @@ def data_pack_format(version: str = VERSION) -> int:
                      if n.startswith("META-INF/versions/") and n.endswith(".jar"))
         with zipfile.ZipFile(io.BytesIO(outer.read(inner))) as jar:
             pv = json.loads(jar.read("version.json"))["pack_version"]
-    return pv["data_major"] if "data_major" in pv else pv["data"]
+    return pv["data_major"]
 
 
-# Game rules were renamed to snake_case in 1.21.11 (data format 94). Each
-# entry: (new name, old camelCase name); _init_world sends both and keeps
-# whichever the running version accepts.
+# Game rules of the test world, set by _init_world.
 GAMERULES = [
-    ("advance_weather", "doWeatherCycle", "false"),
-    ("spawn_mobs", "doMobSpawning", "false"),
-    ("random_tick_speed", "randomTickSpeed", "0"),
-    ("send_command_feedback", "sendCommandFeedback", "false"),
-    ("command_block_output", "commandBlockOutput", "false"),
-    ("log_admin_commands", "logAdminCommands", "false"),
-    ("max_command_sequence_length", "maxCommandChainLength", "2147483647"),
-    ("max_command_forks", "maxCommandForkCount", "2147483647"),
+    ("advance_weather", "false"),
+    ("spawn_mobs", "false"),
+    ("random_tick_speed", "0"),
+    ("send_command_feedback", "false"),
+    ("command_block_output", "false"),
+    ("log_admin_commands", "false"),
+    ("max_command_sequence_length", "2147483647"),
+    ("max_command_forks", "2147483647"),
 ]
 
 
@@ -232,14 +229,8 @@ class Server:
     def _write_pack_skeleton(self):
         os.makedirs(self.function_dir(), exist_ok=True)
         fmt = data_pack_format(self.version)
-        # Format 82+ (1.21.9+) uses `min_format`/`max_format` and REJECTS
-        # `supported_formats` in a pack that only targets 82+; older
-        # versions use `pack_format`.
-        pack = {"description": "mcverify ground-truth tests"}
-        if fmt >= 82:
-            pack.update(min_format=fmt, max_format=fmt)
-        else:
-            pack.update(pack_format=fmt)
+        pack = {"description": "mcverify ground-truth tests",
+                "min_format": fmt, "max_format": fmt}
         with open(os.path.join(self.pack_dir(), "pack.mcmeta"), "w") as f:
             json.dump({"pack": pack}, f)
 
@@ -302,16 +293,9 @@ class Server:
 
     def _init_world(self):
         self.cmd("tick freeze")                    # nothing advances unless we step
-        for new, old, value in GAMERULES:
-            out = self.cmd(f"gamerule {new} {value}")
-            if "now set" not in out and "set to" not in out:
-                self.cmd(f"gamerule {old} {value}")
+        for rule, value in GAMERULES:
+            self.cmd(f"gamerule {rule} {value}")
         self.cmd("scoreboard objectives add vars dummy")
-
-    def gamerule(self, new: str, old: str) -> str:
-        """Query a game rule by whichever name this version uses."""
-        out = self.cmd(f"gamerule {new}")
-        return out if "currently set" in out else self.cmd(f"gamerule {old}")
 
     def stop(self):
         pid = self._pid()

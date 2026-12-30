@@ -843,7 +843,7 @@ caller has live slots goes through a per-call-site helper
 `mcaml:stk frames`, calls, restores and pops; a branch condition around
 the call is set to its known value instead. Tail calls, to the function
 itself, to another function or through a closure, push no frame: they are
-`return run function …` (requires Minecraft 1.20.5+). `MT:hop_deep`,
+`return run function …` (MCaml packs require Minecraft 1.21.11). `MT:hop_deep`,
 `MT:known_conds_test`,
 `S:t16_fib_nontail`, `ST:S7`, `U:test_codegen_cfg/"self-TTail emits return run"`.
 *The frame layout is unpinned.*
@@ -910,7 +910,7 @@ with a per-loop iteration counter whose yield returns one level only: the
 immediate caller of a yielding loop resumes at once with a partial
 `$ret`. `S:async_sum`, `ST:S8`, `MR`, `U:test_tick_guard`.
 
-20.4. **maxCommandChainLength.** Vanilla aborts a chain after a fixed
+20.4. **Command-chain limit (`max_command_sequence_length`).** Vanilla aborts a chain after a fixed
 number of executed commands (65536 by default; failed `execute` guards
 count). The packager raises the limit to 10,000,000. `sim/sim.py`
 emulates the limit: `CL`. `--chain-limit N` (or `MCAML_CHAIN_LIMIT=N`;
