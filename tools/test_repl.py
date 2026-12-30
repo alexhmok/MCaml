@@ -223,8 +223,9 @@ not (1 <> 2)
       (None, "(note: tellraw output goes to players only; ..."),
       "- : int = 8",
       ("[tellraw] [MCaml] Assertion failed: <input 1>:2", None),
-      # The legacy scheduler only leaves the function that asserts.
-      "- : int = 0" if LEGACY else STOPPED,
+      # The legacy scheduler only leaves the function that asserts, so the
+      # value depends on whether `f` was inlined.
+      "- : int = ..." if LEGACY else STOPPED,
       ("[tellraw] [MCaml] Assertion failed: <input 6>:1", None),
       None if LEGACY else STOPPED,
       "<input 7>:1:1: Type Error: this must be of type unit (got int, expected unit)",
