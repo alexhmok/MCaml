@@ -29,12 +29,14 @@ type instr =
      that is read. Printing keeps the order of effects like ICommand;
      writes scratch slots and `mcaml:tmp`, like a macro read. *)
   | IString         of vreg option * Str_op.t
+  | IArrayLit       of vreg * int list * (int * vreg) list
   | ICons of vreg * vreg * vreg
   | IHead of vreg * vreg
   | ITail of vreg * vreg
   | IAdtAlloc of vreg * int * vreg list
   | ITagGet of vreg * vreg
   | IFieldGet of vreg * vreg * int
+  | IFieldSet of vreg * int * vreg
   | IRegionEnter of int
   | IRegionExit of int * vreg option * Ast.typ
   | IClosureMake of vreg * string * vreg list

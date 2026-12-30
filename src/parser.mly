@@ -181,7 +181,7 @@ let field_pats f rest =
 /* Keywords */
 %token LET IN IF THEN ELSE FUN VAL CMD PUB
 %token TRUE FALSE PIPE
-%token REF FOR TO DO DONE
+%token REF MUTABLE FOR TO DO DONE
 %token BANG COLEQ LARROW
 
 /* Symbols */
@@ -262,7 +262,8 @@ let field_pats f rest =
 %type <Ast.constructor list> ctor_list
 %type <Ast.constructor> ctor
 %type <Ast.typ list> ctor_typs
-%type <(string * Ast.typ) list> record_field_decls
+%type <(bool * string * Ast.typ) list> record_field_decls
+%type <bool * string * Ast.typ> record_field_decl
 %type <(string * Ast.expr) list> record_field_exprs
 %type <(string * Ast.pattern) list> record_field_pats
 
@@ -414,7 +415,9 @@ type_binding:
   /* D8: record declaration. Fields in decl order; registration and
      the global-field-namespace check live in typing.ml. */
   | ps = type_params name = ID EQUAL LBRACE fields = record_field_decls RBRACE
-    { RecordDecl (name, ps, fields) }
+    { List.iter (fun (m, f, _) ->
+        if m then mutable_fields := (name, f) :: !mutable_fields) fields;
+      RecordDecl (name, ps, List.map (fun (_, f, t) -> (f, t)) fields) }
 
 /* G4/G4b: `'a`, `('a, 'b)` or nothing. Duplicate names are rejected in
    typing (register_type_decl). */
@@ -433,9 +436,13 @@ alias_typ:
   | old_arrow { TUnit }
 
 record_field_decls:
-  | f = ID COLON t = typ { [(f, t)] }
-  | f = ID COLON t = typ SEMICOLON { [(f, t)] }
-  | f = ID COLON t = typ SEMICOLON rest = record_field_decls { (f, t) :: rest }
+  | f = record_field_decl { [f] }
+  | f = record_field_decl SEMICOLON { [f] }
+  | f = record_field_decl SEMICOLON rest = record_field_decls { f :: rest }
+
+record_field_decl:
+  | f = ID COLON t = typ { (false, f, t) }
+  | MUTABLE f = ID COLON t = typ { (true, f, t) }
 
 %inline opt_bar:
   | { () }
@@ -515,10 +522,7 @@ typ_atom_nonid:
   | T_MAT LBRACK T_FLOAT COMMA m = INT COMMA n = INT RBRACK { TMat(TFloat, m, n) }
   | T_LIST { TList TInt }
   | t = typ_atom REF
-    { match t with
-      | TInt | TBool | TAdt (("string" | "char"), []) -> TRef t
-      | _ -> error_at $startpos "only `int ref`, `bool ref`, `string ref` \
-                                 and `char ref` can be written as types" }
+    { TRef t }
   | REF T_INT { error_at $startpos "write `int ref` instead of `ref int`" }
   | REF T_BOOL { error_at $startpos "write `bool ref` instead of `ref bool`" }
   | LPAREN t = typ RPAREN { t }   /* D7: grouping, e.g. a tuple-typed ctor field `of (int * int) * t` */
@@ -638,9 +642,11 @@ expr:
       | Index1 (a, i) -> at $startpos($2) (IndexSet1(a, i, e2))
       | App ("String.get", _) ->
           error_at $startpos($2) "a string cannot be changed: build a new one"
+      | Field (r, f) -> at $startpos($2) (FieldSet(r, f, e2))
       | _ -> error_at $startpos($2)
-               "only an array element can stand left of `<-` (a.(i) <- v); \
-                a ref is written with r := v" }
+               "only an array element (a.(i) <- v) or a record field \
+                (r.x <- v) can stand left of `<-`; a ref is written with \
+                r := v" }
   | FOR i = ID EQUAL lo = expr TO hi = expr DO body = seq_expr DONE { at $startpos (For(i, lo, hi, body)) }
 
   | FOR i = ID EQUAL hi = expr DOWNTO lo = expr DO body = seq_expr DONE
@@ -650,21 +656,12 @@ expr:
   | REGION LPAREN FUN LPAREN RPAREN ARROW body = seq_expr RPAREN { at $startpos (Region (ref TUnit, body)) }
 
   /* Phase F: lambda expression. Mirrors Fun's own production exactly,
-     sharing `params`. Body sits at `expr` (not seq_expr), same reason match_arm's
-     body does: a trailing "; e2" after the lambda sequences with
-     whatever follows instead of being swallowed into the body.
+     sharing `params`. The body is a seq_expr, as in OCaml: a `; e2` after it
+     belongs to the lambda. So does everything a match arm's body can reach.
      Region's own literal REGION LPAREN FUN LPAREN RPAREN ARROW ...
      production above is a fully separate token sequence that never
-     builds through `expr`, so this rule cannot interact with it.
-     %prec BELOW_BAR is required here for the same reason match_arm
-     carries it: ARROW has no declared precedence, so without this the
-     reduce action of THIS rule is unresolved against a shift of any
-     following operator token (PLUS, CONS, ...) - menhir silently
-     defaults to shift, producing 18 shift/reduce conflicts. Pinning
-     the reduce action below every operator's precedence makes the
-     body extend greedily and removes every conflict (confirmed by
-     re-running menhir after adding this). */
-  | FUN params = params ARROW body = expr %prec BELOW_BAR
+     builds through `expr`, so this rule cannot interact with it. */
+  | FUN params = params ARROW body = seq_expr
     { let (ps, body) = func params body in at $startpos (Lambda (ps, body)) }
 
   | MATCH e = seq_expr WITH opt_bar arms = match_arms { at $startpos (Match(e, arms)) }
@@ -688,13 +685,10 @@ match_arms:
   | a = match_arm BAR rest = match_arms { a :: rest }
 
 match_arm:
-  /* %prec BELOW_BAR sinks this rule below every operator token, so an
-     arm body extends greedily: `p -> e * 2` keeps `* 2` in the body
-     (shift) instead of reducing the arm and making the whole match the
-     left operand. Same resolution gives trailing `| arm`s to the
-     innermost match. */
-  | p = full_pattern ARROW body = expr %prec BELOW_BAR { (p, body) }
-  | p = full_pattern WHEN g = expr ARROW body = expr %prec BELOW_BAR { (p, When(g, body)) }
+  /* The body is a seq_expr, as in OCaml: it takes every following `; e`,
+     and trailing `| arm`s go to the innermost match. */
+  | p = full_pattern ARROW body = seq_expr { (p, body) }
+  | p = full_pattern WHEN g = expr ARROW body = seq_expr { (p, When(g, body)) }
 
 /* D6: `::` in pattern position. A layered grammar (atom / cons chain)
    gives right associativity without touching the expr-level %right CONS
@@ -815,6 +809,7 @@ operator:
   | LT { "<" } | GT { ">" } | LEQ { "<=" } | GEQ { ">=" }
   | AND { "&&" } | OR { "||" } | AT { "@" } | CARET { "^" } | PIPE { "|>" } | ATAT { "@@" }
   | op = BITOP { bitop_name op } | op = SHIFTOP { bitop_name op }
+  | BANG { "!" } | COLEQ { ":=" }
   | LNOT { "lnot" } | TILDE MINUS { "~-" } | TILDE MINUSDOT { "~-." }
 
 %inline binop:

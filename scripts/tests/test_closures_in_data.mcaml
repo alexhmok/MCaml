@@ -68,8 +68,8 @@ let orelse o x = match o with Some g -> g x | None -> x
 let t_option () : int = orelse (Some (fun (x : int) -> x * 2)) 4 + orelse None 1 (* 9 *)
 let rec pipeline l x = match l with [] -> x | g :: t -> pipeline t (g x)
 let t_list () : int =                                                   (* 47 *)
-  pipeline [fun (x : int) -> x + 1; fun (x : int) -> x * 10;
-            fun (x : int) -> x - 3] 4
+  pipeline [(fun (x : int) -> x + 1); (fun (x : int) -> x * 10);
+            (fun (x : int) -> x - 3)] 4
 let rec map g l = match l with [] -> [] | h :: t -> g h :: map g t
 let t_map_makes_functions () : int =                                    (* 320 *)
   match map (fun (n : int) -> fun (x : int) -> x * n) [2; 3] with

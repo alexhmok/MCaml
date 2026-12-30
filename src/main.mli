@@ -19,10 +19,11 @@ val run_dump_hooks : (string, Cfg.cfg_func) Hashtbl.t -> string list -> unit
 val compute_entry_info :
   (string, Cfg.cfg_func) Hashtbl.t ->
   Closure_layout.t -> bool * bool * (string -> bool)
+type permanent = { cells : string list; save : string list }
 val reset_cmds :
-  any_dyn_heap_use:bool -> any_string:bool -> string list
+  any_dyn_heap_use:bool -> any_string:bool -> permanent -> string list
 val epilogue_cmds :
-  any_dyn_heap_use:bool -> any_string:bool -> string list
+  any_dyn_heap_use:bool -> any_string:bool -> permanent -> string list
 val append_epilogue :
   string list -> string -> (string * string list) list -> (string * string list) list
 val has_self_tail : Cfg.cfg_func -> bool
@@ -38,7 +39,7 @@ val emit_functions :
   is_public_entry:(string -> bool) ->
   (string * string list) list * (string * int) list
 val globals_init_files :
-  main:bool -> strings:bool -> (string * 'a * int list) list -> (string * string list) list
+  main:bool -> strings:bool -> permanent:permanent -> (string * 'a * int list) list -> (string * string list) list
 val apply_dispatch_files :
   ?live:(string -> bool) -> Closure_layout.t -> (string * string list) list
 val split_and_guard :

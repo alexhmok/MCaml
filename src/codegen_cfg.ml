@@ -345,6 +345,7 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
   | IArrayMake (d, n, x) ->
       need_array st array_make_files;
       push_cmds st prefix (cmd_array_make d n x)
+  | IArrayLit (d, ks, vs) -> push_cmds st prefix (cmd_array_lit d ks vs)
   | IArrayGet (d, a, i) ->
       need_array st ["array_cell_get", [array_get_body]];
       push_cmds st prefix (cmd_array_get d a i)
@@ -406,6 +407,10 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
       read_cell st prefix (b.label, i) d c (Printf.sprintf "f%d" k) (fun () ->
         st.obj_field_indices <- cons_uniq k st.obj_field_indices;
         push_cmds st prefix (cmd_obj_field_get d c k))
+  | IFieldSet (c, k, v) ->
+      need_array st
+        [Printf.sprintf "obj_set_f%d" k, [obj_field_set_body k]];
+      push_cmds st prefix (cmd_obj_field_set c k v)
   | IRegionEnter k ->
       push_cmds st prefix (cmd_region_enter k)
   | IRegionExit (k, ret, ret_typ) ->

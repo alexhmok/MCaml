@@ -86,8 +86,11 @@ let () =
     file ("fail_" ^ n, failure_body ~held:true ~where:"demo.ml:12" k
             ~stop:[ "scoreboard players set $failed vars 1"; "return 1" ]))
     [ "nth", Nth; "sub", Sub; "make", Make; "chr", Chr_range ];
-  file (init_file, init [ nasty; "" ]);
-  file ("w_reset", reset_pool 2);
+  List.iter (fun s -> ignore (Str_op.literal s)) [ nasty; "" ];
+  let cells = literal_cells () in
+  let restore = Codegen_helpers.restore_pool cells in
+  file (init_file, init () @ (Codegen_helpers.keep_cells cells :: restore));
+  file ("w_reset", restore);
   List.iter file (files ~budget:(Some "$budget"));
   write "prices.txt" (List.rev !prices);
   write "shapes.txt" (List.rev !shapes)

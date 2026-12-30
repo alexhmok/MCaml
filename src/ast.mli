@@ -70,6 +70,7 @@ type expr =
   | Array of expr list
   | Index1 of expr * expr
   | IndexSet1 of expr * expr * expr
+  | FieldSet of expr * string * expr
   | Unit
   | Ref of expr
   | Deref of expr
@@ -134,6 +135,8 @@ val pub_funs : (string * Srcloc.t) list ref
 
 (* Top-level `let f x = ..` names written without `rec`; compare with ==. *)
 val nonrec_funs : string list ref
+val mutable_fields : (string * string) list ref
+val matrix_rows : expr list -> expr list list option
 
 (* How the parser writes `let f = fun ..` and the pattern `[p; q]`; see
    ast.ml. Gone after desugar.ml. *)

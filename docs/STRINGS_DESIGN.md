@@ -12,7 +12,7 @@ and with `--server --mc-version V` on a server, comparing results with Python an
 Seeds 5, 6 and 7 on 26.3 and on 1.21.11: 8285 operations on each, none wrong, no difference between sim and server (in 689 of
 them the scratch storage was too long to read back, so only results, scores and chat were compared).
 Compiled programs: `scripts/tests/test_strings.mcaml`, whose expected output is OCaml's, and the programs of
-`tools/test_strings.py`, under 15 builds in the sim (canary) and four on a server (`verify/strings/suite_server.py`).
+`tools/test_strings.py`, under 17 builds in the sim (canary) and four on a server (`verify/strings/suite_server.py`).
 
 ## 1. Decisions
 
@@ -117,9 +117,14 @@ Strings over 65535 bytes work in memory, but the world save logs `Failed to writ
 ## 5. Memory
 
 - A string is an objpool cell, so polymorphism, closures, lists, arrays, `option`, refs and pauses need no new mechanism.
-- `__strings_init` (load tag, after `init`) fills `mcaml:rt lits` (the literals), `tab` and `codes` (section 6). The end-of-run
-  reset stays two commands: `cells set from storage mcaml:rt lits`, `$objpool_next` = K. A program without strings keeps the old two.
-- Region marks are always >= K, so a region never frees a literal.
+- `mcaml:rt lits` lists the cells that stay between runs: first the K top-level arrays that are used as values, then the S literals.
+  Arrays come first because their numbers are needed when code is lowered, while the optimizer still makes literals later (a join
+  of constants). `__strings_init` (load tag, after `init`, before the fixed arrays and `let () = ..`) fills it, `tab` and `codes`
+  (section 6). The end-of-run reset (`__str_reset`, also after a failure) saves the arrays' contents to `lits` if the program stores
+  in arrays, then `cells set from storage mcaml:rt lits`, `$objpool_next` = K + S. A program without strings keeps the old commands.
+- A top-level array of strings is read-only: a string made in a run dies at the reset. `Storage.check_tables` follows such arrays
+  through names, calls and data, and rejects a store that may reach one.
+- Region marks are always >= K + S, so a region never frees a literal.
 - A string leaves a region by a copy: save `s`, truncate, append a new cell; an index below the mark is returned unchanged.
 - A string returned by an entry point dangles after the reset, like every heap value; print it instead.
 
@@ -203,5 +208,5 @@ Unused operations that cannot stop are removed; nothing is hoisted out of loops 
 - One operation cannot pause. A slow join takes about 40-60 commands for each `"` and `\`, so in a world with the 65536 limit one
   join of about a thousand such characters passes the limit by itself, and one of about a hundred can pass it when the tick's budget
   is nearly used up. Packed worlds use 10,000,000.
-- Not there: `string_of_float`, `print_float`, widths in formats, top-level string values.
+- Not there: `string_of_float`, `print_float`, widths in formats, top-level string values (an array of them is fine).
 - A later game version could change `interpret`; the server run of the fuzz would show it.

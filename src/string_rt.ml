@@ -605,7 +605,10 @@ let init_file = "__strings_init"
 
 let reset_file = "__str_reset"
 
-let init literals =
+let literal_cells () =
+  List.map (fun s -> sprintf "{s:%s}" (quote s)) (Str_op.literals ())
+
+let init () =
   let all f = String.concat "," (List.init 256 f) in
   (* Storage outlives the program: a key that an earlier one left in a
      shape of the same number would send every such join the slow way. *)
@@ -617,16 +620,9 @@ let init literals =
     sprintf "data modify storage %s codes set value {%s}" rt
       (all (fun i -> sprintf "%s:%d" (char_text i) i));
     sprintf "data modify storage %s bool set value [\"false\",\"true\"]" rt;
-    sprintf "data modify storage %s lits set value [%s]" rt
-      (String.concat "," (List.map (fun s -> sprintf "{s:%s}" (quote s))
-                            literals));
     sprintf "data modify storage %s set value {}" j;
     clear_line;
     set "$str2" 2 ]
-
-let reset_pool n =
-  [ sprintf "data modify storage %s set from storage %s lits" pool rt;
-    set "$objpool_next" n ]
 
 (* The end of a region that gives a string: [truncate] drops the cells from
    number [mark] on. A string from before the region stays where it is. *)

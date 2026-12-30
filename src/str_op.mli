@@ -34,6 +34,8 @@ val literal : string -> int
 val text : int -> string option
 val literals : unit -> string list
 val reset : unit -> unit
+(* The first literal is cell [n]; those there are move. *)
+val start_at : int -> unit
 
 (* The operation with its constant operands worked in. *)
 val fold : t -> [ `Const of int | `Copy of arg | `Op of t ]

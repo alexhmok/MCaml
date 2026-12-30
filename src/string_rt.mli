@@ -55,12 +55,13 @@ val join : string -> piece list -> string list
 val print : may_be_open:bool -> piece list -> string list
 val flush : string list
 
-(* Runs at load, after `init`; the literals are strings 0, 1, … To be made
-   after all joins. *)
+(* Runs at load, before anything that uses a string. To be made after all
+   joins. *)
 val init_file : string
-val init : string list -> string list
-(* Empties the heap but for that many literals. *)
-val reset_pool : int -> string list
+val init : unit -> string list
+(* The cells of the literals, in order. *)
+val literal_cells : unit -> string list
+(* Empties the heap but for the cells that stay (main.ml). *)
 val reset_file : string
 (* Leave a region with the string in this slot; [truncate] empties the
    region, whose first cell has the number in the slot [mark]. *)

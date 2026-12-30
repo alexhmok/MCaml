@@ -63,6 +63,13 @@ CONFIGS = {
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},
     "debug": {"MCAML_DEBUG_INFO": "1"},
+    # Every ref and array literal on the heap: the compiler's choice of a
+    # fixed place must never show.
+    "no_fixed_refs": {"MCAML_NO_FIXED_REFS": "1"},
+    "no_fixed_refs_O0": {"MCAML_NO_FIXED_REFS": "1", "MCAML_O0": "1"},
+    "no_fixed_refs_tiny": {"MCAML_NO_FIXED_REFS": "1",
+                           "MCAML_TICK_COMMANDS": "60",
+                           "MCAML_TICK_BUDGET": "6"},
     # The scheduler: results arrive after the scheduled resumes;
     # the tiny budget makes nearly every loop pause, at every depth.
     "unwind_tiny": {"MCAML_TICK_COMMANDS": "60"},
@@ -98,6 +105,12 @@ def compile_src(src, env_extra, outdir):
     env.update(env_extra)
     r = subprocess.run([MCAML, "-o", outdir], input=src.encode(), env=env,
                        capture_output=True, timeout=60)
+    # Top-level arrays with a permanent heap cell, in the order of the cells.
+    names = (re.findall(r"^let (\w+) = \[\|", src, re.M)
+             if env_extra.get("MCAML_NO_FIXED_REFS")
+             else re.findall(r"^\[array\] (\w+): ", r.stderr.decode(errors="replace"), re.M))
+    with open(os.path.join(outdir, "permanent.txt"), "w") as f:
+        f.write(" ".join(names))
     err = "\n".join(l for l in r.stderr.decode(errors="replace").splitlines()
                     if not l.startswith("Generated ") and not l.startswith("["))
     return r.returncode, err
@@ -152,11 +165,14 @@ def sim_run(outdir, entry, args):
     # A message ends a line; the oracle has the text as OCaml prints it.
     # (No generated string holds a newline.)
     chat = "\n".join(str(m) for m in w.chat)
-    lits = len(w.storage.get("mcaml:rt", {}).get("lits", ()))
-    cells = len(w.storage.get("mcaml:objpool", {}).get("cells", ()))
-    if lits and cells > lits and not w.chain_aborts and err is None \
+    kept = len(w.storage.get("mcaml:rt", {}).get("lits", ()))
+    cells = w.storage.get("mcaml:objpool", {}).get("cells", [])
+    if kept and len(cells) > kept and not w.chain_aborts and err is None \
             and (unwind or not ticks):
-        err = f"{cells - lits} heap cells left"
+        err = f"{len(cells) - kept} heap cells left"
+    with open(os.path.join(outdir, "permanent.txt")) as f:
+        for i, name in enumerate(f.read().split()):
+            globs[name] = cells[i]["a"] if i < len(cells) else None
     return {"ret": ret, "say": list(w.say), "globals": globs, "chat": chat,
             "aborted": bool(w.chain_aborts), "ticks": ticks, "err": err,
             "final_ret": final}

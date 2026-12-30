@@ -1,10 +1,11 @@
 (* str_op.ml — string operations in kexpr and the CFG, and the program's
    literals.
 
-   A string is the index of a heap cell. The literals are cells 0..K-1,
-   numbered as knormal meets them (`__globals_init` and every heap reset
-   put them there), so a literal is an integer constant and every pass
-   treats it as one. *)
+   A string is the index of a heap cell. The literals have cells of their
+   own (`__globals_init` and every heap reset put them there), numbered as
+   knormal meets them from [first] on: before them are the top-level arrays
+   of storage.ml. So a literal is an integer constant and every pass treats
+   it as one. *)
 
 type arg = V of string | K of int         (* a vreg, a constant *)
 
@@ -98,20 +99,30 @@ let to_string op =
 let numbers : (string, int) Hashtbl.t = Hashtbl.create 16
 let texts : (int, string) Hashtbl.t = Hashtbl.create 16
 
+let first = ref 0
+
 let literal s =
   match Hashtbl.find_opt numbers s with
   | Some k -> k
   | None ->
-      let k = Hashtbl.length numbers in
+      let k = !first + Hashtbl.length numbers in
       Hashtbl.add numbers s k;
       Hashtbl.add texts k s;
       k
 
 let text k = Hashtbl.find_opt texts k
 
-let literals () = List.init (Hashtbl.length texts) (Hashtbl.find texts)
+let literals () =
+  List.init (Hashtbl.length texts) (fun i -> Hashtbl.find texts (!first + i))
 
-let reset () = Hashtbl.reset numbers; Hashtbl.reset texts
+let reset () = first := 0; Hashtbl.reset numbers; Hashtbl.reset texts
+
+(* Move the literals up by [n] cells. *)
+let start_at n =
+  let old = literals () in
+  reset ();
+  first := n;
+  List.iter (fun s -> ignore (literal s)) old
 
 (* ---- constant operands ---- *)
 

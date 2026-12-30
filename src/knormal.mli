@@ -26,6 +26,7 @@ type kexpr =
   | KArraySet of string * string * string
   | KArrayLen of string * string
   | KString of string option * Str_op.t
+  | KArrayLit of string * int list * (int * string) list
   | KCons of string * string * string
   | KHead of string * string
   | KTail of string * string
@@ -33,6 +34,7 @@ type kexpr =
   | KAdtAlloc of string * int * string list
   | KTagGet of string * string
   | KFieldGet of string * string * int
+  | KFieldSet of string * int * string
   | KClosureMake of string * string * string list
   | KApply of string option * string * string list
 val register_global_array : string -> string -> int -> unit

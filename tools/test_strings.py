@@ -37,10 +37,13 @@ CONFIGS = {
     "mid": {"MCAML_TICK_COMMANDS": "2000"},
     "cuts 40": {"MCAML_TICK_COMMANDS": "400", "MCAML_TICK_BUDGET": "40"},
     "no windows": {"MCAML_NO_CALL_WINDOWS": "1"},
+    "heap refs": {"MCAML_NO_FIXED_REFS": "1"},
+    "heap refs, cuts 4": {**TINY, "MCAML_TICK_BUDGET": "4", "MCAML_NO_FIXED_REFS": "1"},
     "no inline2": {"MCAML_NO_INLINE2": "1", "MCAML_NO_CALL_WINDOWS": "1"},
 }
 
-# (name, source, entry, chat, $ret or None if the run ends in a failure)
+# (name, source, entry, chat, $ret or None if the run ends in a failure).
+# Each is run twice; (a, b) is for the first and the second run.
 PROGRAMS = [
     ("flush", """let f () =
   print_string "held "; flush stdout;
@@ -137,6 +140,34 @@ let f () =
     (t = big ^ "\\\\" ^ big && compare t (t ^ "a") < 0)
 """, "f", ["40001 91 %d true" % (60 * 34 + sum(
         ord(c) for n in range(1, 21) for c in str(n)))], 0),
+    ("arrays that stay", """type t = { mutable s : string }
+let names = [| "ann"; "bob" |]
+let count = [| 0; 7 |]
+let more = [| 1 |]
+let bump a = a.(0) <- a.(0) + 1
+let f () =
+  let c = count in
+  bump c; bump more;
+  let r = { s = names.(0) } in
+  r.s <- r.s ^ "+" ^ string_of_int c.(0);
+  let all = ref "" in
+  Array.iter (fun s -> all := !all ^ s) names;
+  print_string (r.s ^ " " ^ !all);
+  assert (count.(0) <> 1);
+  count.(1) * 10 + more.(0)
+""", "f", (["ann+1 annbob", "[MCaml] Assertion failed: p.mcaml:14"],
+           ["ann+2 annbob"]), (None, 73)),
+    ("region and refs", """type t = { mutable s : string }
+let f () =
+  let keep = ref ("k" ^ string_of_int 1) in
+  let s = region (fun () ->
+    let r = ref "" and t = { s = "" } and a = [| ""; "" |] in
+    for i = 0 to 4 do r := !r ^ string_of_int i; t.s <- !r ^ t.s; a.(i mod 2) <- !r done;
+    a.(0) ^ "," ^ t.s) in
+  keep := !keep ^ s;
+  let n = region (fun () -> String.length (!keep ^ !keep)) in
+  Printf.printf "%s %s %d\\n" s !keep n
+""", "f", ["012,0123012010 k1012,0123012010 32"], 0),
     ("shadowed", """let print_int n = n + 1
 let compare a b = a * b
 let flush n = n
@@ -194,7 +225,7 @@ def suite(name):
 def programs(config):
     env, bad, paused = CONFIGS[config], [], 0
     sys.setrecursionlimit(20000)
-    for name, src, entry, chat, ret in PROGRAMS:
+    for name, src, entry, chats, rets in PROGRAMS:
         out = tempfile.mkdtemp(prefix="mcstr_")
         try:
             path = os.path.join(out, "p.mcaml")
@@ -219,6 +250,8 @@ def programs(config):
                 bad.append(f"{config}, {name}: at load {w.chat}")
             lits = len(w.storage.get("mcaml:rt", {}).get("lits", []))
             for again in (1, 2):
+                chat = chats[again - 1] if isinstance(chats, tuple) else chats
+                ret = rets[again - 1] if isinstance(rets, tuple) else rets
                 w.chat.clear()
                 paused += run(w, entry) > 0
                 got = [str(c) for c in w.chat]

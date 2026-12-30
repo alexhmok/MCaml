@@ -102,6 +102,11 @@ def leaf_for(t, prog):
             return Node("record", t, [f for f, _ in fs], [leaf_for(ft, prog) for _, ft in fs])
         if t[0] == "tup":
             return Node("tuple", t, (), [leaf_for(x, prog) for x in t[1]])
+        if t[0] == "ref":
+            lf = leaf_for(t[1], prog)
+            return lf and Node("newref", t, (), [lf])
+        if t[0] in ("arr", "array"):
+            return Node("arrlit", t, (), [Node("int", "int", (0,)) for _ in range(t[1])])
         if t[0] == "fn":
             return Node("lam", t, [f"z{i}" for i in range(t[1])], [Node("int", "int", (0,))])
     return None

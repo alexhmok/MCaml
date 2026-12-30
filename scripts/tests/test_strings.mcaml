@@ -214,7 +214,7 @@ let rec tokens s i =
       Num n :: tokens s j
     else Sym c :: tokens s (i + 1)
 
-let rec iter f l = match l with [] -> () | h :: t -> (f h; iter f t)
+let rec iter f l = match l with [] -> () | h :: t -> f h; iter f t
 
 let t_tokens () =
   iter (fun t -> print_string (show_token t ^ " ")) (tokens "let x1 = (40+2)*y" 0);
@@ -333,6 +333,147 @@ let t_hanoi () =
 let rec digits n = if n < 10 then string_of_int n else digits (n / 10) ^ "." ^ string_of_int (n mod 10)
 
 let t_recursion () = print_endline (digits 12345)
+
+(* ---- refs, mutable fields and arrays of strings ---- *)
+
+type account = { mutable owner : string; id : int; mutable notes : string list }
+
+let names = [| "ann"; "bob"; "cy\"d" |]
+let marks = [| 'x'; '"'; '\\' |]
+let counts = [| 1; 2; 3 |]
+let weights = [| 5; 6 |]
+
+(* An old string stays as it was, whatever changes after it was read. *)
+let t_old_values () =
+  let r = ref ("a" ^ string_of_int 1) in
+  let old = !r in
+  let alias = r in
+  r := !r ^ "b";
+  alias := !alias ^ "c";
+  let l = [ old; !r ] in
+  r := "";
+  let acc = { owner = old; id = 7; notes = l } in
+  acc.owner <- acc.owner ^ "!";
+  acc.notes <- acc.owner :: acc.notes;
+  let a = [| old; acc.owner |] in
+  a.(0) <- a.(0) ^ a.(1);
+  acc.owner <- "new";
+  Printf.printf "%s [%s] %s %s %s %s\n" old !r acc.owner a.(0) a.(1)
+    (String.concat "," acc.notes)
+
+let append r s = r := !r ^ s
+
+let t_string_refs () =
+  let r = ref "x" in
+  append r "y"; append r (string_of_int 3);
+  let two = [ r; ref "other" ] in
+  iter (fun q -> append q "."; print_string (!q ^ " ")) two;
+  print_endline !r;
+  let first = ref r in
+  append !first "?";
+  first := ref "z";
+  append !first "!";
+  print_endline (!r ^ !(!first))
+
+let t_steps () =
+  let n = ref 0 and s = ref "" in
+  incr n; print_int !n; incr n; print_char '-'; print_int !n;
+  decr n;
+  s := !s ^ string_of_int !n;
+  incr n; print_string !s; decr n; decr n;
+  Printf.printf " %d %s\n" !n (!s ^ string_of_int !n)
+
+let t_join_as_value () =
+  let r = ref "<" in
+  iter (fun s -> r := ( ^ ) !r s) [ "a"; "b" ];
+  let f = ref ( ^ ) in
+  r := !f !r ">";
+  f := (fun a b -> b ^ a);
+  print_endline (!f !r "swapped ")
+
+let logger () =
+  let log = ref "log:" in
+  let add s = log := !log ^ " " ^ s in
+  let get () = !log in
+  (add, get)
+
+let t_closures () =
+  let (add1, get1) = logger () in
+  let (add2, get2) = logger () in
+  add1 "one"; add2 "two"; add1 "three";
+  let before = get1 () in
+  add1 "four";
+  print_endline before;
+  print_endline (get1 () ^ " / " ^ get2 ())
+
+(* Every level has a ref of its own. *)
+let rec nest n =
+  let r = ref (string_of_int n) in
+  if n > 0 then begin
+    let inner = nest (n - 1) in
+    r := !r ^ "(" ^ inner ^ ")"
+  end;
+  !r
+
+let rec walk n r =
+  if n > 0 then begin
+    let mine = ref (!r ^ string_of_int n) in
+    walk (n - 1) mine;
+    r := !mine ^ "|"
+  end
+
+let t_recursive_refs () =
+  print_endline (nest 5);
+  let r = ref "" in
+  walk 4 r;
+  print_endline !r
+
+let t_copies () =
+  let a = { owner = "a" ^ "nn"; id = 1; notes = [ "first" ] } in
+  let b = { a with owner = a.owner ^ "a" } in
+  let c = { b with id = 2 } in
+  b.owner <- "B";
+  a.notes <- "second" :: a.notes;
+  c.owner <- c.owner ^ c.owner;
+  let show x = Printf.printf "%s %d %s\n" x.owner x.id (String.concat "+" x.notes) in
+  show a; show b; show c
+
+let t_string_arrays () =
+  let a = [| "a"; "b" ^ "c"; "" |] in
+  let old = a.(1) in
+  a.(1) <- a.(1) ^ "d";
+  a.(2) <- old;
+  let show a = Array.iter (fun s -> print_string s; print_char ' ') a in
+  show a;
+  let b = Array.copy a in
+  b.(0) <- "B";
+  show a; show b; show (Array.init 3 string_of_int); show [| "lit" |];
+  print_int (Array.length [| "x"; "y" |]);
+  let grid = [| [| "p"; "q" |]; [| "r"; "s" |] |] in
+  grid.(1).(0) <- grid.(0).(1) ^ grid.(1).(0);
+  print_endline (" " ^ grid.(1).(0) ^ grid.(1).(1));
+  Array.fill a 0 2 (old ^ "f");
+  print_endline (a.(0) ^ a.(1) ^ a.(2))
+
+let t_top_level () =
+  Array.iter (fun s -> print_string (s ^ ";")) names;
+  Printf.printf "%s %d %c%c " names.(2) (Array.length names) marks.(1) marks.(2);
+  let c = counts and w = weights in
+  c.(0) <- c.(0) + String.length names.(0);
+  w.(1) <- c.(0) * w.(1);
+  Printf.printf "%d %d %d %d\n" counts.(0) counts.(2) weights.(0) weights.(1)
+
+let t_arms () =
+  let f = function
+    | 0 -> print_string "zero"; print_char ' '; 0
+    | n -> print_int n; print_string ", "; n + 1 in
+  let n = f (f (f 0)) in
+  let g = fun s -> print_string s; print_string s; String.length s in
+  let k = g ("a" ^ string_of_int n) in
+  (match int_of_string_opt "12" with
+   | Some n when n > k -> let m = n - k in print_int m; print_string " left"
+   | Some _ | None -> print_string "?"; print_string "!");
+  print_newline ()
 
 let () =
   t_hello (); t_literals ()

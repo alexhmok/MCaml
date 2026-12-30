@@ -16,6 +16,9 @@ val cmd_array_make : string -> string -> string -> string list
 val cmd_array_get : string -> string -> string -> string list
 val cmd_array_set : string -> string -> string -> string list
 val cmd_array_len : string -> string -> string list
+val cmd_array_lit : string -> int list -> (int * string) list -> string list
+val cmd_obj_field_set : string -> int -> string -> string list
+val obj_field_set_body : int -> string
 val array_get_body : string
 val array_set_body : string
 val array_len_body : string
@@ -52,3 +55,7 @@ val cmd_region_exit_list_int : int -> string -> string list
 val region_walker_list_stash_body : string list
 val region_walker_list_rebuild_body : string list
 val region_truncate_objpool_body : int -> string list
+
+(* The cells that stay on the heap between runs: keep a copy, restore it. *)
+val keep_cells : string list -> string
+val restore_pool : string list -> string list

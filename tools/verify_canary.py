@@ -50,6 +50,7 @@ SUITES = [
     (["scripts/tests/test_everyday_syntax.mcaml"], "build_everyday", "tools/sim_check_everyday_syntax.py"),
     (["scripts/tests/test_arrays.mcaml"], "build_arrays", "tools/sim_check_arrays.py"),
     (["scripts/tests/test_strings.mcaml"], "build_strings", "tools/sim_check_strings.py"),
+    (["scripts/tests/test_mutable.mcaml"], "build_mutable", "tools/sim_check_mutable.py"),
 ]
 
 
@@ -242,9 +243,6 @@ BROKEN = [
      "<stdin>:2:24: 'a' is defined twice"),
     ("local function not recursive", b"let f (x : int) : int =\n  let g a = g a in g x\n",
      "<stdin>:2:13: Type Error: unbound function 'g'"),
-    ("local function and a static array", b"let ap (g : int -> int) : int = g 1\n"
-     b"let f (x : int) : int =\n  let a = [| 1; 2 |] in\n  let g i = a.(i) in ap g\n",
-     "lambdas cannot capture static arrays"),
     # 1a: a variable is reported where it is written, an argument or
     # condition of the wrong type at itself, not at the enclosing call.
     ("undefined variable", b"let f (x : int) : int =\n  x + 2 * (3 + bb)\n",
@@ -327,6 +325,28 @@ BROKEN = [
      b"let f () =\n  let r = ref \"\" in\n"
      b"  region (fun () -> r := string_of_int 3);\n  !r\n",
      "<stdin>:3:23: this region stores a heap value (a string, "),
+    ("string left in an outside field",
+     b"type t = { mutable s : string }\nlet f () =\n  let r = { s = \"\" } in\n"
+     b"  region (fun () -> r.s <- string_of_int 3);\n  r.s\n",
+     "<stdin>:4:25: this region stores a heap value (a string, "),
+    ("string left in an outside array",
+     b"let f () =\n  let r = [| \"\" |] in\n"
+     b"  region (fun () -> r.(0) <- string_of_int 3);\n  r.(0)\n",
+     "<stdin>:3:27: this region stores a heap value (a string, "),
+    # Strings made in a run are gone after it, top-level arrays are not.
+    ("store in a top-level string array",
+     b"let names = [| \"a\" |]\nlet f () = names.(0) <- \"b\"\n",
+     "<stdin>:2:22: this may store a string in the top-level array 'names'"),
+    ("store in one through a parameter",
+     b"let names = [| \"a\" |]\nlet put a (s : string) = a.(0) <- s\n"
+     b"let f () = put names \"b\"; put (Array.copy names) \"c\"\n",
+     "<stdin>:2:31: this may store a string in the top-level array 'names'"),
+    ("store in one through data",
+     b"let names = [| \"a\" |]\ntype t = { mutable a : string array }\n"
+     b"let f () = let t = { a = [| \"\" |] } in t.a <- names; t.a.(0) <- \"b\"\n",
+     "<stdin>:3:64: this may store a string in the top-level array 'names'"),
+    ("mixed top-level array", b"let g = [| \"a\"; 1 |]\nlet f () = g.(0)\n",
+     "global val 'g': the elements have different types"),
     ("string list leaves a region", b"let f () = region (fun () -> [\"a\"])\n",
      "cannot return a value of type string list"),
     # PRODUCTION_PLAN 1c: every user-reachable pipeline error (knormal,
@@ -342,9 +362,9 @@ BROKEN = [
     ("bracket index", b"let f (a : int array) : int =\n  a[0]\n",
      "<stdin>:2:3: Type Error: 'a' is an array: an element is written a.(i)"),
     ("element assigned with :=", b"let f (a : int array) : unit =\n  a.(0) := 1\n",
-     "<stdin>:2:9: an array element is written with a.(i) <- v"),
+     "<stdin>:2:9: Type Error: an array element is written with a.(i) <- v"),
     ("ref assigned with <-", b"let f () : int =\n  let r = ref 1 in r <- 2; !r\n",
-     "<stdin>:2:22: only an array element can stand left of `<-`"),
+     "<stdin>:2:22: only an array element (a.(i) <- v) or a record field"),
     ("array element type", b"let f (a : int array) : unit =\n  a.(0) <- true\n",
      "<stdin>:2:9: Type Error: a.(i) <- v: value type does not match"),
     # Arrays with generic types, annotations and local functions.
@@ -404,9 +424,6 @@ BROKEN = [
      "<stdin>:2:17: Type Error: builtin Array.make expects 2 argument(s), got 1"),
     ("unknown array function", b"let f (a : int array) : int =\n  Array.nope a\n",
      "<stdin>:2:3: Type Error: unbound function 'Array.nope'"),
-    ("matrix row", b"let f () : int =\n  let m = [| [| 1 |]; [| 2 |] |] in\n"
-     b"  let r = m.(0) in 0\n",
-     "<stdin>:3:11: Type Error: a matrix element is m.(i).(j)"),
     ("list kept past its region by a ref",
      b"let f () : int =\n  let r = ref [1] in\n"
      b"  let x = region (fun () -> (r := [2]; 1)) in head !r + x\n",
@@ -427,29 +444,9 @@ BROKEN = [
      b"let f () : int =\n  let g = mk () in\n"
      b"  region (fun () -> (let h = mk () in g.put [4]; 1))\n",
      "<stdin>:4:39: code run in a region stores a heap value"),
-    ("array alias", b"let f () : int =\n  let a = [| 1; 2 |] in let b = a in "
-     b"b.(0)\n",
-     "<stdin>:2:33: the array literal 'a' is compile-time storage, not a "
-     "value"),
-    ("unnamed array index",
-     b"let f () : int = let a = [| 1 |] in (if true then a else a).(0)\n",
-     "<stdin>:1:51: the array literal 'a' is compile-time storage"),
     ("array literal returned",
      b"let g () : arr[int, 2] = [| 1; 2 |]\nlet f () : int = 0\n",
-     "<stdin>:1:26: an array literal must be bound with let"),
-    ("lambda captures array",
-     b"let f () : int =\n  let a = [| 1; 2 |] in\n"
-     b"  let g = fun (i : int) -> a.(i) in g 0\n",
-     "<stdin>:3:28: a lambda in 'f' uses the array 'a' from its "
-     "surroundings"),
-    ("deref non-name",
-     b"let f () : int = let r = ref 1 in !(if true then r else r)\n",
-     "<stdin>:1:37: `!` can only be applied to a name bound by"),
-    ("assign non-name",
-     b"let f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
-     "the left side of `:=` must be a name bound by"),
-    ("unbound ref literal", b"let f () : int = (ref 1; 0)\n",
-     "a ref cell must be bound to a name before it is used"),
+     "<stdin>:1:26: Type Error: fun g: declared return type arr[int, 2]"),
     ("region returns ADT",
      b"type t = A of int\nlet f () : int =\n"
      b"  let x = region (fun () -> A 1) in 0\n",
@@ -480,16 +477,6 @@ BROKEN = [
      b"g ()\n",
      "in function 'f': region (fun () -> ...) cannot appear inside a "
      "loop body, a lambda or a local function"),
-    ("named array as matrix row",
-     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n",
-     "<stdin>:1:48: array literal element 's' is itself an array"),
-    ("named array as second matrix row",
-     b"let f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
-     "<stdin>:1:57: array literal element 'r' is itself an array"),
-    ("user name containing __",
-     b"let foo__bar (x : int) : int =\n  let a = [| 1 |] in "
-     b"let g = fun (i : int) -> a.(i) in g 0\n",
-     "<stdin>:2:47: a lambda in 'foo__bar' uses the array 'a'"),
     # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
     # parameter is typed by HM, not as `int`. These compiled before: the
     # call's result (really bool) was used as an int.
@@ -576,8 +563,6 @@ BROKEN = [
     ("loops constrain the parameters they capture",
      b"let f x = for i = 0 to 2 do let _ = x + i in () done; x\nlet g () = f true\n",
      "<stdin>:2:12: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
-    ("a type variable cannot be a ref", b"let f () = ref 0\n",
-     "cannot infer a polymorphic type for a ref value"),
     ("calling a non-function local",
      b"let f () : int = let x = 1 in x 2\n",
      "<stdin>:1:31: Type Error: 'x' is not a function, it has type int"),
@@ -597,13 +582,13 @@ BROKEN = [
       "<stdin>:7:13: Type Error: Type mismatch",
       "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
     ("errors in several defs after typing",
-     b"let f () : int = let a = [| 1; 2 |] in let b = a in b.(0)\n"
-     b"let g () : int = let r = ref 1 in !(if true then r else r)\n"
+     b"let f () : int = to_int 40000.0\n"
+     b"let g () : int =\n  let r = ref 50000.0 in to_int !r\n"
      b"let h () : int = 1\n"
      b"let k (n : int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
-     ["<stdin>:1:48: the array literal 'a' is compile-time storage",
-      "<stdin>:2:37: `!` can only be applied to a name",
-      "<stdin>:5:15: float literal 100000 is out of range"]),
+     ["<stdin>:1:18: float literal 40000 is out of range",
+      "<stdin>:3:3: float literal 50000 is out of range",
+      "<stdin>:6:15: float literal 100000 is out of range"]),
     ("no follow-on through a forward call",
      b"let a x = b x\n"
      b"let b y = let z = y + 1 in if y then 1 else 2\n"
@@ -623,8 +608,8 @@ BROKEN = [
      ["<stdin>:2:8: Type Error: Type mismatch"]),
     ("lifted helper error before parent error",
      b"let f (n : int) : int =\n  for i = 0 to n do\n"
-     b"    let a = [| 1 |] in let b = a in b.(0); ()\n"
-     b"  done; let r = ref 1 in !(if true then r else r)\n",
+     b"    let a = [| 40000.0 |] in a.(0); ()\n"
+     b"  done; to_int 50000.0\n",
      ["<stdin>:3:"]),
     ("user names containing __ are separate functions",
      b"let foo (x : int) : int = x + true\n"
@@ -642,6 +627,62 @@ BROKEN = [
      b"let g (p : int * int) : int = let (b, b) = p in b\n",
      ["<stdin>:1:39: pattern binds variable 'a' more than once",
       "<stdin>:2:39: pattern binds variable 'b' more than once"]),
+    # Refs, mutable fields and array literals as values.
+    ("field not mutable", b"type t = { mutable a : int; b : int }\nlet f (r : t) =\n  r.b <- 1\n",
+     "<stdin>:3:7: Type Error: field b of record type t cannot be changed: declare it `mutable b : ...`"),
+    ("field of the wrong type", b"type t = { mutable a : int }\nlet f (r : t) =\n  r.a <- true\n",
+     "<stdin>:3:7: Type Error: record type t: field a type mismatch (got bool, expected int)"),
+    ("unknown field assigned", b"type t = { mutable a : int }\nlet f (r : t) =\n  r.z <- 1\n",
+     "<stdin>:3:7: Type Error: unknown record field z"),
+    ("field of an int assigned", b"type t = { mutable a : int }\nlet f (r : int) =\n  r.a <- 1\n",
+     "<stdin>:3:7: Type Error"),
+    ("mutable is a keyword", b"let f mutable = 1\n", "<stdin>:1:7: Parser Error"),
+    ("value restriction on a mutable field",
+     b"type 'a t = { mutable a : 'a list }\nlet f () =\n  let r = { a = [] } in\n"
+     b"  r.a <- [1]; r.a <- [true]\n",
+     "<stdin>:4:22: Type Error: record type t: field a type mismatch (got bool list, expected int list)"),
+    ("value restriction on a ref returned by a function",
+     b"let mk () = ref []\nlet f () =\n  let r = mk () in\n  r := [1]; r := [true]\n",
+     "<stdin>:4:15: Type Error: ref := value type mismatch"),
+    ("value restriction on a ref in a tuple",
+     b"let f () =\n  let (r, n) = (ref [], 1) in\n  r := [1]; r := [true]; n\n",
+     "<stdin>:3:15: Type Error: ref := value type mismatch"),
+    ("value restriction on an array literal",
+     b"let f () =\n  let a = [| [] |] in\n  a.(0) <- [1]; a.(0) <- [true]\n",
+     "<stdin>:3:26: Type Error: a.(i) <- v: value type does not match element type"),
+    ("ref parameter of another type", b"let f r = r := !r + 1\nlet g () = f (ref true)\n",
+     "<stdin>:2:15: Type Error: App f: arg type mismatch (cannot unify bool with int)"),
+    ("dereferencing an int", b"let f (x : int) = !x\n",
+     "<stdin>:1:20: Type Error: ! requires a ref (got int"),
+    ("incr of a bool ref", b"let f () = let r = ref true in incr r\n",
+     "<stdin>:1:32: Type Error"),
+    ("array literal of another length",
+     b"let g (a : arr[int, 2]) = a.(0)\nlet f () = g [| 1; 2; 3 |]\n",
+     "<stdin>:2:14: Type Error: App g: arg type mismatch (cannot unify arr[int, 3] with arr[int, 2])"),
+    ("region stores in a mutable field",
+     b"type t = { mutable l : int list }\nlet f () =\n  let r = { l = [] } in\n"
+     b"  region (fun () -> r.l <- [1]; 1)\n",
+     "<stdin>:4:25: this region stores a heap value"),
+    ("region stores a ref in a ref",
+     b"let f () =\n  let r = ref (ref 1) in\n  region (fun () -> r := ref 2; 1)\n",
+     "<stdin>:3:23: this region stores a heap value"),
+    ("region stores an array literal",
+     b"let f () =\n  let r = ref [||] in\n  region (fun () -> r := [| 1 |]; 1)\n",
+     "<stdin>:3:23: this region stores a heap value"),
+    ("region stores through a parameter",
+     b"let put r x = r := x\nlet f () =\n  let r = ref [] in\n"
+     b"  region (fun () -> put r [1]; 1)\n",
+     "<stdin>:1:17: 'put', called from a region, stores a heap value"),
+    ("region stores through an alias",
+     b"let f () =\n  let r = ref [] in\n"
+     b"  region (fun () -> let q = r in q := [1]; 1)\n",
+     "<stdin>:3:36: this region stores a heap value"),
+    ("region stores a matrix row",
+     b"let f () =\n  let m = [| [| 1 |]; [| 2 |] |] in\n"
+     b"  region (fun () -> m.(0) <- [| 3 |]; 1)\n",
+     "<stdin>:3:27: this region stores a heap value"),
+    ("region returns a ref", b"let f () =\n  let r = region (fun () -> ref 1) in !r\n",
+     "cannot return a value of type int ref"),
 ]
 
 # Programs that once reached an `internal error:` (or a crash) although
@@ -652,6 +693,7 @@ NO_INTERNAL = [
      b"let f () : int = (region (fun () -> [1]); 0)\n"),
     ("discarded ADT region",
      b"type t = A of int\nlet f () : int = (region (fun () -> A 1); 0)\n"),
+    ("ref in a statement", b"let f () : int = (ref 1; 0)\n"),
     ("matrix row via alias",
      b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n"),
 ]

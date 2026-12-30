@@ -101,3 +101,29 @@ A->C A->B C->B A->C B->A B->C A->C A->B C->B C->A B->A C->B A->C A->B C->B
 15 moves
 ## t_recursion
 1.2.3.4.5
+## t_old_values
+a1 [] new a1a1! a1! a1!,a1,a1bc
+## t_string_refs
+xy3. other. xy3.
+xy3.?z!
+## t_steps
+1-21 0 10
+## t_join_as_value
+swapped <ab>
+## t_closures
+log: one three
+log: one three four / log: two
+## t_recursive_refs
+5(4(3(2(1(0)))))
+4321||||
+## t_copies
+ann 1 second+first
+B 1 first
+annaanna 2 first
+## t_string_arrays
+a bcd bc a bcd bc B bcd bc 0 1 2 lit 2 qrs
+bcfbcfbc
+## t_top_level
+ann;bob;cy"d;cy"d 3 "\ 4 3 5 24
+## t_arms
+zero zero zero a0a010 left
