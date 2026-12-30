@@ -54,6 +54,9 @@ let t_incr_value () =
   let a = ref 1 and b = ref 5 in iter incr [a; b; a]; !a * 10 + !b
 let t_incr_element () =
   let rs = [| ref 1; ref 2 |] in incr rs.(1); !(rs.(1)) + !(rs.(0))
+let ap f a b = f a b
+let t_operators () =
+  let r = ref 1 in ap ( := ) r 7; let a = ( ! ) r in ( := ) r 5; a * 10 + !r
 let t_choose () =
   let a = ref 1 and b = ref 2 in
   let pick n = if n > 0 then a else b in

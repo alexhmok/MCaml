@@ -372,7 +372,7 @@ let assert_ loc (c : expr) : expr =
 (* What can stand in `( + )`: the type of its operands where that is
    fixed, and what it means when applied to them. *)
 type operator =
-  | One of typ * (expr -> expr)
+  | One of typ option * (expr -> expr)
   | Two of typ option * (expr -> expr -> expr)
 
 let operators : (string * operator) list =
@@ -389,9 +389,11 @@ let operators : (string * operator) list =
     "@", Two (None, fun a b -> Sugar (Append (a, b)));
     "|>", Two (None, fun a f -> Sugar (Pipe (a, f)));
     "@@", Two (None, fun f a -> Sugar (AppRight (f, a)));
-    "lnot", One (TInt, fun a -> Sugar (Lnot a));
-    "~-", One (TInt, fun a -> BinOp (Sub, Int 0, a));
-    "~-.", One (TFloat, fun a -> BinOp (FSub, Float 0.0, a)) ]
+    "!", One (None, fun a -> Deref a);
+    ":=", Two (None, fun a b -> RefSet (a, b));
+    "lnot", One (Some TInt, fun a -> Sugar (Lnot a));
+    "~-", One (Some TInt, fun a -> BinOp (Sub, Int 0, a));
+    "~-.", One (Some TFloat, fun a -> BinOp (FSub, Float 0.0, a)) ]
 
 (* The operator [op] given the arguments [es]; still to be desugared. *)
 let apply_operator op (es : expr list) : expr =
@@ -405,7 +407,7 @@ let apply_operator op (es : expr list) : expr =
       Lambda ([ ("__l", operand t); ("__r", operand t) ],
               k (Var "__l") (Var "__r"))
   | One (_, k), a :: rest -> app (k a) rest
-  | One (t, k), [] -> Lambda ([ ("__l", t) ], k (Var "__l"))
+  | One (t, k), [] -> Lambda ([ ("__l", operand t) ], k (Var "__l"))
 
 let is_open = function TVar { contents = None } -> true | _ -> false
 

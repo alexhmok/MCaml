@@ -807,6 +807,7 @@ operator:
   | LT { "<" } | GT { ">" } | LEQ { "<=" } | GEQ { ">=" }
   | AND { "&&" } | OR { "||" } | AT { "@" } | PIPE { "|>" } | ATAT { "@@" }
   | op = BITOP { bitop_name op } | op = SHIFTOP { bitop_name op }
+  | BANG { "!" } | COLEQ { ":=" }
   | LNOT { "lnot" } | TILDE MINUS { "~-" } | TILDE MINUSDOT { "~-." }
 
 %inline binop:

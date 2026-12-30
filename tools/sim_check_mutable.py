@@ -28,7 +28,7 @@ WANT = {
     "t_factory_arg": 26, "t_recursion": 15, "t_mutual": 46, "t_down": 6,
     "t_list": 36, "t_swap": 21, "t_swap_self": 4, "t_nested": 4,
     "t_repoint": 19, "t_poly": 21, "t_incr": 4, "t_incr_value": 36,
-    "t_incr_element": 4, "t_choose": 56, "t_ref_of_fun": 52,
+    "t_incr_element": 4, "t_operators": 75, "t_choose": 56, "t_ref_of_fun": 52,
     "t_loop_refs": 321, "t_reenter_closure": 21, "t_field": 94,
     "t_field_alias": 9, "t_read_store_read": 71234, "t_generic": 51,
     "t_copy": 195, "t_twins": 51, "t_stack": 32, "t_captured_field": 15,

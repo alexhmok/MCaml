@@ -1125,53 +1125,58 @@ type ('s, 'r) _menhir_state =
         Stack shape : LPAREN LNOT.
         Start symbol: prog. *)
 
-  | MenhirState507 : ((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_seq_expr, _menhir_box_prog) _menhir_state
-    (** State 507.
+  | MenhirState503 : ((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_BANG, _menhir_box_prog) _menhir_state
+    (** State 503.
+        Stack shape : LPAREN BANG.
+        Start symbol: prog. *)
+
+  | MenhirState509 : ((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_seq_expr, _menhir_box_prog) _menhir_state
+    (** State 509.
         Stack shape : LPAREN seq_expr.
         Start symbol: prog. *)
 
-  | MenhirState513 : ((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_state
-    (** State 513.
+  | MenhirState515 : ((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_state
+    (** State 515.
         Stack shape : LPAREN expr.
         Start symbol: prog. *)
 
-  | MenhirState516 : (((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_cell1_nonempty_arg_list, _menhir_box_prog) _menhir_state
-    (** State 516.
+  | MenhirState518 : (((('s, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_cell1_nonempty_arg_list, _menhir_box_prog) _menhir_state
+    (** State 518.
         Stack shape : LPAREN expr nonempty_arg_list.
         Start symbol: prog. *)
 
-  | MenhirState520 : ((('s, _menhir_box_prog) _menhir_cell1_WHILE, _menhir_box_prog) _menhir_cell1_seq_expr, _menhir_box_prog) _menhir_state
-    (** State 520.
+  | MenhirState522 : ((('s, _menhir_box_prog) _menhir_cell1_WHILE, _menhir_box_prog) _menhir_cell1_seq_expr, _menhir_box_prog) _menhir_state
+    (** State 522.
         Stack shape : WHILE seq_expr.
         Start symbol: prog. *)
 
-  | MenhirState526 : ((('s, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_state
-    (** State 526.
+  | MenhirState528 : ((('s, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_state
+    (** State 528.
         Stack shape : ID params EQUAL.
         Start symbol: prog. *)
 
-  | MenhirState528 : ((('s, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params, _menhir_box_prog) _menhir_state
-    (** State 528.
+  | MenhirState530 : ((('s, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params, _menhir_box_prog) _menhir_state
+    (** State 530.
         Stack shape : ID params.
         Start symbol: prog. *)
 
-  | MenhirState530 : (((('s, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params, _menhir_box_prog) _menhir_cell1_typ _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_state
-    (** State 530.
+  | MenhirState532 : (((('s, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params, _menhir_box_prog) _menhir_cell1_typ _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_state
+    (** State 532.
         Stack shape : ID params typ EQUAL.
         Start symbol: prog. *)
 
-  | MenhirState534 : (('s, _menhir_box_prog) _menhir_cell1_let_fun, _menhir_box_prog) _menhir_state
-    (** State 534.
+  | MenhirState536 : (('s, _menhir_box_prog) _menhir_cell1_let_fun, _menhir_box_prog) _menhir_state
+    (** State 536.
         Stack shape : let_fun.
         Start symbol: prog. *)
 
-  | MenhirState536 : ((('s, _menhir_box_prog) _menhir_cell1_LET, _menhir_box_prog) _menhir_cell1_let_binding, _menhir_box_prog) _menhir_state
-    (** State 536.
+  | MenhirState538 : ((('s, _menhir_box_prog) _menhir_cell1_LET, _menhir_box_prog) _menhir_cell1_let_binding, _menhir_box_prog) _menhir_state
+    (** State 538.
         Stack shape : LET let_binding.
         Start symbol: prog. *)
 
-  | MenhirState549 : (('s, _menhir_box_prog) _menhir_cell1_definition, _menhir_box_prog) _menhir_state
-    (** State 549.
+  | MenhirState551 : (('s, _menhir_box_prog) _menhir_cell1_definition, _menhir_box_prog) _menhir_state
+    (** State 551.
         Stack shape : definition.
         Start symbol: prog. *)
 
@@ -1180,210 +1185,210 @@ and ('s, 'r) _menhir_cell1_and_bindings =
   | MenhirCell1_and_bindings of 's * ('s, 'r) _menhir_state * 
 # 213 "parser.mly"
       (Ast.let_binding list)
-# 1184 "parser.ml"
+# 1189 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_app_pattern = 
   | MenhirCell1_app_pattern of 's * ('s, 'r) _menhir_state * 
 # 250 "parser.mly"
       (Ast.pattern)
-# 1191 "parser.ml"
+# 1196 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_coord_part = 
   | MenhirCell1_coord_part of 's * ('s, 'r) _menhir_state * 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1198 "parser.ml"
+# 1203 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_ctor = 
   | MenhirCell1_ctor of 's * ('s, 'r) _menhir_state * 
 # 257 "parser.mly"
       (Ast.constructor)
-# 1205 "parser.ml"
+# 1210 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_definition = 
   | MenhirCell1_definition of 's * ('s, 'r) _menhir_state * 
 # 207 "parser.mly"
       (Ast.def list)
-# 1212 "parser.ml"
+# 1217 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_expr = 
   | MenhirCell1_expr of 's * ('s, 'r) _menhir_state * 
 # 236 "parser.mly"
       (Ast.expr)
-# 1219 "parser.ml"
+# 1224 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_full_pattern = 
   | MenhirCell1_full_pattern of 's * ('s, 'r) _menhir_state * 
 # 215 "parser.mly"
       (Ast.pattern)
-# 1226 "parser.ml"
+# 1231 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_let_binding = 
   | MenhirCell1_let_binding of 's * ('s, 'r) _menhir_state * 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 1233 "parser.ml"
+# 1238 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_let_fun = 
   | MenhirCell1_let_fun of 's * ('s, 'r) _menhir_state * 
 # 211 "parser.mly"
       (Ast.def)
-# 1240 "parser.ml"
+# 1245 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_let_pattern = 
   | MenhirCell1_let_pattern of 's * ('s, 'r) _menhir_state * 
 # 214 "parser.mly"
       (Ast.pattern)
-# 1247 "parser.ml"
+# 1252 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_local_fun = 
   | MenhirCell1_local_fun of 's * ('s, 'r) _menhir_state * 
 # 230 "parser.mly"
       (Ast.local_fun)
-# 1254 "parser.ml"
+# 1259 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_local_funs = 
   | MenhirCell1_local_funs of 's * ('s, 'r) _menhir_state * 
 # 231 "parser.mly"
       (Ast.local_fun list)
-# 1261 "parser.ml"
+# 1266 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_match_arm = 
   | MenhirCell1_match_arm of 's * ('s, 'r) _menhir_state * 
 # 255 "parser.mly"
       (Ast.pattern * Ast.expr)
-# 1268 "parser.ml"
+# 1273 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_nonempty_arg_list = 
   | MenhirCell1_nonempty_arg_list of 's * ('s, 'r) _menhir_state * 
 # 245 "parser.mly"
       (Ast.expr list)
-# 1275 "parser.ml"
+# 1280 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_nonid_pattern = 
   | MenhirCell1_nonid_pattern of 's * ('s, 'r) _menhir_state * 
 # 219 "parser.mly"
       (Ast.pattern)
-# 1282 "parser.ml"
+# 1287 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_or_pattern = 
   | MenhirCell1_or_pattern of 's * ('s, 'r) _menhir_state * 
 # 232 "parser.mly"
       (Ast.pattern)
-# 1289 "parser.ml"
+# 1294 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_param = 
   | MenhirCell1_param of 's * ('s, 'r) _menhir_state * 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 1296 "parser.ml"
+# 1301 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_params = 
   | MenhirCell1_params of 's * ('s, 'r) _menhir_state * 
 # 224 "parser.mly"
       ((Ast.pattern * Ast.typ * Lexing.position) list)
-# 1303 "parser.ml"
+# 1308 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_pattern = 
   | MenhirCell1_pattern of 's * ('s, 'r) _menhir_state * 
 # 248 "parser.mly"
       (Ast.pattern)
-# 1310 "parser.ml"
+# 1315 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_record_field_decl = 
   | MenhirCell1_record_field_decl of 's * ('s, 'r) _menhir_state * 
 # 260 "parser.mly"
       (bool * string * Ast.typ)
-# 1317 "parser.ml"
+# 1322 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_record_field_expr = 
   | MenhirCell1_record_field_expr of 's * ('s, 'r) _menhir_state * 
 # 220 "parser.mly"
       (string * Ast.expr)
-# 1324 "parser.ml"
+# 1329 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_record_field_pat = 
   | MenhirCell1_record_field_pat of 's * ('s, 'r) _menhir_state * 
 # 221 "parser.mly"
       (string * Ast.pattern)
-# 1331 "parser.ml"
+# 1336 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_seq_expr = 
   | MenhirCell1_seq_expr of 's * ('s, 'r) _menhir_state * 
 # 237 "parser.mly"
       (Ast.expr)
-# 1338 "parser.ml"
+# 1343 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_simple = 
   | MenhirCell1_simple of 's * ('s, 'r) _menhir_state * 
 # 222 "parser.mly"
       (Ast.expr)
-# 1345 "parser.ml"
+# 1350 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_star_typ_list = 
   | MenhirCell1_star_typ_list of 's * ('s, 'r) _menhir_state * 
 # 241 "parser.mly"
       (Ast.typ list)
-# 1352 "parser.ml"
+# 1357 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_typ = 
   | MenhirCell1_typ of 's * ('s, 'r) _menhir_state * 
 # 239 "parser.mly"
       (Ast.typ)
-# 1359 "parser.ml"
+# 1364 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_typ_atom = 
   | MenhirCell1_typ_atom of 's * ('s, 'r) _menhir_state * 
 # 240 "parser.mly"
       (Ast.typ)
-# 1366 "parser.ml"
+# 1371 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_typ_comma_list = 
   | MenhirCell1_typ_comma_list of 's * ('s, 'r) _menhir_state * 
 # 242 "parser.mly"
       (Ast.typ list)
-# 1373 "parser.ml"
+# 1378 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_type_binding = 
   | MenhirCell1_type_binding of 's * ('s, 'r) _menhir_state * 
 # 226 "parser.mly"
       (Ast.def)
-# 1380 "parser.ml"
+# 1385 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_tyvar_comma_list = 
   | MenhirCell1_tyvar_comma_list of 's * ('s, 'r) _menhir_state * 
 # 243 "parser.mly"
       (string list)
-# 1387 "parser.ml"
+# 1392 "parser.ml"
 
 
 and 's _menhir_cell0_AND = 
@@ -1414,7 +1419,7 @@ and 's _menhir_cell0_BITOP =
   | MenhirCell0_BITOP of 's * 
 # 192 "parser.mly"
        (Ast.bitop)
-# 1418 "parser.ml"
+# 1423 "parser.ml"
  * Lexing.position
 
 and 's _menhir_cell0_COLEQ = 
@@ -1469,14 +1474,14 @@ and ('s, 'r) _menhir_cell1_ID =
   | MenhirCell1_ID of 's * ('s, 'r) _menhir_state * 
 # 170 "parser.mly"
        (string)
-# 1473 "parser.ml"
+# 1478 "parser.ml"
  * Lexing.position
 
 and 's _menhir_cell0_ID = 
   | MenhirCell0_ID of 's * 
 # 170 "parser.mly"
        (string)
-# 1480 "parser.ml"
+# 1485 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_IF = 
@@ -1567,7 +1572,7 @@ and 's _menhir_cell0_SHIFTOP =
   | MenhirCell0_SHIFTOP of 's * 
 # 192 "parser.mly"
        (Ast.bitop)
-# 1571 "parser.ml"
+# 1576 "parser.ml"
  * Lexing.position
 
 and ('s, 'r) _menhir_cell1_TILDE = 
@@ -1586,7 +1591,7 @@ and ('s, 'r) _menhir_cell1_TYVAR =
   | MenhirCell1_TYVAR of 's * ('s, 'r) _menhir_state * 
 # 173 "parser.mly"
        (string)
-# 1590 "parser.ml"
+# 1595 "parser.ml"
 
 
 and ('s, 'r) _menhir_cell1_WHILE = 
@@ -1599,7 +1604,7 @@ and _menhir_box_prog =
   | MenhirBox_prog of 
 # 206 "parser.mly"
       (Ast.program)
-# 1603 "parser.ml"
+# 1608 "parser.ml"
  [@@unboxed]
 
 let _menhir_action_001 =
@@ -1607,11 +1612,11 @@ let _menhir_action_001 =
     (
 # 426 "parser.mly"
                        ( t )
-# 1611 "parser.ml"
+# 1616 "parser.ml"
      : 
 # 228 "parser.mly"
       (Ast.typ)
-# 1615 "parser.ml"
+# 1620 "parser.ml"
     )
 
 let _menhir_action_002 =
@@ -1619,11 +1624,11 @@ let _menhir_action_002 =
     (
 # 427 "parser.mly"
                                           ( TTuple (t :: ts) )
-# 1623 "parser.ml"
+# 1628 "parser.ml"
      : 
 # 228 "parser.mly"
       (Ast.typ)
-# 1627 "parser.ml"
+# 1632 "parser.ml"
     )
 
 let _menhir_action_003 =
@@ -1631,11 +1636,11 @@ let _menhir_action_003 =
     (
 # 429 "parser.mly"
       ( let (ps, ret) = rest in fun_typ (tuple_typ t :: ps) ret )
-# 1635 "parser.ml"
+# 1640 "parser.ml"
      : 
 # 228 "parser.mly"
       (Ast.typ)
-# 1639 "parser.ml"
+# 1644 "parser.ml"
     )
 
 let _menhir_action_004 =
@@ -1643,11 +1648,11 @@ let _menhir_action_004 =
     (
 # 430 "parser.mly"
               ( TUnit )
-# 1647 "parser.ml"
+# 1652 "parser.ml"
      : 
 # 228 "parser.mly"
       (Ast.typ)
-# 1651 "parser.ml"
+# 1656 "parser.ml"
     )
 
 let _menhir_action_005 =
@@ -1655,11 +1660,11 @@ let _menhir_action_005 =
     (
 # 345 "parser.mly"
     ( [] )
-# 1659 "parser.ml"
+# 1664 "parser.ml"
      : 
 # 213 "parser.mly"
       (Ast.let_binding list)
-# 1663 "parser.ml"
+# 1668 "parser.ml"
     )
 
 let _menhir_action_006 =
@@ -1667,11 +1672,11 @@ let _menhir_action_006 =
     (
 # 346 "parser.mly"
                                               ( b :: rest )
-# 1671 "parser.ml"
+# 1676 "parser.ml"
      : 
 # 213 "parser.mly"
       (Ast.let_binding list)
-# 1675 "parser.ml"
+# 1680 "parser.ml"
     )
 
 let _menhir_action_007 =
@@ -1679,11 +1684,11 @@ let _menhir_action_007 =
     (
 # 724 "parser.mly"
                      ( p )
-# 1683 "parser.ml"
+# 1688 "parser.ml"
      : 
 # 250 "parser.mly"
       (Ast.pattern)
-# 1687 "parser.ml"
+# 1692 "parser.ml"
     )
 
 let _menhir_action_008 =
@@ -1691,11 +1696,11 @@ let _menhir_action_008 =
     (
 # 725 "parser.mly"
                             ( ctor_pattern c [p] )
-# 1695 "parser.ml"
+# 1700 "parser.ml"
      : 
 # 250 "parser.mly"
       (Ast.pattern)
-# 1699 "parser.ml"
+# 1704 "parser.ml"
     )
 
 let _menhir_action_009 =
@@ -1703,11 +1708,11 @@ let _menhir_action_009 =
     (
 # 580 "parser.mly"
                ( [a] )
-# 1707 "parser.ml"
+# 1712 "parser.ml"
      : 
 # 223 "parser.mly"
       (Ast.expr list)
-# 1711 "parser.ml"
+# 1716 "parser.ml"
     )
 
 let _menhir_action_010 =
@@ -1715,11 +1720,11 @@ let _menhir_action_010 =
     (
 # 581 "parser.mly"
                            ( a :: rest )
-# 1719 "parser.ml"
+# 1724 "parser.ml"
      : 
 # 223 "parser.mly"
       (Ast.expr list)
-# 1723 "parser.ml"
+# 1728 "parser.ml"
     )
 
 let _menhir_action_011 =
@@ -1727,11 +1732,11 @@ let _menhir_action_011 =
     (
 # 479 "parser.mly"
                        ( ([], tuple_typ ts) )
-# 1731 "parser.ml"
+# 1736 "parser.ml"
      : 
 # 251 "parser.mly"
       (Ast.typ list * Ast.typ)
-# 1735 "parser.ml"
+# 1740 "parser.ml"
     )
 
 let _menhir_action_012 =
@@ -1739,11 +1744,11 @@ let _menhir_action_012 =
     (
 # 481 "parser.mly"
       ( let (ps, ret) = rest in (tuple_typ t :: ps, ret) )
-# 1743 "parser.ml"
+# 1748 "parser.ml"
      : 
 # 251 "parser.mly"
       (Ast.typ list * Ast.typ)
-# 1747 "parser.ml"
+# 1752 "parser.ml"
     )
 
 let _menhir_action_013 =
@@ -1751,11 +1756,11 @@ let _menhir_action_013 =
     (
 # 482 "parser.mly"
               ( ([], TUnit) )
-# 1755 "parser.ml"
+# 1760 "parser.ml"
      : 
 # 251 "parser.mly"
       (Ast.typ list * Ast.typ)
-# 1759 "parser.ml"
+# 1764 "parser.ml"
     )
 
 let _menhir_action_014 =
@@ -1763,11 +1768,11 @@ let _menhir_action_014 =
     (
 # 728 "parser.mly"
               ( pattern_of_id name )
-# 1767 "parser.ml"
+# 1772 "parser.ml"
      : 
 # 249 "parser.mly"
       (Ast.pattern)
-# 1771 "parser.ml"
+# 1776 "parser.ml"
     )
 
 let _menhir_action_015 =
@@ -1775,11 +1780,11 @@ let _menhir_action_015 =
     (
 # 729 "parser.mly"
                       ( p )
-# 1779 "parser.ml"
+# 1784 "parser.ml"
      : 
 # 249 "parser.mly"
       (Ast.pattern)
-# 1783 "parser.ml"
+# 1788 "parser.ml"
     )
 
 let _menhir_action_016 =
@@ -1787,11 +1792,11 @@ let _menhir_action_016 =
     (
 # 717 "parser.mly"
                                              ( PCons(p, rest) )
-# 1791 "parser.ml"
+# 1796 "parser.ml"
      : 
 # 233 "parser.mly"
       (Ast.pattern)
-# 1795 "parser.ml"
+# 1800 "parser.ml"
     )
 
 let _menhir_action_017 =
@@ -1799,11 +1804,11 @@ let _menhir_action_017 =
     (
 # 718 "parser.mly"
                     ( p )
-# 1803 "parser.ml"
+# 1808 "parser.ml"
      : 
 # 233 "parser.mly"
       (Ast.pattern)
-# 1807 "parser.ml"
+# 1812 "parser.ml"
     )
 
 let _menhir_action_018 =
@@ -1811,11 +1816,11 @@ let _menhir_action_018 =
     (
 # 786 "parser.mly"
               ( Abs f )
-# 1815 "parser.ml"
+# 1820 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1819 "parser.ml"
+# 1824 "parser.ml"
     )
 
 let _menhir_action_019 =
@@ -1823,11 +1828,11 @@ let _menhir_action_019 =
     (
 # 787 "parser.mly"
               ( Abs (float_of_int i) )
-# 1827 "parser.ml"
+# 1832 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1831 "parser.ml"
+# 1836 "parser.ml"
     )
 
 let _menhir_action_020 =
@@ -1835,11 +1840,11 @@ let _menhir_action_020 =
     (
 # 788 "parser.mly"
                     ( Abs (-.f) )
-# 1839 "parser.ml"
+# 1844 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1843 "parser.ml"
+# 1848 "parser.ml"
     )
 
 let _menhir_action_021 =
@@ -1847,11 +1852,11 @@ let _menhir_action_021 =
     (
 # 789 "parser.mly"
                     ( Abs (float_of_int (-i)) )
-# 1851 "parser.ml"
+# 1856 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1855 "parser.ml"
+# 1860 "parser.ml"
     )
 
 let _menhir_action_022 =
@@ -1859,11 +1864,11 @@ let _menhir_action_022 =
     (
 # 790 "parser.mly"
               ( Rel None )
-# 1863 "parser.ml"
+# 1868 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1867 "parser.ml"
+# 1872 "parser.ml"
     )
 
 let _menhir_action_023 =
@@ -1871,11 +1876,11 @@ let _menhir_action_023 =
     (
 # 791 "parser.mly"
                     ( Rel (Some f) )
-# 1875 "parser.ml"
+# 1880 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1879 "parser.ml"
+# 1884 "parser.ml"
     )
 
 let _menhir_action_024 =
@@ -1883,11 +1888,11 @@ let _menhir_action_024 =
     (
 # 792 "parser.mly"
                     ( Rel (Some (float_of_int i)) )
-# 1887 "parser.ml"
+# 1892 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1891 "parser.ml"
+# 1896 "parser.ml"
     )
 
 let _menhir_action_025 =
@@ -1895,11 +1900,11 @@ let _menhir_action_025 =
     (
 # 793 "parser.mly"
                           ( Rel (Some (-.f)) )
-# 1899 "parser.ml"
+# 1904 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1903 "parser.ml"
+# 1908 "parser.ml"
     )
 
 let _menhir_action_026 =
@@ -1907,11 +1912,11 @@ let _menhir_action_026 =
     (
 # 794 "parser.mly"
                           ( Rel (Some (float_of_int (-i))) )
-# 1911 "parser.ml"
+# 1916 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1915 "parser.ml"
+# 1920 "parser.ml"
     )
 
 let _menhir_action_027 =
@@ -1919,11 +1924,11 @@ let _menhir_action_027 =
     (
 # 795 "parser.mly"
               ( Local None )
-# 1923 "parser.ml"
+# 1928 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1927 "parser.ml"
+# 1932 "parser.ml"
     )
 
 let _menhir_action_028 =
@@ -1931,11 +1936,11 @@ let _menhir_action_028 =
     (
 # 796 "parser.mly"
                     ( Local (Some f) )
-# 1935 "parser.ml"
+# 1940 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1939 "parser.ml"
+# 1944 "parser.ml"
     )
 
 let _menhir_action_029 =
@@ -1943,11 +1948,11 @@ let _menhir_action_029 =
     (
 # 797 "parser.mly"
                     ( Local (Some (float_of_int i)) )
-# 1947 "parser.ml"
+# 1952 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1951 "parser.ml"
+# 1956 "parser.ml"
     )
 
 let _menhir_action_030 =
@@ -1955,11 +1960,11 @@ let _menhir_action_030 =
     (
 # 798 "parser.mly"
                           ( Local (Some (-.f)) )
-# 1959 "parser.ml"
+# 1964 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1963 "parser.ml"
+# 1968 "parser.ml"
     )
 
 let _menhir_action_031 =
@@ -1967,11 +1972,11 @@ let _menhir_action_031 =
     (
 # 799 "parser.mly"
                           ( Local (Some (float_of_int (-i))) )
-# 1971 "parser.ml"
+# 1976 "parser.ml"
      : 
 # 238 "parser.mly"
       (Ast.coord_part)
-# 1975 "parser.ml"
+# 1980 "parser.ml"
     )
 
 let _menhir_action_032 =
@@ -1979,11 +1984,11 @@ let _menhir_action_032 =
     (
 # 450 "parser.mly"
               ( (name, []) )
-# 1983 "parser.ml"
+# 1988 "parser.ml"
      : 
 # 257 "parser.mly"
       (Ast.constructor)
-# 1987 "parser.ml"
+# 1992 "parser.ml"
     )
 
 let _menhir_action_033 =
@@ -1991,11 +1996,11 @@ let _menhir_action_033 =
     (
 # 451 "parser.mly"
                                 ( (name, ts) )
-# 1995 "parser.ml"
+# 2000 "parser.ml"
      : 
 # 257 "parser.mly"
       (Ast.constructor)
-# 1999 "parser.ml"
+# 2004 "parser.ml"
     )
 
 let _menhir_action_034 =
@@ -2003,11 +2008,11 @@ let _menhir_action_034 =
     (
 # 446 "parser.mly"
              ( [c] )
-# 2007 "parser.ml"
+# 2012 "parser.ml"
      : 
 # 256 "parser.mly"
       (Ast.constructor list)
-# 2011 "parser.ml"
+# 2016 "parser.ml"
     )
 
 let _menhir_action_035 =
@@ -2015,11 +2020,11 @@ let _menhir_action_035 =
     (
 # 447 "parser.mly"
                                   ( c :: rest )
-# 2019 "parser.ml"
+# 2024 "parser.ml"
      : 
 # 256 "parser.mly"
       (Ast.constructor list)
-# 2023 "parser.ml"
+# 2028 "parser.ml"
     )
 
 let _menhir_action_036 =
@@ -2027,11 +2032,11 @@ let _menhir_action_036 =
     (
 # 458 "parser.mly"
                  ( [t] )
-# 2031 "parser.ml"
+# 2036 "parser.ml"
      : 
 # 258 "parser.mly"
       (Ast.typ list)
-# 2035 "parser.ml"
+# 2040 "parser.ml"
     )
 
 let _menhir_action_037 =
@@ -2039,11 +2044,11 @@ let _menhir_action_037 =
     (
 # 459 "parser.mly"
                                         ( t :: rest )
-# 2043 "parser.ml"
+# 2048 "parser.ml"
      : 
 # 258 "parser.mly"
       (Ast.typ list)
-# 2047 "parser.ml"
+# 2052 "parser.ml"
     )
 
 let _menhir_action_038 =
@@ -2052,11 +2057,11 @@ let _menhir_action_038 =
 # 379 "parser.mly"
     ( error_at _startpos_name_
         (Printf.sprintf "write `let %s = ..` instead of `val %s = ..`" name name) )
-# 2056 "parser.ml"
+# 2061 "parser.ml"
      : 
 # 207 "parser.mly"
       (Ast.def list)
-# 2060 "parser.ml"
+# 2065 "parser.ml"
     )
 
 let _menhir_action_039 =
@@ -2064,11 +2069,11 @@ let _menhir_action_039 =
     (
 # 381 "parser.mly"
             ( [] )
-# 2068 "parser.ml"
+# 2073 "parser.ml"
      : 
 # 207 "parser.mly"
       (Ast.def list)
-# 2072 "parser.ml"
+# 2077 "parser.ml"
     )
 
 let _menhir_action_040 =
@@ -2076,11 +2081,11 @@ let _menhir_action_040 =
     (
 # 382 "parser.mly"
                         ( ds )
-# 2080 "parser.ml"
+# 2085 "parser.ml"
      : 
 # 207 "parser.mly"
       (Ast.def list)
-# 2084 "parser.ml"
+# 2089 "parser.ml"
     )
 
 let _menhir_action_041 =
@@ -2093,11 +2098,11 @@ let _menhir_action_041 =
            Ast.pub_funs := (name, Srcloc.of_lexpos _startpos) :: !Ast.pub_funs
        | _ -> ()) ds;
       ds )
-# 2097 "parser.ml"
+# 2102 "parser.ml"
      : 
 # 207 "parser.mly"
       (Ast.def list)
-# 2101 "parser.ml"
+# 2106 "parser.ml"
     )
 
 let _menhir_action_042 =
@@ -2105,11 +2110,11 @@ let _menhir_action_042 =
     (
 # 394 "parser.mly"
     ( match ds with [d] -> [d] | ds -> [TypeRec ds] )
-# 2109 "parser.ml"
+# 2114 "parser.ml"
      : 
 # 207 "parser.mly"
       (Ast.def list)
-# 2113 "parser.ml"
+# 2118 "parser.ml"
     )
 
 let _menhir_action_043 =
@@ -2117,11 +2122,11 @@ let _menhir_action_043 =
     (
 # 584 "parser.mly"
                ( e )
-# 2121 "parser.ml"
+# 2126 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2125 "parser.ml"
+# 2130 "parser.ml"
     )
 
 let _menhir_action_044 =
@@ -2130,11 +2135,11 @@ let _menhir_action_044 =
     (
 # 585 "parser.mly"
                         ( at _startpos (Apply (f, a)) )
-# 2134 "parser.ml"
+# 2139 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2138 "parser.ml"
+# 2143 "parser.ml"
     )
 
 let _menhir_action_045 =
@@ -2142,11 +2147,11 @@ let _menhir_action_045 =
     (
 # 586 "parser.mly"
                    ( Selector sel )
-# 2146 "parser.ml"
+# 2151 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2150 "parser.ml"
+# 2155 "parser.ml"
     )
 
 let _menhir_action_046 =
@@ -2154,11 +2159,11 @@ let _menhir_action_046 =
     (
 # 589 "parser.mly"
     ( Coord(x, y, z) )
-# 2158 "parser.ml"
+# 2163 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2162 "parser.ml"
+# 2167 "parser.ml"
     )
 
 let _menhir_action_047 =
@@ -2167,353 +2172,353 @@ let _menhir_action_047 =
     (
 # 592 "parser.mly"
                    ( at _startpos (Command s) )
-# 2171 "parser.ml"
+# 2176 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2175 "parser.ml"
+# 2180 "parser.ml"
     )
 
 let _menhir_action_048 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 813 "parser.mly"
+# 814 "parser.mly"
          ( Add )
-# 2183 "parser.ml"
+# 2188 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2189 "parser.ml"
+# 2194 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2193 "parser.ml"
+# 2198 "parser.ml"
     )
 
 let _menhir_action_049 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 813 "parser.mly"
+# 814 "parser.mly"
                          ( Sub )
-# 2201 "parser.ml"
+# 2206 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2207 "parser.ml"
+# 2212 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2211 "parser.ml"
+# 2216 "parser.ml"
     )
 
 let _menhir_action_050 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 813 "parser.mly"
+# 814 "parser.mly"
                                          ( Mult )
-# 2219 "parser.ml"
+# 2224 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2225 "parser.ml"
+# 2230 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2229 "parser.ml"
+# 2234 "parser.ml"
     )
 
 let _menhir_action_051 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 813 "parser.mly"
+# 814 "parser.mly"
                                                         ( Div )
-# 2237 "parser.ml"
+# 2242 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2243 "parser.ml"
+# 2248 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2247 "parser.ml"
+# 2252 "parser.ml"
     )
 
 let _menhir_action_052 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 813 "parser.mly"
+# 814 "parser.mly"
                                                                           ( Mod )
-# 2255 "parser.ml"
+# 2260 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2261 "parser.ml"
+# 2266 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2265 "parser.ml"
+# 2270 "parser.ml"
     )
 
 let _menhir_action_053 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 813 "parser.mly"
+# 814 "parser.mly"
                                                                                         ( Mod )
-# 2273 "parser.ml"
+# 2278 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2279 "parser.ml"
+# 2284 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2283 "parser.ml"
+# 2288 "parser.ml"
     )
 
 let _menhir_action_054 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 814 "parser.mly"
+# 815 "parser.mly"
             ( FAdd )
-# 2291 "parser.ml"
+# 2296 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2297 "parser.ml"
+# 2302 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2301 "parser.ml"
+# 2306 "parser.ml"
     )
 
 let _menhir_action_055 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 814 "parser.mly"
+# 815 "parser.mly"
                                 ( FSub )
-# 2309 "parser.ml"
+# 2314 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2315 "parser.ml"
+# 2320 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2319 "parser.ml"
+# 2324 "parser.ml"
     )
 
 let _menhir_action_056 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 814 "parser.mly"
+# 815 "parser.mly"
                                                     ( FMult )
-# 2327 "parser.ml"
+# 2332 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2333 "parser.ml"
+# 2338 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2337 "parser.ml"
+# 2342 "parser.ml"
     )
 
 let _menhir_action_057 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 814 "parser.mly"
+# 815 "parser.mly"
                                                                        ( FDiv )
-# 2345 "parser.ml"
+# 2350 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2351 "parser.ml"
+# 2356 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2355 "parser.ml"
+# 2360 "parser.ml"
     )
 
 let _menhir_action_058 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
           ( Eq )
-# 2363 "parser.ml"
+# 2368 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2369 "parser.ml"
+# 2374 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2373 "parser.ml"
+# 2378 "parser.ml"
     )
 
 let _menhir_action_059 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
                        ( Neq )
-# 2381 "parser.ml"
+# 2386 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2387 "parser.ml"
+# 2392 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2391 "parser.ml"
+# 2396 "parser.ml"
     )
 
 let _menhir_action_060 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
                                       ( Neq )
-# 2399 "parser.ml"
+# 2404 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2405 "parser.ml"
+# 2410 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2409 "parser.ml"
+# 2414 "parser.ml"
     )
 
 let _menhir_action_061 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
                                                    ( Lt )
-# 2417 "parser.ml"
+# 2422 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2423 "parser.ml"
+# 2428 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2427 "parser.ml"
+# 2432 "parser.ml"
     )
 
 let _menhir_action_062 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
                                                                ( Gt )
-# 2435 "parser.ml"
+# 2440 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2441 "parser.ml"
+# 2446 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2445 "parser.ml"
+# 2450 "parser.ml"
     )
 
 let _menhir_action_063 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
                                                                             ( Leq )
-# 2453 "parser.ml"
+# 2458 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2459 "parser.ml"
+# 2464 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2463 "parser.ml"
+# 2468 "parser.ml"
     )
 
 let _menhir_action_064 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 815 "parser.mly"
+# 816 "parser.mly"
                                                                                           ( Geq )
-# 2471 "parser.ml"
+# 2476 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2477 "parser.ml"
+# 2482 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2481 "parser.ml"
+# 2486 "parser.ml"
     )
 
 let _menhir_action_065 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 816 "parser.mly"
+# 817 "parser.mly"
         ( And )
-# 2489 "parser.ml"
+# 2494 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2495 "parser.ml"
+# 2500 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2499 "parser.ml"
+# 2504 "parser.ml"
     )
 
 let _menhir_action_066 =
   fun _startpos__1_ e1 e2 ->
     let op = 
-# 816 "parser.mly"
+# 817 "parser.mly"
                      ( Or )
-# 2507 "parser.ml"
+# 2512 "parser.ml"
      in
     let _startpos_op_ = _startpos__1_ in
     (
 # 594 "parser.mly"
                                    ( at _startpos_op_ (BinOp(op, e1, e2)) )
-# 2513 "parser.ml"
+# 2518 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2517 "parser.ml"
+# 2522 "parser.ml"
     )
 
 let _menhir_action_067 =
@@ -2521,11 +2526,11 @@ let _menhir_action_067 =
     (
 # 595 "parser.mly"
                            ( at _startpos__2_ (Sugar (Append(e1, e2))) )
-# 2525 "parser.ml"
+# 2530 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2529 "parser.ml"
+# 2534 "parser.ml"
     )
 
 let _menhir_action_068 =
@@ -2533,11 +2538,11 @@ let _menhir_action_068 =
     (
 # 596 "parser.mly"
                                    ( at _startpos_op_ (Sugar (Bit(op, e1, e2))) )
-# 2537 "parser.ml"
+# 2542 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2541 "parser.ml"
+# 2546 "parser.ml"
     )
 
 let _menhir_action_069 =
@@ -2545,11 +2550,11 @@ let _menhir_action_069 =
     (
 # 597 "parser.mly"
                                      ( at _startpos_op_ (Sugar (Bit(op, e1, e2))) )
-# 2549 "parser.ml"
+# 2554 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2553 "parser.ml"
+# 2558 "parser.ml"
     )
 
 let _menhir_action_070 =
@@ -2557,11 +2562,11 @@ let _menhir_action_070 =
     (
 # 598 "parser.mly"
                            ( at _startpos__2_ (Sugar (AppRight (f, x))) )
-# 2561 "parser.ml"
+# 2566 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2565 "parser.ml"
+# 2570 "parser.ml"
     )
 
 let _menhir_action_071 =
@@ -2570,11 +2575,11 @@ let _menhir_action_071 =
     (
 # 599 "parser.mly"
                     ( at _startpos (Sugar (Lnot e)) )
-# 2574 "parser.ml"
+# 2579 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2578 "parser.ml"
+# 2583 "parser.ml"
     )
 
 let _menhir_action_072 =
@@ -2583,11 +2588,11 @@ let _menhir_action_072 =
     (
 # 601 "parser.mly"
     ( at _startpos (Sugar (Assert (Srcloc.of_lexpos _startpos, e))) )
-# 2587 "parser.ml"
+# 2592 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2591 "parser.ml"
+# 2596 "parser.ml"
     )
 
 let _menhir_action_073 =
@@ -2595,11 +2600,11 @@ let _menhir_action_073 =
     (
 # 602 "parser.mly"
                              ( at _startpos__2_ (Cons(e1, e2)) )
-# 2599 "parser.ml"
+# 2604 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2603 "parser.ml"
+# 2608 "parser.ml"
     )
 
 let _menhir_action_074 =
@@ -2608,11 +2613,11 @@ let _menhir_action_074 =
     (
 # 606 "parser.mly"
                                          ( let_in _startpos b e2 )
-# 2612 "parser.ml"
+# 2617 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2616 "parser.ml"
+# 2621 "parser.ml"
     )
 
 let _menhir_action_075 =
@@ -2621,11 +2626,11 @@ let _menhir_action_075 =
     (
 # 608 "parser.mly"
       ( at _startpos (LetAnd (b :: b2 :: bs, e2)) )
-# 2625 "parser.ml"
+# 2630 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2629 "parser.ml"
+# 2634 "parser.ml"
     )
 
 let _menhir_action_076 =
@@ -2634,11 +2639,11 @@ let _menhir_action_076 =
     (
 # 609 "parser.mly"
                                              ( at _startpos (LetFun(true, fs, e2)) )
-# 2638 "parser.ml"
+# 2643 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2642 "parser.ml"
+# 2647 "parser.ml"
     )
 
 let _menhir_action_077 =
@@ -2647,11 +2652,11 @@ let _menhir_action_077 =
     (
 # 610 "parser.mly"
                                              ( at _startpos (Sugar (IfThen(cond, e1))) )
-# 2651 "parser.ml"
+# 2656 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2655 "parser.ml"
+# 2660 "parser.ml"
     )
 
 let _menhir_action_078 =
@@ -2660,11 +2665,11 @@ let _menhir_action_078 =
     (
 # 611 "parser.mly"
                                                  ( at _startpos (If(cond, e1, e2)) )
-# 2664 "parser.ml"
+# 2669 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2668 "parser.ml"
+# 2673 "parser.ml"
     )
 
 let _menhir_action_079 =
@@ -2673,11 +2678,11 @@ let _menhir_action_079 =
 # 615 "parser.mly"
     ( at _startpos_target_
         (Sugar (Pipe (arg, target))) )
-# 2677 "parser.ml"
+# 2682 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2681 "parser.ml"
+# 2686 "parser.ml"
     )
 
 let _menhir_action_080 =
@@ -2686,11 +2691,11 @@ let _menhir_action_080 =
     (
 # 618 "parser.mly"
                    ( at _startpos (Ref e) )
-# 2690 "parser.ml"
+# 2695 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2694 "parser.ml"
+# 2699 "parser.ml"
     )
 
 let _menhir_action_081 =
@@ -2702,11 +2707,11 @@ let _menhir_action_081 =
       | Int i -> Int (-i)
       | Float f -> Float (-.f)
       | e -> at _startpos (BinOp(Sub, Int 0, e)) )
-# 2706 "parser.ml"
+# 2711 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2710 "parser.ml"
+# 2715 "parser.ml"
     )
 
 let _menhir_action_082 =
@@ -2714,11 +2719,11 @@ let _menhir_action_082 =
     (
 # 629 "parser.mly"
                               ( at _startpos__2_ (RefSet(e1, e2)) )
-# 2718 "parser.ml"
+# 2723 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2722 "parser.ml"
+# 2727 "parser.ml"
     )
 
 let _menhir_action_083 =
@@ -2732,11 +2737,11 @@ let _menhir_action_083 =
                "only an array element (a.(i) <- v) or a record field \
                 (r.x <- v) can stand left of `<-`; a ref is written with \
                 r := v" )
-# 2736 "parser.ml"
+# 2741 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2740 "parser.ml"
+# 2745 "parser.ml"
     )
 
 let _menhir_action_084 =
@@ -2745,11 +2750,11 @@ let _menhir_action_084 =
     (
 # 638 "parser.mly"
                                                                     ( at _startpos (For(i, lo, hi, body)) )
-# 2749 "parser.ml"
+# 2754 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2753 "parser.ml"
+# 2758 "parser.ml"
     )
 
 let _menhir_action_085 =
@@ -2758,11 +2763,11 @@ let _menhir_action_085 =
     (
 # 641 "parser.mly"
     ( at _startpos (Sugar (Downto(i, hi, lo, body))) )
-# 2762 "parser.ml"
+# 2767 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2766 "parser.ml"
+# 2771 "parser.ml"
     )
 
 let _menhir_action_086 =
@@ -2771,11 +2776,11 @@ let _menhir_action_086 =
     (
 # 642 "parser.mly"
                                                   ( at _startpos (Sugar (While(cond, body))) )
-# 2775 "parser.ml"
+# 2780 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2779 "parser.ml"
+# 2784 "parser.ml"
     )
 
 let _menhir_action_087 =
@@ -2784,11 +2789,11 @@ let _menhir_action_087 =
     (
 # 644 "parser.mly"
                                                                  ( at _startpos (Region (ref TUnit, body)) )
-# 2788 "parser.ml"
+# 2793 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2792 "parser.ml"
+# 2797 "parser.ml"
     )
 
 let _menhir_action_088 =
@@ -2797,11 +2802,11 @@ let _menhir_action_088 =
     (
 # 662 "parser.mly"
     ( let (ps, body) = func params body in at _startpos (Lambda (ps, body)) )
-# 2801 "parser.ml"
+# 2806 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2805 "parser.ml"
+# 2810 "parser.ml"
     )
 
 let _menhir_action_089 =
@@ -2809,17 +2814,17 @@ let _menhir_action_089 =
     let _4 = 
 # 442 "parser.mly"
     ( () )
-# 2813 "parser.ml"
+# 2818 "parser.ml"
      in
     let _startpos = _startpos__1_ in
     (
 # 664 "parser.mly"
                                                       ( at _startpos (Match(e, arms)) )
-# 2819 "parser.ml"
+# 2824 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2823 "parser.ml"
+# 2828 "parser.ml"
     )
 
 let _menhir_action_090 =
@@ -2827,17 +2832,17 @@ let _menhir_action_090 =
     let _4 = 
 # 443 "parser.mly"
         ( () )
-# 2831 "parser.ml"
+# 2836 "parser.ml"
      in
     let _startpos = _startpos__1_ in
     (
 # 664 "parser.mly"
                                                       ( at _startpos (Match(e, arms)) )
-# 2837 "parser.ml"
+# 2842 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2841 "parser.ml"
+# 2846 "parser.ml"
     )
 
 let _menhir_action_091 =
@@ -2845,17 +2850,17 @@ let _menhir_action_091 =
     let _6 = 
 # 442 "parser.mly"
     ( () )
-# 2849 "parser.ml"
+# 2854 "parser.ml"
      in
     let _startpos = _startpos__1_ in
     (
 # 666 "parser.mly"
     ( at _startpos (Match(at _startpos (Tuple (e :: es)), arms)) )
-# 2855 "parser.ml"
+# 2860 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2859 "parser.ml"
+# 2864 "parser.ml"
     )
 
 let _menhir_action_092 =
@@ -2863,17 +2868,17 @@ let _menhir_action_092 =
     let _6 = 
 # 443 "parser.mly"
         ( () )
-# 2867 "parser.ml"
+# 2872 "parser.ml"
      in
     let _startpos = _startpos__1_ in
     (
 # 666 "parser.mly"
     ( at _startpos (Match(at _startpos (Tuple (e :: es)), arms)) )
-# 2873 "parser.ml"
+# 2878 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2877 "parser.ml"
+# 2882 "parser.ml"
     )
 
 let _menhir_action_093 =
@@ -2881,17 +2886,17 @@ let _menhir_action_093 =
     let _2 = 
 # 442 "parser.mly"
     ( () )
-# 2885 "parser.ml"
+# 2890 "parser.ml"
      in
     let _startpos = _startpos__1_ in
     (
 # 667 "parser.mly"
                                        ( at _startpos (Sugar (Function arms)) )
-# 2891 "parser.ml"
+# 2896 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2895 "parser.ml"
+# 2900 "parser.ml"
     )
 
 let _menhir_action_094 =
@@ -2899,17 +2904,17 @@ let _menhir_action_094 =
     let _2 = 
 # 443 "parser.mly"
         ( () )
-# 2903 "parser.ml"
+# 2908 "parser.ml"
      in
     let _startpos = _startpos__1_ in
     (
 # 667 "parser.mly"
                                        ( at _startpos (Sugar (Function arms)) )
-# 2909 "parser.ml"
+# 2914 "parser.ml"
      : 
 # 236 "parser.mly"
       (Ast.expr)
-# 2913 "parser.ml"
+# 2918 "parser.ml"
     )
 
 let _menhir_action_095 =
@@ -2917,11 +2922,11 @@ let _menhir_action_095 =
     (
 # 773 "parser.mly"
     ( [] )
-# 2921 "parser.ml"
+# 2926 "parser.ml"
      : 
 # 246 "parser.mly"
       (Ast.expr list)
-# 2925 "parser.ml"
+# 2930 "parser.ml"
     )
 
 let _menhir_action_096 =
@@ -2929,11 +2934,11 @@ let _menhir_action_096 =
     (
 # 774 "parser.mly"
                                 ( l )
-# 2933 "parser.ml"
+# 2938 "parser.ml"
      : 
 # 246 "parser.mly"
       (Ast.expr list)
-# 2937 "parser.ml"
+# 2942 "parser.ml"
     )
 
 let _menhir_action_097 =
@@ -2941,11 +2946,11 @@ let _menhir_action_097 =
     (
 # 707 "parser.mly"
                 ( p )
-# 2945 "parser.ml"
+# 2950 "parser.ml"
      : 
 # 215 "parser.mly"
       (Ast.pattern)
-# 2949 "parser.ml"
+# 2954 "parser.ml"
     )
 
 let _menhir_action_098 =
@@ -2953,11 +2958,11 @@ let _menhir_action_098 =
     (
 # 708 "parser.mly"
                                               ( PTuple (p :: ps) )
-# 2957 "parser.ml"
+# 2962 "parser.ml"
      : 
 # 215 "parser.mly"
       (Ast.pattern)
-# 2961 "parser.ml"
+# 2966 "parser.ml"
     )
 
 let _menhir_action_099 =
@@ -2965,11 +2970,11 @@ let _menhir_action_099 =
     (
 # 710 "parser.mly"
     ( as_pattern (PTuple (p :: ps)) x )
-# 2969 "parser.ml"
+# 2974 "parser.ml"
      : 
 # 215 "parser.mly"
       (Ast.pattern)
-# 2973 "parser.ml"
+# 2978 "parser.ml"
     )
 
 let _menhir_action_100 =
@@ -2977,11 +2982,11 @@ let _menhir_action_100 =
     (
 # 349 "parser.mly"
                    ( BPat (pattern_of_id x, e) )
-# 2981 "parser.ml"
+# 2986 "parser.ml"
      : 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 2985 "parser.ml"
+# 2990 "parser.ml"
     )
 
 let _menhir_action_101 =
@@ -2989,11 +2994,11 @@ let _menhir_action_101 =
     (
 # 350 "parser.mly"
                                  ( BPat (pattern_of_id x, Annot (e, t)) )
-# 2993 "parser.ml"
+# 2998 "parser.ml"
      : 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 2997 "parser.ml"
+# 3002 "parser.ml"
     )
 
 let _menhir_action_102 =
@@ -3001,11 +3006,11 @@ let _menhir_action_102 =
     (
 # 351 "parser.mly"
                             ( BPat (p, e) )
-# 3005 "parser.ml"
+# 3010 "parser.ml"
      : 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 3009 "parser.ml"
+# 3014 "parser.ml"
     )
 
 let _menhir_action_103 =
@@ -3013,11 +3018,11 @@ let _menhir_action_103 =
     (
 # 352 "parser.mly"
                                           ( BPat (p, Annot (e, t)) )
-# 3017 "parser.ml"
+# 3022 "parser.ml"
      : 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 3021 "parser.ml"
+# 3026 "parser.ml"
     )
 
 let _menhir_action_104 =
@@ -3025,11 +3030,11 @@ let _menhir_action_104 =
     (
 # 353 "parser.mly"
                                      ( binding name ps None body )
-# 3029 "parser.ml"
+# 3034 "parser.ml"
      : 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 3033 "parser.ml"
+# 3038 "parser.ml"
     )
 
 let _menhir_action_105 =
@@ -3037,11 +3042,11 @@ let _menhir_action_105 =
     (
 # 355 "parser.mly"
     ( binding name ps (Some ret) body )
-# 3041 "parser.ml"
+# 3046 "parser.ml"
      : 
 # 212 "parser.mly"
       (Ast.let_binding)
-# 3045 "parser.ml"
+# 3050 "parser.ml"
     )
 
 let _menhir_action_106 =
@@ -3049,11 +3054,11 @@ let _menhir_action_106 =
     (
 # 341 "parser.mly"
     ( let_defs _startpos_b_ (b :: bs) )
-# 3053 "parser.ml"
+# 3058 "parser.ml"
      : 
 # 209 "parser.mly"
       (Ast.def list)
-# 3057 "parser.ml"
+# 3062 "parser.ml"
     )
 
 let _menhir_action_107 =
@@ -3061,11 +3066,11 @@ let _menhir_action_107 =
     (
 # 342 "parser.mly"
                           ( ds )
-# 3065 "parser.ml"
+# 3070 "parser.ml"
      : 
 # 209 "parser.mly"
       (Ast.def list)
-# 3069 "parser.ml"
+# 3074 "parser.ml"
     )
 
 let _menhir_action_108 =
@@ -3073,11 +3078,11 @@ let _menhir_action_108 =
     (
 # 325 "parser.mly"
     ( let (ps, body) = func ps body in Fun (name, ps, ret, body) )
-# 3077 "parser.ml"
+# 3082 "parser.ml"
      : 
 # 211 "parser.mly"
       (Ast.def)
-# 3081 "parser.ml"
+# 3086 "parser.ml"
     )
 
 let _menhir_action_109 =
@@ -3085,11 +3090,11 @@ let _menhir_action_109 =
     (
 # 327 "parser.mly"
     ( let (ps, body) = func ps body in Fun (name, ps, fresh (), body) )
-# 3089 "parser.ml"
+# 3094 "parser.ml"
      : 
 # 211 "parser.mly"
       (Ast.def)
-# 3093 "parser.ml"
+# 3098 "parser.ml"
     )
 
 let _menhir_action_110 =
@@ -3097,11 +3102,11 @@ let _menhir_action_110 =
     (
 # 329 "parser.mly"
     ( let (name, ps, t, e) = value_fun name e in Fun (name, ps, t, e) )
-# 3101 "parser.ml"
+# 3106 "parser.ml"
      : 
 # 211 "parser.mly"
       (Ast.def)
-# 3105 "parser.ml"
+# 3110 "parser.ml"
     )
 
 let _menhir_action_111 =
@@ -3109,11 +3114,11 @@ let _menhir_action_111 =
     (
 # 336 "parser.mly"
                 ( [d] )
-# 3113 "parser.ml"
+# 3118 "parser.ml"
      : 
 # 208 "parser.mly"
       (Ast.def list)
-# 3117 "parser.ml"
+# 3122 "parser.ml"
     )
 
 let _menhir_action_112 =
@@ -3121,11 +3126,11 @@ let _menhir_action_112 =
     (
 # 337 "parser.mly"
                                       ( d :: rest )
-# 3125 "parser.ml"
+# 3130 "parser.ml"
      : 
 # 208 "parser.mly"
       (Ast.def list)
-# 3129 "parser.ml"
+# 3134 "parser.ml"
     )
 
 let _menhir_action_113 =
@@ -3133,11 +3138,11 @@ let _menhir_action_113 =
     (
 # 366 "parser.mly"
                       ( p )
-# 3137 "parser.ml"
+# 3142 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3141 "parser.ml"
+# 3146 "parser.ml"
     )
 
 let _menhir_action_114 =
@@ -3145,11 +3150,11 @@ let _menhir_action_114 =
     (
 # 367 "parser.mly"
                                 ( as_pattern p x )
-# 3149 "parser.ml"
+# 3154 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3153 "parser.ml"
+# 3158 "parser.ml"
     )
 
 let _menhir_action_115 =
@@ -3157,11 +3162,11 @@ let _menhir_action_115 =
     (
 # 368 "parser.mly"
                                          ( PTuple (pattern_of_id x :: ps) )
-# 3161 "parser.ml"
+# 3166 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3165 "parser.ml"
+# 3170 "parser.ml"
     )
 
 let _menhir_action_116 =
@@ -3169,11 +3174,11 @@ let _menhir_action_116 =
     (
 # 369 "parser.mly"
                                                     ( PTuple (p :: ps) )
-# 3173 "parser.ml"
+# 3178 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3177 "parser.ml"
+# 3182 "parser.ml"
     )
 
 let _menhir_action_117 =
@@ -3181,11 +3186,11 @@ let _menhir_action_117 =
     (
 # 371 "parser.mly"
     ( as_pattern (PTuple (pattern_of_id x :: ps)) y )
-# 3185 "parser.ml"
+# 3190 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3189 "parser.ml"
+# 3194 "parser.ml"
     )
 
 let _menhir_action_118 =
@@ -3193,11 +3198,11 @@ let _menhir_action_118 =
     (
 # 373 "parser.mly"
     ( as_pattern (PTuple (p :: ps)) y )
-# 3197 "parser.ml"
+# 3202 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3201 "parser.ml"
+# 3206 "parser.ml"
     )
 
 let _menhir_action_119 =
@@ -3205,11 +3210,11 @@ let _menhir_action_119 =
     (
 # 374 "parser.mly"
                                  ( PCons (pattern_of_id x, p) )
-# 3209 "parser.ml"
+# 3214 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3213 "parser.ml"
+# 3218 "parser.ml"
     )
 
 let _menhir_action_120 =
@@ -3217,11 +3222,11 @@ let _menhir_action_120 =
     (
 # 375 "parser.mly"
                                             ( PCons (p, q) )
-# 3221 "parser.ml"
+# 3226 "parser.ml"
      : 
 # 214 "parser.mly"
       (Ast.pattern)
-# 3225 "parser.ml"
+# 3230 "parser.ml"
     )
 
 let _menhir_action_121 =
@@ -3229,11 +3234,11 @@ let _menhir_action_121 =
     (
 # 296 "parser.mly"
     ( [] )
-# 3233 "parser.ml"
+# 3238 "parser.ml"
      : 
 # 235 "parser.mly"
       (Ast.def list)
-# 3237 "parser.ml"
+# 3242 "parser.ml"
     )
 
 let _menhir_action_122 =
@@ -3241,11 +3246,11 @@ let _menhir_action_122 =
     (
 # 297 "parser.mly"
                                            ( ds @ rest )
-# 3245 "parser.ml"
+# 3250 "parser.ml"
      : 
 # 235 "parser.mly"
       (Ast.def list)
-# 3249 "parser.ml"
+# 3254 "parser.ml"
     )
 
 let _menhir_action_123 =
@@ -3253,11 +3258,11 @@ let _menhir_action_123 =
     (
 # 671 "parser.mly"
     ( let (ps, body) = func params body in (name, ps, ret, body) )
-# 3257 "parser.ml"
+# 3262 "parser.ml"
      : 
 # 230 "parser.mly"
       (Ast.local_fun)
-# 3261 "parser.ml"
+# 3266 "parser.ml"
     )
 
 let _menhir_action_124 =
@@ -3265,11 +3270,11 @@ let _menhir_action_124 =
     (
 # 673 "parser.mly"
     ( let (ps, body) = func params body in (name, ps, fresh (), body) )
-# 3269 "parser.ml"
+# 3274 "parser.ml"
      : 
 # 230 "parser.mly"
       (Ast.local_fun)
-# 3273 "parser.ml"
+# 3278 "parser.ml"
     )
 
 let _menhir_action_125 =
@@ -3277,11 +3282,11 @@ let _menhir_action_125 =
     (
 # 674 "parser.mly"
                             ( value_fun name e )
-# 3281 "parser.ml"
+# 3286 "parser.ml"
      : 
 # 230 "parser.mly"
       (Ast.local_fun)
-# 3285 "parser.ml"
+# 3290 "parser.ml"
     )
 
 let _menhir_action_126 =
@@ -3289,11 +3294,11 @@ let _menhir_action_126 =
     (
 # 677 "parser.mly"
                   ( [f] )
-# 3293 "parser.ml"
+# 3298 "parser.ml"
      : 
 # 231 "parser.mly"
       (Ast.local_fun list)
-# 3297 "parser.ml"
+# 3302 "parser.ml"
     )
 
 let _menhir_action_127 =
@@ -3301,11 +3306,11 @@ let _menhir_action_127 =
     (
 # 678 "parser.mly"
                                           ( f :: rest )
-# 3305 "parser.ml"
+# 3310 "parser.ml"
      : 
 # 231 "parser.mly"
       (Ast.local_fun list)
-# 3309 "parser.ml"
+# 3314 "parser.ml"
     )
 
 let _menhir_action_128 =
@@ -3313,11 +3318,11 @@ let _menhir_action_128 =
     (
 # 690 "parser.mly"
                                                        ( (p, body) )
-# 3317 "parser.ml"
+# 3322 "parser.ml"
      : 
 # 255 "parser.mly"
       (Ast.pattern * Ast.expr)
-# 3321 "parser.ml"
+# 3326 "parser.ml"
     )
 
 let _menhir_action_129 =
@@ -3325,11 +3330,11 @@ let _menhir_action_129 =
     (
 # 691 "parser.mly"
                                                                      ( (p, When(g, body)) )
-# 3329 "parser.ml"
+# 3334 "parser.ml"
      : 
 # 255 "parser.mly"
       (Ast.pattern * Ast.expr)
-# 3333 "parser.ml"
+# 3338 "parser.ml"
     )
 
 let _menhir_action_130 =
@@ -3337,11 +3342,11 @@ let _menhir_action_130 =
     (
 # 681 "parser.mly"
                                   ( [a] )
-# 3341 "parser.ml"
+# 3346 "parser.ml"
      : 
 # 254 "parser.mly"
       ((Ast.pattern * Ast.expr) list)
-# 3345 "parser.ml"
+# 3350 "parser.ml"
     )
 
 let _menhir_action_131 =
@@ -3349,11 +3354,11 @@ let _menhir_action_131 =
     (
 # 682 "parser.mly"
                                         ( a :: rest )
-# 3353 "parser.ml"
+# 3358 "parser.ml"
      : 
 # 254 "parser.mly"
       ((Ast.pattern * Ast.expr) list)
-# 3357 "parser.ml"
+# 3362 "parser.ml"
     )
 
 let _menhir_action_132 =
@@ -3361,11 +3366,11 @@ let _menhir_action_132 =
     (
 # 782 "parser.mly"
              ( [e] )
-# 3365 "parser.ml"
+# 3370 "parser.ml"
      : 
 # 245 "parser.mly"
       (Ast.expr list)
-# 3369 "parser.ml"
+# 3374 "parser.ml"
     )
 
 let _menhir_action_133 =
@@ -3373,11 +3378,11 @@ let _menhir_action_133 =
     (
 # 783 "parser.mly"
                                             ( e :: rest )
-# 3377 "parser.ml"
+# 3382 "parser.ml"
      : 
 # 245 "parser.mly"
       (Ast.expr list)
-# 3381 "parser.ml"
+# 3386 "parser.ml"
     )
 
 let _menhir_action_134 =
@@ -3385,11 +3390,11 @@ let _menhir_action_134 =
     (
 # 777 "parser.mly"
              ( [e] )
-# 3389 "parser.ml"
+# 3394 "parser.ml"
      : 
 # 247 "parser.mly"
       (Ast.expr list)
-# 3393 "parser.ml"
+# 3398 "parser.ml"
     )
 
 let _menhir_action_135 =
@@ -3397,11 +3402,11 @@ let _menhir_action_135 =
     (
 # 778 "parser.mly"
                        ( [e] )
-# 3401 "parser.ml"
+# 3406 "parser.ml"
      : 
 # 247 "parser.mly"
       (Ast.expr list)
-# 3405 "parser.ml"
+# 3410 "parser.ml"
     )
 
 let _menhir_action_136 =
@@ -3409,11 +3414,11 @@ let _menhir_action_136 =
     (
 # 779 "parser.mly"
                                                       ( e :: rest )
-# 3413 "parser.ml"
+# 3418 "parser.ml"
      : 
 # 247 "parser.mly"
       (Ast.expr list)
-# 3417 "parser.ml"
+# 3422 "parser.ml"
     )
 
 let _menhir_action_137 =
@@ -3421,11 +3426,11 @@ let _menhir_action_137 =
     (
 # 732 "parser.mly"
             ( PInt i )
-# 3425 "parser.ml"
+# 3430 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3429 "parser.ml"
+# 3434 "parser.ml"
     )
 
 let _menhir_action_138 =
@@ -3433,11 +3438,11 @@ let _menhir_action_138 =
     (
 # 733 "parser.mly"
                   ( PInt (-i) )
-# 3437 "parser.ml"
+# 3442 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3441 "parser.ml"
+# 3446 "parser.ml"
     )
 
 let _menhir_action_139 =
@@ -3445,11 +3450,11 @@ let _menhir_action_139 =
     (
 # 734 "parser.mly"
                   ( unit_pattern )
-# 3449 "parser.ml"
+# 3454 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3453 "parser.ml"
+# 3458 "parser.ml"
     )
 
 let _menhir_action_140 =
@@ -3457,11 +3462,11 @@ let _menhir_action_140 =
     (
 # 735 "parser.mly"
                                                  ( PAnnot (p, t) )
-# 3461 "parser.ml"
+# 3466 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3465 "parser.ml"
+# 3470 "parser.ml"
     )
 
 let _menhir_action_141 =
@@ -3469,11 +3474,11 @@ let _menhir_action_141 =
     (
 # 736 "parser.mly"
                   ( PNil )
-# 3473 "parser.ml"
+# 3478 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3477 "parser.ml"
+# 3482 "parser.ml"
     )
 
 let _menhir_action_142 =
@@ -3481,11 +3486,11 @@ let _menhir_action_142 =
     (
 # 737 "parser.mly"
                                          ( PCtor (list_ctor, ps) )
-# 3485 "parser.ml"
+# 3490 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3489 "parser.ml"
+# 3494 "parser.ml"
     )
 
 let _menhir_action_143 =
@@ -3493,11 +3498,11 @@ let _menhir_action_143 =
     (
 # 739 "parser.mly"
                                    ( p )
-# 3497 "parser.ml"
+# 3502 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3501 "parser.ml"
+# 3506 "parser.ml"
     )
 
 let _menhir_action_144 =
@@ -3505,11 +3510,11 @@ let _menhir_action_144 =
     (
 # 742 "parser.mly"
                                              ( PRecord fields )
-# 3509 "parser.ml"
+# 3514 "parser.ml"
      : 
 # 219 "parser.mly"
       (Ast.pattern)
-# 3513 "parser.ml"
+# 3518 "parser.ml"
     )
 
 let _menhir_action_145 =
@@ -3518,11 +3523,11 @@ let _menhir_action_145 =
     (
 # 485 "parser.mly"
                         ( error_at _startpos "write `unit -> t` instead of `() -> t`" )
-# 3522 "parser.ml"
+# 3527 "parser.ml"
      : 
 # 252 "parser.mly"
       (unit)
-# 3526 "parser.ml"
+# 3531 "parser.ml"
     )
 
 let _menhir_action_146 =
@@ -3531,11 +3536,11 @@ let _menhir_action_146 =
     (
 # 487 "parser.mly"
       ( error_at _startpos "write `a -> b -> t` instead of `(a, b) -> t`" )
-# 3535 "parser.ml"
+# 3540 "parser.ml"
      : 
 # 252 "parser.mly"
       (unit)
-# 3539 "parser.ml"
+# 3544 "parser.ml"
     )
 
 let _menhir_action_147 =
@@ -3547,11 +3552,11 @@ let _menhir_action_147 =
         error_at _startpos "a `fun` given as an argument needs parentheses: \
                             `f (fun x -> ..)`"
       else old_fun_error _startpos_name_ name )
-# 3551 "parser.ml"
+# 3556 "parser.ml"
      : 
 # 234 "parser.mly"
       (unit)
-# 3555 "parser.ml"
+# 3560 "parser.ml"
     )
 
 let _menhir_action_148 =
@@ -3559,11 +3564,11 @@ let _menhir_action_148 =
     (
 # 803 "parser.mly"
          ( "+" )
-# 3563 "parser.ml"
+# 3568 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3567 "parser.ml"
+# 3572 "parser.ml"
     )
 
 let _menhir_action_149 =
@@ -3571,11 +3576,11 @@ let _menhir_action_149 =
     (
 # 803 "parser.mly"
                          ( "-" )
-# 3575 "parser.ml"
+# 3580 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3579 "parser.ml"
+# 3584 "parser.ml"
     )
 
 let _menhir_action_150 =
@@ -3583,11 +3588,11 @@ let _menhir_action_150 =
     (
 # 803 "parser.mly"
                                          ( "*" )
-# 3587 "parser.ml"
+# 3592 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3591 "parser.ml"
+# 3596 "parser.ml"
     )
 
 let _menhir_action_151 =
@@ -3595,11 +3600,11 @@ let _menhir_action_151 =
     (
 # 803 "parser.mly"
                                                        ( "/" )
-# 3599 "parser.ml"
+# 3604 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3603 "parser.ml"
+# 3608 "parser.ml"
     )
 
 let _menhir_action_152 =
@@ -3607,11 +3612,11 @@ let _menhir_action_152 =
     (
 # 804 "parser.mly"
             ( "%" )
-# 3611 "parser.ml"
+# 3616 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3615 "parser.ml"
+# 3620 "parser.ml"
     )
 
 let _menhir_action_153 =
@@ -3619,11 +3624,11 @@ let _menhir_action_153 =
     (
 # 804 "parser.mly"
                           ( "mod" )
-# 3623 "parser.ml"
+# 3628 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3627 "parser.ml"
+# 3632 "parser.ml"
     )
 
 let _menhir_action_154 =
@@ -3631,11 +3636,11 @@ let _menhir_action_154 =
     (
 # 805 "parser.mly"
             ( "+." )
-# 3635 "parser.ml"
+# 3640 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3639 "parser.ml"
+# 3644 "parser.ml"
     )
 
 let _menhir_action_155 =
@@ -3643,11 +3648,11 @@ let _menhir_action_155 =
     (
 # 805 "parser.mly"
                                 ( "-." )
-# 3647 "parser.ml"
+# 3652 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3651 "parser.ml"
+# 3656 "parser.ml"
     )
 
 let _menhir_action_156 =
@@ -3655,11 +3660,11 @@ let _menhir_action_156 =
     (
 # 805 "parser.mly"
                                                     ( "*." )
-# 3659 "parser.ml"
+# 3664 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3663 "parser.ml"
+# 3668 "parser.ml"
     )
 
 let _menhir_action_157 =
@@ -3667,11 +3672,11 @@ let _menhir_action_157 =
     (
 # 805 "parser.mly"
                                                                       ( "/." )
-# 3671 "parser.ml"
+# 3676 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3675 "parser.ml"
+# 3680 "parser.ml"
     )
 
 let _menhir_action_158 =
@@ -3679,11 +3684,11 @@ let _menhir_action_158 =
     (
 # 806 "parser.mly"
           ( "=" )
-# 3683 "parser.ml"
+# 3688 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3687 "parser.ml"
+# 3692 "parser.ml"
     )
 
 let _menhir_action_159 =
@@ -3691,11 +3696,11 @@ let _menhir_action_159 =
     (
 # 806 "parser.mly"
                         ( "!=" )
-# 3695 "parser.ml"
+# 3700 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3699 "parser.ml"
+# 3704 "parser.ml"
     )
 
 let _menhir_action_160 =
@@ -3703,11 +3708,11 @@ let _menhir_action_160 =
     (
 # 806 "parser.mly"
                                         ( "<>" )
-# 3707 "parser.ml"
+# 3712 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3711 "parser.ml"
+# 3716 "parser.ml"
     )
 
 let _menhir_action_161 =
@@ -3715,11 +3720,11 @@ let _menhir_action_161 =
     (
 # 807 "parser.mly"
        ( "<" )
-# 3719 "parser.ml"
+# 3724 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3723 "parser.ml"
+# 3728 "parser.ml"
     )
 
 let _menhir_action_162 =
@@ -3727,11 +3732,11 @@ let _menhir_action_162 =
     (
 # 807 "parser.mly"
                     ( ">" )
-# 3731 "parser.ml"
+# 3736 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3735 "parser.ml"
+# 3740 "parser.ml"
     )
 
 let _menhir_action_163 =
@@ -3739,11 +3744,11 @@ let _menhir_action_163 =
     (
 # 807 "parser.mly"
                                   ( "<=" )
-# 3743 "parser.ml"
+# 3748 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3747 "parser.ml"
+# 3752 "parser.ml"
     )
 
 let _menhir_action_164 =
@@ -3751,11 +3756,11 @@ let _menhir_action_164 =
     (
 # 807 "parser.mly"
                                                  ( ">=" )
-# 3755 "parser.ml"
+# 3760 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3759 "parser.ml"
+# 3764 "parser.ml"
     )
 
 let _menhir_action_165 =
@@ -3763,11 +3768,11 @@ let _menhir_action_165 =
     (
 # 808 "parser.mly"
         ( "&&" )
-# 3767 "parser.ml"
+# 3772 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3771 "parser.ml"
+# 3776 "parser.ml"
     )
 
 let _menhir_action_166 =
@@ -3775,11 +3780,11 @@ let _menhir_action_166 =
     (
 # 808 "parser.mly"
                       ( "||" )
-# 3779 "parser.ml"
+# 3784 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3783 "parser.ml"
+# 3788 "parser.ml"
     )
 
 let _menhir_action_167 =
@@ -3787,11 +3792,11 @@ let _menhir_action_167 =
     (
 # 808 "parser.mly"
                                     ( "@" )
-# 3791 "parser.ml"
+# 3796 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3795 "parser.ml"
+# 3800 "parser.ml"
     )
 
 let _menhir_action_168 =
@@ -3799,11 +3804,11 @@ let _menhir_action_168 =
     (
 # 808 "parser.mly"
                                                    ( "|>" )
-# 3803 "parser.ml"
+# 3808 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3807 "parser.ml"
+# 3812 "parser.ml"
     )
 
 let _menhir_action_169 =
@@ -3811,11 +3816,11 @@ let _menhir_action_169 =
     (
 # 808 "parser.mly"
                                                                    ( "@@" )
-# 3815 "parser.ml"
+# 3820 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3819 "parser.ml"
+# 3824 "parser.ml"
     )
 
 let _menhir_action_170 =
@@ -3823,11 +3828,11 @@ let _menhir_action_170 =
     (
 # 809 "parser.mly"
                ( bitop_name op )
-# 3827 "parser.ml"
+# 3832 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3831 "parser.ml"
+# 3836 "parser.ml"
     )
 
 let _menhir_action_171 =
@@ -3835,1459 +3840,1483 @@ let _menhir_action_171 =
     (
 # 809 "parser.mly"
                                                 ( bitop_name op )
-# 3839 "parser.ml"
+# 3844 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3843 "parser.ml"
+# 3848 "parser.ml"
     )
 
 let _menhir_action_172 =
   fun () ->
     (
 # 810 "parser.mly"
-         ( "lnot" )
-# 3851 "parser.ml"
+         ( "!" )
+# 3856 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3855 "parser.ml"
+# 3860 "parser.ml"
     )
 
 let _menhir_action_173 =
   fun () ->
     (
 # 810 "parser.mly"
-                                  ( "~-" )
-# 3863 "parser.ml"
+                         ( ":=" )
+# 3868 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3867 "parser.ml"
+# 3872 "parser.ml"
     )
 
 let _menhir_action_174 =
   fun () ->
     (
-# 810 "parser.mly"
-                                                            ( "~-." )
-# 3875 "parser.ml"
+# 811 "parser.mly"
+         ( "lnot" )
+# 3880 "parser.ml"
      : 
 # 217 "parser.mly"
       (string)
-# 3879 "parser.ml"
+# 3884 "parser.ml"
     )
 
 let _menhir_action_175 =
+  fun () ->
+    (
+# 811 "parser.mly"
+                                  ( "~-" )
+# 3892 "parser.ml"
+     : 
+# 217 "parser.mly"
+      (string)
+# 3896 "parser.ml"
+    )
+
+let _menhir_action_176 =
+  fun () ->
+    (
+# 811 "parser.mly"
+                                                            ( "~-." )
+# 3904 "parser.ml"
+     : 
+# 217 "parser.mly"
+      (string)
+# 3908 "parser.ml"
+    )
+
+let _menhir_action_177 =
   fun p ->
     (
 # 713 "parser.mly"
                      ( p )
-# 3887 "parser.ml"
+# 3916 "parser.ml"
      : 
 # 232 "parser.mly"
       (Ast.pattern)
-# 3891 "parser.ml"
+# 3920 "parser.ml"
     )
 
-let _menhir_action_176 =
+let _menhir_action_178 =
   fun p q ->
     (
 # 714 "parser.mly"
                                         ( mk_or p q )
-# 3899 "parser.ml"
+# 3928 "parser.ml"
      : 
 # 232 "parser.mly"
       (Ast.pattern)
-# 3903 "parser.ml"
+# 3932 "parser.ml"
     )
 
-let _menhir_action_177 =
+let _menhir_action_179 =
   fun _startpos_name_ name ->
     let _startpos = _startpos_name_ in
     (
 # 313 "parser.mly"
               ( (pattern_of_id name, fresh (), _startpos) )
-# 3912 "parser.ml"
+# 3941 "parser.ml"
      : 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 3916 "parser.ml"
+# 3945 "parser.ml"
     )
 
-let _menhir_action_178 =
+let _menhir_action_180 =
   fun _startpos__1_ ->
     let _startpos = _startpos__1_ in
     (
 # 314 "parser.mly"
                   ( (PVar unit_param, TUnit, _startpos) )
-# 3925 "parser.ml"
+# 3954 "parser.ml"
      : 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 3929 "parser.ml"
+# 3958 "parser.ml"
     )
 
-let _menhir_action_179 =
+let _menhir_action_181 =
   fun _startpos__1_ p ->
     let _startpos = _startpos__1_ in
     (
 # 315 "parser.mly"
                                    ( (p, fresh (), _startpos) )
-# 3938 "parser.ml"
+# 3967 "parser.ml"
      : 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 3942 "parser.ml"
+# 3971 "parser.ml"
     )
 
-let _menhir_action_180 =
+let _menhir_action_182 =
   fun _startpos__1_ p t ->
     let _startpos = _startpos__1_ in
     (
 # 316 "parser.mly"
                                                  ( (p, t, _startpos) )
-# 3951 "parser.ml"
+# 3980 "parser.ml"
      : 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 3955 "parser.ml"
+# 3984 "parser.ml"
     )
 
-let _menhir_action_181 =
+let _menhir_action_183 =
   fun _startpos__1_ fields ->
     let _startpos = _startpos__1_ in
     (
 # 318 "parser.mly"
     ( (PRecord fields, fresh (), _startpos) )
-# 3964 "parser.ml"
+# 3993 "parser.ml"
      : 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 3968 "parser.ml"
+# 3997 "parser.ml"
     )
 
-let _menhir_action_182 =
+let _menhir_action_184 =
   fun _startpos__1_ ->
     let _startpos = _startpos__1_ in
     (
 # 320 "parser.mly"
     ( error_at _startpos "write one parameter per pair of parentheses: \
         `f (a : int) (b : int)`" )
-# 3978 "parser.ml"
+# 4007 "parser.ml"
      : 
 # 225 "parser.mly"
       (Ast.pattern * Ast.typ * Lexing.position)
-# 3982 "parser.ml"
-    )
-
-let _menhir_action_183 =
-  fun p ->
-    (
-# 309 "parser.mly"
-              ( [p] )
-# 3990 "parser.ml"
-     : 
-# 224 "parser.mly"
-      ((Ast.pattern * Ast.typ * Lexing.position) list)
-# 3994 "parser.ml"
-    )
-
-let _menhir_action_184 =
-  fun p rest ->
-    (
-# 310 "parser.mly"
-                            ( p :: rest )
-# 4002 "parser.ml"
-     : 
-# 224 "parser.mly"
-      ((Ast.pattern * Ast.typ * Lexing.position) list)
-# 4006 "parser.ml"
+# 4011 "parser.ml"
     )
 
 let _menhir_action_185 =
   fun p ->
     (
-# 701 "parser.mly"
-                   ( p )
-# 4014 "parser.ml"
+# 309 "parser.mly"
+              ( [p] )
+# 4019 "parser.ml"
      : 
-# 248 "parser.mly"
-      (Ast.pattern)
-# 4018 "parser.ml"
+# 224 "parser.mly"
+      ((Ast.pattern * Ast.typ * Lexing.position) list)
+# 4023 "parser.ml"
     )
 
 let _menhir_action_186 =
-  fun p x ->
+  fun p rest ->
     (
-# 702 "parser.mly"
-                          ( as_pattern p x )
-# 4026 "parser.ml"
+# 310 "parser.mly"
+                            ( p :: rest )
+# 4031 "parser.ml"
      : 
-# 248 "parser.mly"
-      (Ast.pattern)
-# 4030 "parser.ml"
+# 224 "parser.mly"
+      ((Ast.pattern * Ast.typ * Lexing.position) list)
+# 4035 "parser.ml"
     )
 
 let _menhir_action_187 =
   fun p ->
     (
-# 750 "parser.mly"
-                   ( [p] )
-# 4038 "parser.ml"
+# 701 "parser.mly"
+                   ( p )
+# 4043 "parser.ml"
      : 
-# 253 "parser.mly"
-      (Ast.pattern list)
-# 4042 "parser.ml"
+# 248 "parser.mly"
+      (Ast.pattern)
+# 4047 "parser.ml"
     )
 
 let _menhir_action_188 =
-  fun p rest ->
+  fun p x ->
     (
-# 751 "parser.mly"
-                                                   ( p :: rest )
-# 4050 "parser.ml"
+# 702 "parser.mly"
+                          ( as_pattern p x )
+# 4055 "parser.ml"
      : 
-# 253 "parser.mly"
-      (Ast.pattern list)
-# 4054 "parser.ml"
+# 248 "parser.mly"
+      (Ast.pattern)
+# 4059 "parser.ml"
     )
 
 let _menhir_action_189 =
   fun p ->
     (
-# 745 "parser.mly"
-                ( [p] )
-# 4062 "parser.ml"
+# 750 "parser.mly"
+                   ( [p] )
+# 4067 "parser.ml"
      : 
-# 218 "parser.mly"
+# 253 "parser.mly"
       (Ast.pattern list)
-# 4066 "parser.ml"
+# 4071 "parser.ml"
     )
 
 let _menhir_action_190 =
+  fun p rest ->
+    (
+# 751 "parser.mly"
+                                                   ( p :: rest )
+# 4079 "parser.ml"
+     : 
+# 253 "parser.mly"
+      (Ast.pattern list)
+# 4083 "parser.ml"
+    )
+
+let _menhir_action_191 =
+  fun p ->
+    (
+# 745 "parser.mly"
+                ( [p] )
+# 4091 "parser.ml"
+     : 
+# 218 "parser.mly"
+      (Ast.pattern list)
+# 4095 "parser.ml"
+    )
+
+let _menhir_action_192 =
   fun p ->
     (
 # 746 "parser.mly"
                           ( [p] )
-# 4074 "parser.ml"
+# 4103 "parser.ml"
      : 
 # 218 "parser.mly"
       (Ast.pattern list)
-# 4078 "parser.ml"
+# 4107 "parser.ml"
     )
 
-let _menhir_action_191 =
+let _menhir_action_193 =
   fun p rest ->
     (
 # 747 "parser.mly"
                                                    ( p :: rest )
-# 4086 "parser.ml"
+# 4115 "parser.ml"
      : 
 # 218 "parser.mly"
       (Ast.pattern list)
-# 4090 "parser.ml"
+# 4119 "parser.ml"
     )
 
-let _menhir_action_192 =
+let _menhir_action_194 =
   fun definitions ->
     (
 # 293 "parser.mly"
                                       ( definitions )
-# 4098 "parser.ml"
+# 4127 "parser.ml"
      : 
 # 206 "parser.mly"
       (Ast.program)
-# 4102 "parser.ml"
+# 4131 "parser.ml"
     )
 
-let _menhir_action_193 =
+let _menhir_action_195 =
   fun _startpos_name_ name ->
     (
 # 397 "parser.mly"
                   ( old_fun_error _startpos_name_ name )
-# 4110 "parser.ml"
+# 4139 "parser.ml"
      : 
 # 210 "parser.mly"
       (Ast.def list)
-# 4114 "parser.ml"
+# 4143 "parser.ml"
     )
 
-let _menhir_action_194 =
+let _menhir_action_196 =
   fun ds ->
     (
 # 398 "parser.mly"
                         ( ds )
-# 4122 "parser.ml"
+# 4151 "parser.ml"
      : 
 # 210 "parser.mly"
       (Ast.def list)
-# 4126 "parser.ml"
+# 4155 "parser.ml"
     )
 
-let _menhir_action_195 =
+let _menhir_action_197 =
   fun f t ->
     (
 # 438 "parser.mly"
                          ( (false, f, t) )
-# 4134 "parser.ml"
+# 4163 "parser.ml"
      : 
 # 260 "parser.mly"
       (bool * string * Ast.typ)
-# 4138 "parser.ml"
+# 4167 "parser.ml"
     )
 
-let _menhir_action_196 =
+let _menhir_action_198 =
   fun f t ->
     (
 # 439 "parser.mly"
                                  ( (true, f, t) )
-# 4146 "parser.ml"
+# 4175 "parser.ml"
      : 
 # 260 "parser.mly"
       (bool * string * Ast.typ)
-# 4150 "parser.ml"
+# 4179 "parser.ml"
     )
 
-let _menhir_action_197 =
+let _menhir_action_199 =
   fun f ->
     (
 # 433 "parser.mly"
                           ( [f] )
-# 4158 "parser.ml"
+# 4187 "parser.ml"
      : 
 # 259 "parser.mly"
       ((bool * string * Ast.typ) list)
-# 4162 "parser.ml"
+# 4191 "parser.ml"
     )
 
-let _menhir_action_198 =
+let _menhir_action_200 =
   fun f ->
     (
 # 434 "parser.mly"
                                     ( [f] )
-# 4170 "parser.ml"
+# 4199 "parser.ml"
      : 
 # 259 "parser.mly"
       ((bool * string * Ast.typ) list)
-# 4174 "parser.ml"
+# 4203 "parser.ml"
     )
 
-let _menhir_action_199 =
+let _menhir_action_201 =
   fun f rest ->
     (
 # 435 "parser.mly"
                                                               ( f :: rest )
-# 4182 "parser.ml"
+# 4211 "parser.ml"
      : 
 # 259 "parser.mly"
       ((bool * string * Ast.typ) list)
-# 4186 "parser.ml"
+# 4215 "parser.ml"
     )
 
-let _menhir_action_200 =
+let _menhir_action_202 =
   fun e f ->
     (
 # 755 "parser.mly"
                           ( (f, e) )
-# 4194 "parser.ml"
+# 4223 "parser.ml"
      : 
 # 220 "parser.mly"
       (string * Ast.expr)
-# 4198 "parser.ml"
-    )
-
-let _menhir_action_201 =
-  fun f ->
-    (
-# 756 "parser.mly"
-           ( (f, Var f) )
-# 4206 "parser.ml"
-     : 
-# 220 "parser.mly"
-      (string * Ast.expr)
-# 4210 "parser.ml"
-    )
-
-let _menhir_action_202 =
-  fun f ->
-    (
-# 759 "parser.mly"
-                          ( [f] )
-# 4218 "parser.ml"
-     : 
-# 261 "parser.mly"
-      ((string * Ast.expr) list)
-# 4222 "parser.ml"
+# 4227 "parser.ml"
     )
 
 let _menhir_action_203 =
   fun f ->
     (
-# 760 "parser.mly"
-                                    ( [f] )
-# 4230 "parser.ml"
+# 756 "parser.mly"
+           ( (f, Var f) )
+# 4235 "parser.ml"
      : 
-# 261 "parser.mly"
-      ((string * Ast.expr) list)
-# 4234 "parser.ml"
+# 220 "parser.mly"
+      (string * Ast.expr)
+# 4239 "parser.ml"
     )
 
 let _menhir_action_204 =
+  fun f ->
+    (
+# 759 "parser.mly"
+                          ( [f] )
+# 4247 "parser.ml"
+     : 
+# 261 "parser.mly"
+      ((string * Ast.expr) list)
+# 4251 "parser.ml"
+    )
+
+let _menhir_action_205 =
+  fun f ->
+    (
+# 760 "parser.mly"
+                                    ( [f] )
+# 4259 "parser.ml"
+     : 
+# 261 "parser.mly"
+      ((string * Ast.expr) list)
+# 4263 "parser.ml"
+    )
+
+let _menhir_action_206 =
   fun f rest ->
     (
 # 761 "parser.mly"
                                                               ( f :: rest )
-# 4242 "parser.ml"
+# 4271 "parser.ml"
      : 
 # 261 "parser.mly"
       ((string * Ast.expr) list)
-# 4246 "parser.ml"
+# 4275 "parser.ml"
     )
 
-let _menhir_action_205 =
+let _menhir_action_207 =
   fun f p ->
     (
 # 764 "parser.mly"
                              ( (f, p) )
-# 4254 "parser.ml"
+# 4283 "parser.ml"
      : 
 # 221 "parser.mly"
       (string * Ast.pattern)
-# 4258 "parser.ml"
-    )
-
-let _menhir_action_206 =
-  fun f ->
-    (
-# 765 "parser.mly"
-           ( (f, if f = "_" then PWild else PVar f) )
-# 4266 "parser.ml"
-     : 
-# 221 "parser.mly"
-      (string * Ast.pattern)
-# 4270 "parser.ml"
-    )
-
-let _menhir_action_207 =
-  fun f ->
-    (
-# 768 "parser.mly"
-                         ( [f] )
-# 4278 "parser.ml"
-     : 
-# 262 "parser.mly"
-      ((string * Ast.pattern) list)
-# 4282 "parser.ml"
+# 4287 "parser.ml"
     )
 
 let _menhir_action_208 =
   fun f ->
     (
-# 769 "parser.mly"
-                                   ( [f] )
-# 4290 "parser.ml"
+# 765 "parser.mly"
+           ( (f, if f = "_" then PWild else PVar f) )
+# 4295 "parser.ml"
      : 
-# 262 "parser.mly"
-      ((string * Ast.pattern) list)
-# 4294 "parser.ml"
+# 221 "parser.mly"
+      (string * Ast.pattern)
+# 4299 "parser.ml"
     )
 
 let _menhir_action_209 =
+  fun f ->
+    (
+# 768 "parser.mly"
+                         ( [f] )
+# 4307 "parser.ml"
+     : 
+# 262 "parser.mly"
+      ((string * Ast.pattern) list)
+# 4311 "parser.ml"
+    )
+
+let _menhir_action_210 =
+  fun f ->
+    (
+# 769 "parser.mly"
+                                   ( [f] )
+# 4319 "parser.ml"
+     : 
+# 262 "parser.mly"
+      ((string * Ast.pattern) list)
+# 4323 "parser.ml"
+    )
+
+let _menhir_action_211 =
   fun f rest ->
     (
 # 770 "parser.mly"
                                                             ( field_pats f rest )
-# 4302 "parser.ml"
+# 4331 "parser.ml"
      : 
 # 262 "parser.mly"
       ((string * Ast.pattern) list)
-# 4306 "parser.ml"
-    )
-
-let _menhir_action_210 =
-  fun e ->
-    (
-# 360 "parser.mly"
-                       ( e )
-# 4314 "parser.ml"
-     : 
-# 216 "parser.mly"
-      (Ast.expr)
-# 4318 "parser.ml"
-    )
-
-let _menhir_action_211 =
-  fun _startpos__1_ e es ->
-    let _startpos = _startpos__1_ in
-    (
-# 361 "parser.mly"
-                                                ( at _startpos (Tuple (e :: es)) )
-# 4327 "parser.ml"
-     : 
-# 216 "parser.mly"
-      (Ast.expr)
-# 4331 "parser.ml"
+# 4335 "parser.ml"
     )
 
 let _menhir_action_212 =
   fun e ->
     (
-# 543 "parser.mly"
-                              ( e )
-# 4339 "parser.ml"
-     : 
-# 237 "parser.mly"
-      (Ast.expr)
+# 360 "parser.mly"
+                       ( e )
 # 4343 "parser.ml"
+     : 
+# 216 "parser.mly"
+      (Ast.expr)
+# 4347 "parser.ml"
     )
 
 let _menhir_action_213 =
+  fun _startpos__1_ e es ->
+    let _startpos = _startpos__1_ in
+    (
+# 361 "parser.mly"
+                                                ( at _startpos (Tuple (e :: es)) )
+# 4356 "parser.ml"
+     : 
+# 216 "parser.mly"
+      (Ast.expr)
+# 4360 "parser.ml"
+    )
+
+let _menhir_action_214 =
+  fun e ->
+    (
+# 543 "parser.mly"
+                              ( e )
+# 4368 "parser.ml"
+     : 
+# 237 "parser.mly"
+      (Ast.expr)
+# 4372 "parser.ml"
+    )
+
+let _menhir_action_215 =
   fun e ->
     (
 # 544 "parser.mly"
                                         ( e )
-# 4351 "parser.ml"
+# 4380 "parser.ml"
      : 
 # 237 "parser.mly"
       (Ast.expr)
-# 4355 "parser.ml"
+# 4384 "parser.ml"
     )
 
-let _menhir_action_214 =
+let _menhir_action_216 =
   fun e1 e2 ->
     (
 # 545 "parser.mly"
                                       ( Seq(e1, e2) )
-# 4363 "parser.ml"
+# 4392 "parser.ml"
      : 
 # 237 "parser.mly"
       (Ast.expr)
-# 4367 "parser.ml"
+# 4396 "parser.ml"
     )
 
-let _menhir_action_215 =
+let _menhir_action_217 =
   fun i ->
     (
 # 549 "parser.mly"
             ( Int i )
-# 4375 "parser.ml"
+# 4404 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4379 "parser.ml"
+# 4408 "parser.ml"
     )
 
-let _menhir_action_216 =
+let _menhir_action_218 =
   fun f ->
     (
 # 550 "parser.mly"
               ( Float f )
-# 4387 "parser.ml"
+# 4416 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4391 "parser.ml"
+# 4420 "parser.ml"
     )
 
-let _menhir_action_217 =
+let _menhir_action_219 =
   fun () ->
     (
 # 551 "parser.mly"
          ( Bool true )
-# 4399 "parser.ml"
+# 4428 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4403 "parser.ml"
+# 4432 "parser.ml"
     )
 
-let _menhir_action_218 =
+let _menhir_action_220 =
   fun () ->
     (
 # 552 "parser.mly"
           ( Bool false )
-# 4411 "parser.ml"
+# 4440 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4415 "parser.ml"
+# 4444 "parser.ml"
     )
 
-let _menhir_action_219 =
+let _menhir_action_221 =
   fun s ->
     (
 # 553 "parser.mly"
                ( Str s )
-# 4423 "parser.ml"
+# 4452 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4427 "parser.ml"
+# 4456 "parser.ml"
     )
 
-let _menhir_action_220 =
+let _menhir_action_222 =
   fun id ->
     (
 # 554 "parser.mly"
             ( Var id )
-# 4435 "parser.ml"
+# 4464 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4439 "parser.ml"
+# 4468 "parser.ml"
     )
 
-let _menhir_action_221 =
+let _menhir_action_223 =
   fun () ->
     (
 # 555 "parser.mly"
                   ( Unit )
-# 4447 "parser.ml"
+# 4476 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4451 "parser.ml"
+# 4480 "parser.ml"
     )
 
-let _menhir_action_222 =
+let _menhir_action_224 =
   fun _startpos__1_ op ->
     let _startpos = _startpos__1_ in
     (
 # 556 "parser.mly"
                                 ( at _startpos (Sugar (Operator op)) )
-# 4460 "parser.ml"
+# 4489 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4464 "parser.ml"
+# 4493 "parser.ml"
     )
 
-let _menhir_action_223 =
+let _menhir_action_225 =
   fun e ->
     (
 # 557 "parser.mly"
                                ( e )
-# 4472 "parser.ml"
+# 4501 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4476 "parser.ml"
+# 4505 "parser.ml"
     )
 
-let _menhir_action_224 =
+let _menhir_action_226 =
   fun _startpos__1_ e t ->
     let _startpos = _startpos__1_ in
     (
 # 558 "parser.mly"
                                              ( at _startpos (Annot (e, t)) )
-# 4485 "parser.ml"
+# 4514 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4489 "parser.ml"
+# 4518 "parser.ml"
     )
 
-let _menhir_action_225 =
+let _menhir_action_227 =
   fun _startpos__1_ e rest ->
     let _startpos = _startpos__1_ in
     (
 # 559 "parser.mly"
                                                           ( at _startpos (Tuple (e :: rest)) )
-# 4498 "parser.ml"
+# 4527 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4502 "parser.ml"
+# 4531 "parser.ml"
     )
 
-let _menhir_action_226 =
+let _menhir_action_228 =
   fun _startpos__1_ e rest t ->
     let _startpos = _startpos__1_ in
     (
 # 561 "parser.mly"
     ( at _startpos (Annot (at _startpos (Tuple (e :: rest)), t)) )
-# 4511 "parser.ml"
+# 4540 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4515 "parser.ml"
+# 4544 "parser.ml"
     )
 
-let _menhir_action_227 =
+let _menhir_action_229 =
   fun e ->
     (
 # 563 "parser.mly"
                            ( e )
-# 4523 "parser.ml"
+# 4552 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4527 "parser.ml"
+# 4556 "parser.ml"
     )
 
-let _menhir_action_228 =
+let _menhir_action_230 =
   fun () ->
     (
 # 564 "parser.mly"
               ( Unit )
-# 4535 "parser.ml"
+# 4564 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4539 "parser.ml"
+# 4568 "parser.ml"
     )
 
-let _menhir_action_229 =
+let _menhir_action_231 =
   fun _startpos__1_ fields ->
     let _startpos = _startpos__1_ in
     (
 # 566 "parser.mly"
                                               ( at _startpos (Record fields) )
-# 4548 "parser.ml"
+# 4577 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4552 "parser.ml"
+# 4581 "parser.ml"
     )
 
-let _menhir_action_230 =
+let _menhir_action_232 =
   fun _startpos__1_ e fields ->
     let _startpos = _startpos__1_ in
     (
 # 568 "parser.mly"
     ( at _startpos (Sugar (Update(e, fields))) )
-# 4561 "parser.ml"
+# 4590 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4565 "parser.ml"
+# 4594 "parser.ml"
     )
 
-let _menhir_action_231 =
+let _menhir_action_233 =
   fun _startpos_field_ e field ->
     (
 # 569 "parser.mly"
                               ( at _startpos_field_ (Field(e, field)) )
-# 4573 "parser.ml"
+# 4602 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4577 "parser.ml"
+# 4606 "parser.ml"
     )
 
-let _menhir_action_232 =
+let _menhir_action_234 =
   fun _startpos__1_ e ->
     let _startpos = _startpos__1_ in
     (
 # 570 "parser.mly"
                                ( at _startpos (Deref e) )
-# 4586 "parser.ml"
+# 4615 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4590 "parser.ml"
+# 4619 "parser.ml"
     )
 
-let _menhir_action_233 =
+let _menhir_action_235 =
   fun _startpos__1_ e ->
     let _startpos = _startpos__1_ in
     (
 # 572 "parser.mly"
                                          ( at _startpos (BinOp(FSub, Float 0.0, e)) )
-# 4599 "parser.ml"
-     : 
-# 222 "parser.mly"
-      (Ast.expr)
-# 4603 "parser.ml"
-    )
-
-let _menhir_action_234 =
-  fun _startpos__1_ elems ->
-    let _startpos = _startpos__1_ in
-    (
-# 573 "parser.mly"
-                                     ( at _startpos (Array elems) )
-# 4612 "parser.ml"
-     : 
-# 222 "parser.mly"
-      (Ast.expr)
-# 4616 "parser.ml"
-    )
-
-let _menhir_action_235 =
-  fun () ->
-    (
-# 574 "parser.mly"
-                  ( Nil )
-# 4624 "parser.ml"
-     : 
-# 222 "parser.mly"
-      (Ast.expr)
 # 4628 "parser.ml"
+     : 
+# 222 "parser.mly"
+      (Ast.expr)
+# 4632 "parser.ml"
     )
 
 let _menhir_action_236 =
   fun _startpos__1_ elems ->
     let _startpos = _startpos__1_ in
     (
-# 576 "parser.mly"
-      ( at _startpos (List.fold_right (fun h t -> Cons(h, t)) elems Nil) )
-# 4637 "parser.ml"
+# 573 "parser.mly"
+                                     ( at _startpos (Array elems) )
+# 4641 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4641 "parser.ml"
+# 4645 "parser.ml"
     )
 
 let _menhir_action_237 =
+  fun () ->
+    (
+# 574 "parser.mly"
+                  ( Nil )
+# 4653 "parser.ml"
+     : 
+# 222 "parser.mly"
+      (Ast.expr)
+# 4657 "parser.ml"
+    )
+
+let _menhir_action_238 =
+  fun _startpos__1_ elems ->
+    let _startpos = _startpos__1_ in
+    (
+# 576 "parser.mly"
+      ( at _startpos (List.fold_right (fun h t -> Cons(h, t)) elems Nil) )
+# 4666 "parser.ml"
+     : 
+# 222 "parser.mly"
+      (Ast.expr)
+# 4670 "parser.ml"
+    )
+
+let _menhir_action_239 =
   fun _startpos__2_ e i ->
     (
 # 577 "parser.mly"
                                               ( at _startpos__2_ (Index1(e, i)) )
-# 4649 "parser.ml"
+# 4678 "parser.ml"
      : 
 # 222 "parser.mly"
       (Ast.expr)
-# 4653 "parser.ml"
-    )
-
-let _menhir_action_238 =
-  fun t ->
-    (
-# 499 "parser.mly"
-                 ( [t] )
-# 4661 "parser.ml"
-     : 
-# 241 "parser.mly"
-      (Ast.typ list)
-# 4665 "parser.ml"
-    )
-
-let _menhir_action_239 =
-  fun rest t ->
-    (
-# 500 "parser.mly"
-                                            ( t :: rest )
-# 4673 "parser.ml"
-     : 
-# 241 "parser.mly"
-      (Ast.typ list)
-# 4677 "parser.ml"
+# 4682 "parser.ml"
     )
 
 let _menhir_action_240 =
   fun t ->
     (
-# 474 "parser.mly"
-               ( match t with ([], t) -> t | (ps, ret) -> fun_typ ps ret )
-# 4685 "parser.ml"
+# 499 "parser.mly"
+                 ( [t] )
+# 4690 "parser.ml"
      : 
-# 239 "parser.mly"
-      (Ast.typ)
-# 4689 "parser.ml"
+# 241 "parser.mly"
+      (Ast.typ list)
+# 4694 "parser.ml"
     )
 
 let _menhir_action_241 =
-  fun name ->
+  fun rest t ->
     (
-# 503 "parser.mly"
-              ( TAdt (name, []) )
-# 4697 "parser.ml"
+# 500 "parser.mly"
+                                            ( t :: rest )
+# 4702 "parser.ml"
      : 
-# 240 "parser.mly"
-      (Ast.typ)
-# 4701 "parser.ml"
+# 241 "parser.mly"
+      (Ast.typ list)
+# 4706 "parser.ml"
     )
 
 let _menhir_action_242 =
   fun t ->
     (
-# 504 "parser.mly"
-                       ( t )
-# 4709 "parser.ml"
+# 474 "parser.mly"
+               ( match t with ([], t) -> t | (ps, ret) -> fun_typ ps ret )
+# 4714 "parser.ml"
      : 
-# 240 "parser.mly"
+# 239 "parser.mly"
       (Ast.typ)
-# 4713 "parser.ml"
+# 4718 "parser.ml"
     )
 
 let _menhir_action_243 =
-  fun () ->
+  fun name ->
     (
-# 507 "parser.mly"
-          ( TInt )
-# 4721 "parser.ml"
+# 503 "parser.mly"
+              ( TAdt (name, []) )
+# 4726 "parser.ml"
      : 
-# 229 "parser.mly"
+# 240 "parser.mly"
       (Ast.typ)
-# 4725 "parser.ml"
+# 4730 "parser.ml"
     )
 
 let _menhir_action_244 =
-  fun () ->
+  fun t ->
     (
-# 508 "parser.mly"
-            ( TFloat )
-# 4733 "parser.ml"
+# 504 "parser.mly"
+                       ( t )
+# 4738 "parser.ml"
      : 
-# 229 "parser.mly"
+# 240 "parser.mly"
       (Ast.typ)
-# 4737 "parser.ml"
+# 4742 "parser.ml"
     )
 
 let _menhir_action_245 =
   fun () ->
     (
-# 509 "parser.mly"
-           ( TBool )
-# 4745 "parser.ml"
+# 507 "parser.mly"
+          ( TInt )
+# 4750 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4749 "parser.ml"
+# 4754 "parser.ml"
     )
 
 let _menhir_action_246 =
   fun () ->
     (
-# 510 "parser.mly"
-           ( TUnit )
-# 4757 "parser.ml"
+# 508 "parser.mly"
+            ( TFloat )
+# 4762 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4761 "parser.ml"
+# 4766 "parser.ml"
     )
 
 let _menhir_action_247 =
   fun () ->
     (
-# 511 "parser.mly"
-          ( TSelector )
-# 4769 "parser.ml"
+# 509 "parser.mly"
+           ( TBool )
+# 4774 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4773 "parser.ml"
+# 4778 "parser.ml"
     )
 
 let _menhir_action_248 =
   fun () ->
     (
-# 512 "parser.mly"
-          ( TPos )
-# 4781 "parser.ml"
+# 510 "parser.mly"
+           ( TUnit )
+# 4786 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4785 "parser.ml"
+# 4790 "parser.ml"
     )
 
 let _menhir_action_249 =
+  fun () ->
+    (
+# 511 "parser.mly"
+          ( TSelector )
+# 4798 "parser.ml"
+     : 
+# 229 "parser.mly"
+      (Ast.typ)
+# 4802 "parser.ml"
+    )
+
+let _menhir_action_250 =
+  fun () ->
+    (
+# 512 "parser.mly"
+          ( TPos )
+# 4810 "parser.ml"
+     : 
+# 229 "parser.mly"
+      (Ast.typ)
+# 4814 "parser.ml"
+    )
+
+let _menhir_action_251 =
   fun n ->
     (
 # 513 "parser.mly"
                                             ( TArrStatic(TInt, n) )
-# 4793 "parser.ml"
+# 4822 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4797 "parser.ml"
+# 4826 "parser.ml"
     )
 
-let _menhir_action_250 =
+let _menhir_action_252 =
   fun n ->
     (
 # 514 "parser.mly"
                                               ( TArrStatic(TFloat, n) )
-# 4805 "parser.ml"
+# 4834 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4809 "parser.ml"
+# 4838 "parser.ml"
     )
 
-let _menhir_action_251 =
+let _menhir_action_253 =
   fun m n ->
     (
 # 515 "parser.mly"
                                                           ( TMat(TInt, m, n) )
-# 4817 "parser.ml"
+# 4846 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4821 "parser.ml"
+# 4850 "parser.ml"
     )
 
-let _menhir_action_252 =
+let _menhir_action_254 =
   fun m n ->
     (
 # 516 "parser.mly"
                                                             ( TMat(TFloat, m, n) )
-# 4829 "parser.ml"
+# 4858 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4833 "parser.ml"
+# 4862 "parser.ml"
     )
 
-let _menhir_action_253 =
+let _menhir_action_255 =
   fun () ->
     (
 # 517 "parser.mly"
            ( TList TInt )
-# 4841 "parser.ml"
+# 4870 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4845 "parser.ml"
+# 4874 "parser.ml"
     )
 
-let _menhir_action_254 =
+let _menhir_action_256 =
   fun t ->
     (
 # 519 "parser.mly"
     ( TRef t )
-# 4853 "parser.ml"
+# 4882 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4857 "parser.ml"
+# 4886 "parser.ml"
     )
 
-let _menhir_action_255 =
+let _menhir_action_257 =
   fun _startpos__1_ ->
     let _startpos = _startpos__1_ in
     (
 # 520 "parser.mly"
               ( error_at _startpos "write `int ref` instead of `ref int`" )
-# 4866 "parser.ml"
+# 4895 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4870 "parser.ml"
+# 4899 "parser.ml"
     )
 
-let _menhir_action_256 =
+let _menhir_action_258 =
   fun _startpos__1_ ->
     let _startpos = _startpos__1_ in
     (
 # 521 "parser.mly"
                ( error_at _startpos "write `bool ref` instead of `ref bool`" )
-# 4879 "parser.ml"
+# 4908 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4883 "parser.ml"
+# 4912 "parser.ml"
     )
 
-let _menhir_action_257 =
+let _menhir_action_259 =
   fun t ->
     (
 # 522 "parser.mly"
                           ( t )
-# 4891 "parser.ml"
+# 4920 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4895 "parser.ml"
+# 4924 "parser.ml"
     )
 
-let _menhir_action_258 =
+let _menhir_action_260 =
   fun name t ->
     (
 # 526 "parser.mly"
                            ( TAdt (name, [t]) )
-# 4903 "parser.ml"
+# 4932 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4907 "parser.ml"
+# 4936 "parser.ml"
     )
 
-let _menhir_action_259 =
+let _menhir_action_261 =
   fun name rest t ->
     (
 # 531 "parser.mly"
       ( TAdt (name, t :: rest) )
-# 4915 "parser.ml"
+# 4944 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4919 "parser.ml"
+# 4948 "parser.ml"
     )
 
-let _menhir_action_260 =
+let _menhir_action_262 =
   fun t ->
     (
 # 535 "parser.mly"
                         ( TList t )
-# 4927 "parser.ml"
+# 4956 "parser.ml"
      : 
 # 229 "parser.mly"
       (Ast.typ)
-# 4931 "parser.ml"
-    )
-
-let _menhir_action_261 =
-  fun t ->
-    (
-# 536 "parser.mly"
-                         ( TArray t )
-# 4939 "parser.ml"
-     : 
-# 229 "parser.mly"
-      (Ast.typ)
-# 4943 "parser.ml"
-    )
-
-let _menhir_action_262 =
-  fun v ->
-    (
-# 540 "parser.mly"
-              ( TParam (strip_tyvar v) )
-# 4951 "parser.ml"
-     : 
-# 229 "parser.mly"
-      (Ast.typ)
-# 4955 "parser.ml"
+# 4960 "parser.ml"
     )
 
 let _menhir_action_263 =
   fun t ->
     (
-# 490 "parser.mly"
-            ( [t] )
-# 4963 "parser.ml"
+# 536 "parser.mly"
+                         ( TArray t )
+# 4968 "parser.ml"
      : 
-# 242 "parser.mly"
-      (Ast.typ list)
-# 4967 "parser.ml"
+# 229 "parser.mly"
+      (Ast.typ)
+# 4972 "parser.ml"
     )
 
 let _menhir_action_264 =
+  fun v ->
+    (
+# 540 "parser.mly"
+              ( TParam (strip_tyvar v) )
+# 4980 "parser.ml"
+     : 
+# 229 "parser.mly"
+      (Ast.typ)
+# 4984 "parser.ml"
+    )
+
+let _menhir_action_265 =
+  fun t ->
+    (
+# 490 "parser.mly"
+            ( [t] )
+# 4992 "parser.ml"
+     : 
+# 242 "parser.mly"
+      (Ast.typ list)
+# 4996 "parser.ml"
+    )
+
+let _menhir_action_266 =
   fun rest t ->
     (
 # 491 "parser.mly"
                                         ( t :: rest )
-# 4975 "parser.ml"
+# 5004 "parser.ml"
      : 
 # 242 "parser.mly"
       (Ast.typ list)
-# 4979 "parser.ml"
-    )
-
-let _menhir_action_265 =
-  fun ctors name ->
-    let _4 = 
-# 442 "parser.mly"
-    ( () )
-# 4987 "parser.ml"
-     in
-    let ps = 
-# 419 "parser.mly"
-    ( [] )
-# 4992 "parser.ml"
-     in
-    (
-# 406 "parser.mly"
-    ( type_decl name ps ctors )
-# 4997 "parser.ml"
-     : 
-# 226 "parser.mly"
-      (Ast.def)
-# 5001 "parser.ml"
-    )
-
-let _menhir_action_266 =
-  fun ctors name ->
-    let _4 = 
-# 443 "parser.mly"
-        ( () )
-# 5009 "parser.ml"
-     in
-    let ps = 
-# 419 "parser.mly"
-    ( [] )
-# 5014 "parser.ml"
-     in
-    (
-# 406 "parser.mly"
-    ( type_decl name ps ctors )
-# 5019 "parser.ml"
-     : 
-# 226 "parser.mly"
-      (Ast.def)
-# 5023 "parser.ml"
+# 5008 "parser.ml"
     )
 
 let _menhir_action_267 =
-  fun ctors name tv ->
+  fun ctors name ->
     let _4 = 
 # 442 "parser.mly"
     ( () )
-# 5031 "parser.ml"
+# 5016 "parser.ml"
      in
     let ps = 
-# 420 "parser.mly"
-               ( [strip_tyvar tv] )
-# 5036 "parser.ml"
+# 419 "parser.mly"
+    ( [] )
+# 5021 "parser.ml"
      in
     (
 # 406 "parser.mly"
     ( type_decl name ps ctors )
-# 5041 "parser.ml"
+# 5026 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5045 "parser.ml"
+# 5030 "parser.ml"
     )
 
 let _menhir_action_268 =
-  fun ctors name tv ->
+  fun ctors name ->
     let _4 = 
 # 443 "parser.mly"
         ( () )
-# 5053 "parser.ml"
+# 5038 "parser.ml"
+     in
+    let ps = 
+# 419 "parser.mly"
+    ( [] )
+# 5043 "parser.ml"
+     in
+    (
+# 406 "parser.mly"
+    ( type_decl name ps ctors )
+# 5048 "parser.ml"
+     : 
+# 226 "parser.mly"
+      (Ast.def)
+# 5052 "parser.ml"
+    )
+
+let _menhir_action_269 =
+  fun ctors name tv ->
+    let _4 = 
+# 442 "parser.mly"
+    ( () )
+# 5060 "parser.ml"
      in
     let ps = 
 # 420 "parser.mly"
                ( [strip_tyvar tv] )
-# 5058 "parser.ml"
+# 5065 "parser.ml"
      in
     (
 # 406 "parser.mly"
     ( type_decl name ps ctors )
-# 5063 "parser.ml"
+# 5070 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5067 "parser.ml"
+# 5074 "parser.ml"
     )
 
-let _menhir_action_269 =
+let _menhir_action_270 =
+  fun ctors name tv ->
+    let _4 = 
+# 443 "parser.mly"
+        ( () )
+# 5082 "parser.ml"
+     in
+    let ps = 
+# 420 "parser.mly"
+               ( [strip_tyvar tv] )
+# 5087 "parser.ml"
+     in
+    (
+# 406 "parser.mly"
+    ( type_decl name ps ctors )
+# 5092 "parser.ml"
+     : 
+# 226 "parser.mly"
+      (Ast.def)
+# 5096 "parser.ml"
+    )
+
+let _menhir_action_271 =
   fun ctors name tvs ->
     let _4 = 
 # 442 "parser.mly"
     ( () )
-# 5075 "parser.ml"
+# 5104 "parser.ml"
      in
     let ps = 
 # 421 "parser.mly"
                                          ( List.map strip_tyvar tvs )
-# 5080 "parser.ml"
+# 5109 "parser.ml"
      in
     (
 # 406 "parser.mly"
     ( type_decl name ps ctors )
-# 5085 "parser.ml"
+# 5114 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5089 "parser.ml"
+# 5118 "parser.ml"
     )
 
-let _menhir_action_270 =
+let _menhir_action_272 =
   fun ctors name tvs ->
     let _4 = 
 # 443 "parser.mly"
         ( () )
-# 5097 "parser.ml"
+# 5126 "parser.ml"
      in
     let ps = 
 # 421 "parser.mly"
                                          ( List.map strip_tyvar tvs )
-# 5102 "parser.ml"
+# 5131 "parser.ml"
      in
     (
 # 406 "parser.mly"
     ( type_decl name ps ctors )
-# 5107 "parser.ml"
+# 5136 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5111 "parser.ml"
+# 5140 "parser.ml"
     )
 
-let _menhir_action_271 =
+let _menhir_action_273 =
   fun name t ->
     let ps = 
 # 419 "parser.mly"
     ( [] )
-# 5119 "parser.ml"
+# 5148 "parser.ml"
      in
     (
 # 408 "parser.mly"
     ( TypeAlias (name, ps, t) )
-# 5124 "parser.ml"
+# 5153 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5128 "parser.ml"
+# 5157 "parser.ml"
     )
 
-let _menhir_action_272 =
+let _menhir_action_274 =
   fun name t tv ->
     let ps = 
 # 420 "parser.mly"
                ( [strip_tyvar tv] )
-# 5136 "parser.ml"
+# 5165 "parser.ml"
      in
     (
 # 408 "parser.mly"
     ( TypeAlias (name, ps, t) )
-# 5141 "parser.ml"
+# 5170 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5145 "parser.ml"
+# 5174 "parser.ml"
     )
 
-let _menhir_action_273 =
+let _menhir_action_275 =
   fun name t tvs ->
     let ps = 
 # 421 "parser.mly"
                                          ( List.map strip_tyvar tvs )
-# 5153 "parser.ml"
+# 5182 "parser.ml"
      in
     (
 # 408 "parser.mly"
     ( TypeAlias (name, ps, t) )
-# 5158 "parser.ml"
+# 5187 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5162 "parser.ml"
+# 5191 "parser.ml"
     )
 
-let _menhir_action_274 =
+let _menhir_action_276 =
   fun fields name ->
     let ps = 
 # 419 "parser.mly"
     ( [] )
-# 5170 "parser.ml"
+# 5199 "parser.ml"
      in
     (
 # 412 "parser.mly"
     ( List.iter (fun (m, f, _) ->
         if m then mutable_fields := (name, f) :: !mutable_fields) fields;
       RecordDecl (name, ps, List.map (fun (_, f, t) -> (f, t)) fields) )
-# 5177 "parser.ml"
+# 5206 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5181 "parser.ml"
+# 5210 "parser.ml"
     )
 
-let _menhir_action_275 =
+let _menhir_action_277 =
   fun fields name tv ->
     let ps = 
 # 420 "parser.mly"
                ( [strip_tyvar tv] )
-# 5189 "parser.ml"
+# 5218 "parser.ml"
      in
     (
 # 412 "parser.mly"
     ( List.iter (fun (m, f, _) ->
         if m then mutable_fields := (name, f) :: !mutable_fields) fields;
       RecordDecl (name, ps, List.map (fun (_, f, t) -> (f, t)) fields) )
-# 5196 "parser.ml"
+# 5225 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5200 "parser.ml"
+# 5229 "parser.ml"
     )
 
-let _menhir_action_276 =
+let _menhir_action_278 =
   fun fields name tvs ->
     let ps = 
 # 421 "parser.mly"
                                          ( List.map strip_tyvar tvs )
-# 5208 "parser.ml"
+# 5237 "parser.ml"
      in
     (
 # 412 "parser.mly"
     ( List.iter (fun (m, f, _) ->
         if m then mutable_fields := (name, f) :: !mutable_fields) fields;
       RecordDecl (name, ps, List.map (fun (_, f, t) -> (f, t)) fields) )
-# 5215 "parser.ml"
+# 5244 "parser.ml"
      : 
 # 226 "parser.mly"
       (Ast.def)
-# 5219 "parser.ml"
+# 5248 "parser.ml"
     )
 
-let _menhir_action_277 =
+let _menhir_action_279 =
   fun d ->
     (
 # 401 "parser.mly"
                      ( [d] )
-# 5227 "parser.ml"
+# 5256 "parser.ml"
      : 
 # 227 "parser.mly"
       (Ast.def list)
-# 5231 "parser.ml"
+# 5260 "parser.ml"
     )
 
-let _menhir_action_278 =
+let _menhir_action_280 =
   fun d rest ->
     (
 # 402 "parser.mly"
                                                 ( d :: rest )
-# 5239 "parser.ml"
+# 5268 "parser.ml"
      : 
 # 227 "parser.mly"
       (Ast.def list)
-# 5243 "parser.ml"
+# 5272 "parser.ml"
     )
 
-let _menhir_action_279 =
+let _menhir_action_281 =
   fun tv ->
     (
 # 495 "parser.mly"
                ( [tv] )
-# 5251 "parser.ml"
+# 5280 "parser.ml"
      : 
 # 243 "parser.mly"
       (string list)
-# 5255 "parser.ml"
+# 5284 "parser.ml"
     )
 
-let _menhir_action_280 =
+let _menhir_action_282 =
   fun rest tv ->
     (
 # 496 "parser.mly"
                                              ( tv :: rest )
-# 5263 "parser.ml"
+# 5292 "parser.ml"
      : 
 # 243 "parser.mly"
       (string list)
-# 5267 "parser.ml"
+# 5296 "parser.ml"
     )
 
-let _menhir_action_281 =
+let _menhir_action_283 =
   fun e ->
     (
 # 332 "parser.mly"
                        ( e )
-# 5275 "parser.ml"
+# 5304 "parser.ml"
      : 
 # 216 "parser.mly"
       (Ast.expr)
-# 5279 "parser.ml"
+# 5308 "parser.ml"
     )
 
-let _menhir_action_282 =
+let _menhir_action_284 =
   fun e t ->
     (
 # 333 "parser.mly"
                                      ( Annot (e, t) )
-# 5287 "parser.ml"
+# 5316 "parser.ml"
      : 
 # 216 "parser.mly"
       (Ast.expr)
-# 5291 "parser.ml"
+# 5320 "parser.ml"
     )
 
 let _menhir_print_token : token -> string =
@@ -5495,13 +5524,13 @@ include struct
   
   [@@@ocaml.warning "-4-37"]
   
-  let _menhir_run_546 : type  ttv_stack. ttv_stack -> _ -> _menhir_box_prog =
+  let _menhir_run_548 : type  ttv_stack. ttv_stack -> _ -> _menhir_box_prog =
     fun _menhir_stack _v ->
       let definitions = _v in
-      let _v = _menhir_action_192 definitions in
+      let _v = _menhir_action_194 definitions in
       MenhirBox_prog _v
   
-  let rec _menhir_run_550 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_definition -> _ -> _menhir_box_prog =
+  let rec _menhir_run_552 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_definition -> _ -> _menhir_box_prog =
     fun _menhir_stack _v ->
       let MenhirCell1_definition (_menhir_stack, _menhir_s, ds) = _menhir_stack in
       let rest = _v in
@@ -5512,9 +5541,9 @@ include struct
     fun _menhir_stack _v _menhir_s ->
       match _menhir_s with
       | MenhirState000 ->
-          _menhir_run_546 _menhir_stack _v
-      | MenhirState549 ->
-          _menhir_run_550 _menhir_stack _v
+          _menhir_run_548 _menhir_stack _v
+      | MenhirState551 ->
+          _menhir_run_552 _menhir_stack _v
       | _ ->
           _menhir_fail ()
   
@@ -5536,18 +5565,18 @@ include struct
       let _menhir_stack = MenhirCell1_definition (_menhir_stack, _menhir_s, _v) in
       match (_tok : MenhirBasics.token) with
       | VAL ->
-          _menhir_run_001 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState549
+          _menhir_run_001 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState551
       | TYPE ->
-          _menhir_run_003 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState549
+          _menhir_run_003 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState551
       | PUB ->
-          _menhir_run_137 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState549
+          _menhir_run_137 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState551
       | LET ->
-          _menhir_run_138 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState549
+          _menhir_run_138 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState551
       | FUN ->
-          _menhir_run_542 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState549
+          _menhir_run_544 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState551
       | EOF ->
           let _v_0 = _menhir_action_121 () in
-          _menhir_run_550 _menhir_stack _v_0
+          _menhir_run_552 _menhir_stack _v_0
       | _ ->
           _eRR ()
   
@@ -5639,7 +5668,7 @@ include struct
   and _menhir_run_007 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_246 () in
+      let _v = _menhir_action_248 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_typ_atom_nonid : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -5685,11 +5714,11 @@ include struct
           _menhir_run_046 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState422 ->
           _menhir_run_046 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState507 ->
+      | MenhirState509 ->
           _menhir_run_046 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState516 ->
+      | MenhirState518 ->
           _menhir_run_046 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState528 ->
+      | MenhirState530 ->
           _menhir_run_046 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState006 ->
           _menhir_run_099 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
@@ -5703,7 +5732,7 @@ include struct
   and _menhir_run_046 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let t = _v in
-      let _v = _menhir_action_242 t in
+      let _v = _menhir_action_244 t in
       _menhir_goto_typ_atom _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_typ_atom : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -5745,11 +5774,11 @@ include struct
           _menhir_run_047 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState422 ->
           _menhir_run_047 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState507 ->
+      | MenhirState509 ->
           _menhir_run_047 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState516 ->
+      | MenhirState518 ->
           _menhir_run_047 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState528 ->
+      | MenhirState530 ->
           _menhir_run_047 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState088 ->
           _menhir_run_089 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
@@ -5816,7 +5845,7 @@ include struct
           _menhir_run_068 _menhir_stack _menhir_lexbuf _menhir_lexer _v_2
       | ANDKW | ARROW | COMMA | EOF | EQUAL | FUN | LET | PUB | RBRACE | RPAREN | SEMICOLON | TYPE | VAL ->
           let t = _v in
-          let _v = _menhir_action_238 t in
+          let _v = _menhir_action_240 t in
           _menhir_goto_star_typ_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -5825,26 +5854,26 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer ->
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_typ_atom (_menhir_stack, _menhir_s, t) = _menhir_stack in
-      let _v = _menhir_action_260 t in
+      let _v = _menhir_action_262 t in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_049 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_typ_atom -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer ->
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_typ_atom (_menhir_stack, _menhir_s, t) = _menhir_stack in
-      let _v = _menhir_action_261 t in
+      let _v = _menhir_action_263 t in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_008 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_247 () in
+      let _v = _menhir_action_249 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_009 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_248 () in
+      let _v = _menhir_action_250 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_010 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -5872,7 +5901,7 @@ include struct
                               | RBRACK ->
                                   let _tok = _menhir_lexer _menhir_lexbuf in
                                   let (n, m) = (_v_1, _v) in
-                                  let _v = _menhir_action_251 m n in
+                                  let _v = _menhir_action_253 m n in
                                   _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
                               | _ ->
                                   _eRR ())
@@ -5902,7 +5931,7 @@ include struct
                               | RBRACK ->
                                   let _tok = _menhir_lexer _menhir_lexbuf in
                                   let (n, m) = (_v_4, _v) in
-                                  let _v = _menhir_action_252 m n in
+                                  let _v = _menhir_action_254 m n in
                                   _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
                               | _ ->
                                   _eRR ())
@@ -5922,25 +5951,25 @@ include struct
   and _menhir_run_024 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_253 () in
+      let _v = _menhir_action_255 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_025 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_243 () in
+      let _v = _menhir_action_245 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_026 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_244 () in
+      let _v = _menhir_action_246 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_027 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
-      let _v = _menhir_action_245 () in
+      let _v = _menhir_action_247 () in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_028 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -5962,7 +5991,7 @@ include struct
                       | RBRACK ->
                           let _tok = _menhir_lexer _menhir_lexbuf in
                           let n = _v in
-                          let _v = _menhir_action_249 n in
+                          let _v = _menhir_action_251 n in
                           _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
                       | _ ->
                           _eRR ())
@@ -5982,7 +6011,7 @@ include struct
                       | RBRACK ->
                           let _tok = _menhir_lexer _menhir_lexbuf in
                           let n = _v in
-                          let _v = _menhir_action_250 n in
+                          let _v = _menhir_action_252 n in
                           _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
                       | _ ->
                           _eRR ())
@@ -5999,7 +6028,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
       let v = _v in
-      let _v = _menhir_action_262 v in
+      let _v = _menhir_action_264 v in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_039 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -6010,12 +6039,12 @@ include struct
       | T_INT ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _startpos__1_ = _startpos in
-          let _v = _menhir_action_255 _startpos__1_ in
+          let _v = _menhir_action_257 _startpos__1_ in
           _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | T_BOOL ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _startpos__1_ = _startpos in
-          let _v = _menhir_action_256 _startpos__1_ in
+          let _v = _menhir_action_258 _startpos__1_ in
           _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -6148,11 +6177,11 @@ include struct
           _menhir_run_063 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s _tok
       | MenhirState422 ->
           _menhir_run_063 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s _tok
-      | MenhirState507 ->
+      | MenhirState509 ->
           _menhir_run_063 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s _tok
-      | MenhirState516 ->
+      | MenhirState518 ->
           _menhir_run_063 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s _tok
-      | MenhirState528 ->
+      | MenhirState530 ->
           _menhir_run_063 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s _tok
       | MenhirState006 ->
           _menhir_run_106 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s _tok
@@ -6201,11 +6230,11 @@ include struct
           _menhir_run_065 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState422 ->
           _menhir_run_065 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState507 ->
+      | MenhirState509 ->
           _menhir_run_065 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState516 ->
+      | MenhirState518 ->
           _menhir_run_065 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState528 ->
+      | MenhirState530 ->
           _menhir_run_065 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState104 ->
           _menhir_run_105 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
@@ -6222,7 +6251,7 @@ include struct
   and _menhir_run_065 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let t = _v in
-      let _v = _menhir_action_240 t in
+      let _v = _menhir_action_242 t in
       _menhir_goto_typ _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_typ : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -6256,12 +6285,12 @@ include struct
           _menhir_run_409 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState422 ->
           _menhir_run_423 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState507 ->
-          _menhir_run_508 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
-      | MenhirState516 ->
-          _menhir_run_517 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
-      | MenhirState528 ->
-          _menhir_run_529 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+      | MenhirState509 ->
+          _menhir_run_510 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState518 ->
+          _menhir_run_519 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState530 ->
+          _menhir_run_531 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _menhir_fail ()
   
@@ -6311,14 +6340,14 @@ include struct
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_typ (_menhir_stack, _, t) = _menhir_stack in
       let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _) = _menhir_stack in
-      let _v = _menhir_action_257 t in
+      let _v = _menhir_action_259 t in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_045 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s ->
       let _tok = _menhir_lexer _menhir_lexbuf in
       let name = _v in
-      let _v = _menhir_action_241 name in
+      let _v = _menhir_action_243 name in
       _menhir_goto_typ_atom _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_058 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_typ as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -6359,7 +6388,7 @@ include struct
               _eRR ())
       | RPAREN ->
           let t = _v in
-          let _v = _menhir_action_263 t in
+          let _v = _menhir_action_265 t in
           _menhir_goto_typ_comma_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
       | _ ->
           _eRR ()
@@ -6393,14 +6422,14 @@ include struct
       let MenhirCell1_typ (_menhir_stack, _, t) = _menhir_stack in
       let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let name = _v in
-      let _v = _menhir_action_259 name rest t in
+      let _v = _menhir_action_261 name rest t in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_060 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_typ, _menhir_box_prog) _menhir_cell1_typ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v ->
       let MenhirCell1_typ (_menhir_stack, _menhir_s, t) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_264 rest t in
+      let _v = _menhir_action_266 rest t in
       _menhir_goto_typ_comma_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
   and _menhir_run_071 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_typ as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -6465,7 +6494,7 @@ include struct
       let MenhirCell0_ID (_menhir_stack, f, _) = _menhir_stack in
       let MenhirCell1_MUTABLE (_menhir_stack, _menhir_s) = _menhir_stack in
       let t = _v in
-      let _v = _menhir_action_196 f t in
+      let _v = _menhir_action_198 f t in
       _menhir_goto_record_field_decl _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_record_field_decl : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -6482,13 +6511,13 @@ include struct
               _menhir_run_079 _menhir_stack _menhir_lexbuf _menhir_lexer _v_0 MenhirState085
           | RBRACE ->
               let f = _v in
-              let _v = _menhir_action_198 f in
+              let _v = _menhir_action_200 f in
               _menhir_goto_record_field_decls _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
           | _ ->
               _eRR ())
       | RBRACE ->
           let f = _v in
-          let _v = _menhir_action_197 f in
+          let _v = _menhir_action_199 f in
           _menhir_goto_record_field_decls _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
       | _ ->
           _eRR ()
@@ -6603,7 +6632,7 @@ include struct
       let MenhirCell0_ID (_menhir_stack, name, _) = _menhir_stack in
       let MenhirCell1_TYVAR (_menhir_stack, _menhir_s, tv) = _menhir_stack in
       let fields = _v in
-      let _v = _menhir_action_275 fields name tv in
+      let _v = _menhir_action_277 fields name tv in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_type_binding : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -6624,7 +6653,7 @@ include struct
               _eRR ())
       | EOF | FUN | LET | PUB | TYPE | VAL ->
           let d = _v in
-          let _v = _menhir_action_277 d in
+          let _v = _menhir_action_279 d in
           _menhir_goto_type_bindings _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -6656,7 +6685,7 @@ include struct
               _eRR ())
       | RPAREN ->
           let tv = _v in
-          let _v = _menhir_action_279 tv in
+          let _v = _menhir_action_281 tv in
           _menhir_goto_tyvar_comma_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
       | _ ->
           _eRR ()
@@ -6675,7 +6704,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v ->
       let MenhirCell1_TYVAR (_menhir_stack, _menhir_s, tv) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_280 rest tv in
+      let _v = _menhir_action_282 rest tv in
       _menhir_goto_tyvar_comma_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
   and _menhir_run_113 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -6762,7 +6791,7 @@ include struct
           _menhir_goto_ctor _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | ARROW | ID _ | REF | TIMES | T_ARRAY | T_LIST ->
           let name = _v in
-          let _v = _menhir_action_241 name in
+          let _v = _menhir_action_243 name in
           _menhir_goto_typ_atom _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -6862,7 +6891,7 @@ include struct
       let MenhirCell0_ID (_menhir_stack, name, _) = _menhir_stack in
       let MenhirCell1_TYVAR (_menhir_stack, _menhir_s, tv) = _menhir_stack in
       let ctors = _v in
-      let _v = _menhir_action_268 ctors name tv in
+      let _v = _menhir_action_270 ctors name tv in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_098 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_ctor -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -6878,7 +6907,7 @@ include struct
       let MenhirCell0_ID (_menhir_stack, name, _) = _menhir_stack in
       let MenhirCell1_TYVAR (_menhir_stack, _menhir_s, tv) = _menhir_stack in
       let ctors = _v in
-      let _v = _menhir_action_267 ctors name tv in
+      let _v = _menhir_action_269 ctors name tv in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_121 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_tyvar_comma_list _menhir_cell0_ID _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_cell1_BAR -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -6889,7 +6918,7 @@ include struct
       let MenhirCell1_tyvar_comma_list (_menhir_stack, _, tvs) = _menhir_stack in
       let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let ctors = _v in
-      let _v = _menhir_action_270 ctors name tvs in
+      let _v = _menhir_action_272 ctors name tvs in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_122 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_tyvar_comma_list _menhir_cell0_ID _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -6899,7 +6928,7 @@ include struct
       let MenhirCell1_tyvar_comma_list (_menhir_stack, _, tvs) = _menhir_stack in
       let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let ctors = _v in
-      let _v = _menhir_action_269 ctors name tvs in
+      let _v = _menhir_action_271 ctors name tvs in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_130 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_cell1_BAR -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -6908,7 +6937,7 @@ include struct
       let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_ID (_menhir_stack, _menhir_s, name, _) = _menhir_stack in
       let ctors = _v in
-      let _v = _menhir_action_266 ctors name in
+      let _v = _menhir_action_268 ctors name in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_131 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_ID _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -6916,7 +6945,7 @@ include struct
       let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_ID (_menhir_stack, _menhir_s, name, _) = _menhir_stack in
       let ctors = _v in
-      let _v = _menhir_action_265 ctors name in
+      let _v = _menhir_action_267 ctors name in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_124 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -7004,14 +7033,14 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_type_binding (_menhir_stack, _menhir_s, d) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_278 d rest in
+      let _v = _menhir_action_280 d rest in
       _menhir_goto_type_bindings _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_086 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_record_field_decl -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v ->
       let MenhirCell1_record_field_decl (_menhir_stack, _menhir_s, f) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_199 f rest in
+      let _v = _menhir_action_201 f rest in
       _menhir_goto_record_field_decls _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
   and _menhir_run_118 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_tyvar_comma_list _menhir_cell0_ID _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_cell1_LBRACE -> _ -> _ -> _ -> _menhir_box_prog =
@@ -7023,7 +7052,7 @@ include struct
       let MenhirCell1_tyvar_comma_list (_menhir_stack, _, tvs) = _menhir_stack in
       let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let fields = _v in
-      let _v = _menhir_action_276 fields name tvs in
+      let _v = _menhir_action_278 fields name tvs in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_127 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_cell1_LBRACE -> _ -> _ -> _ -> _menhir_box_prog =
@@ -7033,14 +7062,14 @@ include struct
       let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_ID (_menhir_stack, _menhir_s, name, _) = _menhir_stack in
       let fields = _v in
-      let _v = _menhir_action_274 fields name in
+      let _v = _menhir_action_276 fields name in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_081 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_ID -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_ID (_menhir_stack, _menhir_s, f, _) = _menhir_stack in
       let t = _v in
-      let _v = _menhir_action_195 f t in
+      let _v = _menhir_action_197 f t in
       _menhir_goto_record_field_decl _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_189 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_full_pattern -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -7319,7 +7348,7 @@ include struct
               _eRR ())
       | RBRACE | SEMICOLON ->
           let f = _v in
-          let _v = _menhir_action_206 f in
+          let _v = _menhir_action_208 f in
           _menhir_goto_record_field_pat _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -7378,13 +7407,13 @@ include struct
               _menhir_run_150 _menhir_stack _menhir_lexbuf _menhir_lexer _v_0 MenhirState171
           | RBRACE ->
               let f = _v in
-              let _v = _menhir_action_208 f in
+              let _v = _menhir_action_210 f in
               _menhir_goto_record_field_pats _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
           | _ ->
               _eRR ())
       | RBRACE ->
           let f = _v in
-          let _v = _menhir_action_207 f in
+          let _v = _menhir_action_209 f in
           _menhir_goto_record_field_pats _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
       | _ ->
           _menhir_fail ()
@@ -7413,7 +7442,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v ->
       let MenhirCell1_record_field_pat (_menhir_stack, _menhir_s, f) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_209 f rest in
+      let _v = _menhir_action_211 f rest in
       _menhir_goto_record_field_pats _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
   and _menhir_run_198 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_LBRACE -> _ -> _ -> _ -> _menhir_box_prog =
@@ -7421,7 +7450,7 @@ include struct
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_LBRACE (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let fields = _v in
-      let _v = _menhir_action_181 _startpos__1_ fields in
+      let _v = _menhir_action_183 _startpos__1_ fields in
       _menhir_goto_param _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_param : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -7438,7 +7467,7 @@ include struct
           _menhir_run_200 _menhir_stack _menhir_lexbuf _menhir_lexer _v_0 MenhirState360
       | ARROW | COLON | EQUAL ->
           let p = _v in
-          let _v = _menhir_action_183 p in
+          let _v = _menhir_action_185 p in
           _menhir_goto_params _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -7451,7 +7480,7 @@ include struct
       | RPAREN ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _startpos__1_ = _startpos in
-          let _v = _menhir_action_178 _startpos__1_ in
+          let _v = _menhir_action_180 _startpos__1_ in
           _menhir_goto_param _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MINUS ->
           let _menhir_stack = MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos) in
@@ -7491,7 +7520,7 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let (_startpos_name_, name) = (_startpos, _v) in
-      let _v = _menhir_action_177 _startpos_name_ name in
+      let _v = _menhir_action_179 _startpos_name_ name in
       _menhir_goto_param _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_params : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -7506,7 +7535,7 @@ include struct
       | MenhirState388 ->
           _menhir_run_407 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState140 ->
-          _menhir_run_525 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+          _menhir_run_527 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _menhir_fail ()
   
@@ -7650,13 +7679,15 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let _startpos__1_ = _startpos in
-      let _v = _menhir_action_217 () in
+      let _v = _menhir_action_219 () in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
   
   and _menhir_goto_simple : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok ->
       match _menhir_s with
       | MenhirState278 ->
+          _menhir_run_279 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState503 ->
           _menhir_run_279 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | MenhirState280 ->
           _menhir_run_281 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
@@ -7786,13 +7817,13 @@ include struct
           _menhir_run_284 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState491 ->
           _menhir_run_284 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState513 ->
+      | MenhirState515 ->
           _menhir_run_284 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState520 ->
+      | MenhirState522 ->
           _menhir_run_284 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState526 ->
+      | MenhirState528 ->
           _menhir_run_284 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState530 ->
+      | MenhirState532 ->
           _menhir_run_284 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState284 ->
           _menhir_run_285 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
@@ -7817,7 +7848,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_BANG (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let e = _v in
-      let _v = _menhir_action_232 _startpos__1_ e in
+      let _v = _menhir_action_234 _startpos__1_ e in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
   
   and _menhir_run_281 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ASSERT as 'stack) -> _ -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -7909,7 +7940,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_simple (_menhir_stack, _menhir_s, e, _startpos_e_) = _menhir_stack in
           let (_startpos_field_, field) = (_startpos_1, _v) in
-          let _v = _menhir_action_231 _startpos_field_ e field in
+          let _v = _menhir_action_233 _startpos_field_ e field in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_e_ _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -7962,7 +7993,7 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let (_startpos_s_, s) = (_startpos, _v) in
-      let _v = _menhir_action_219 s in
+      let _v = _menhir_action_221 s in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_s_ _v _menhir_s _tok
   
   and _menhir_run_207 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -8048,13 +8079,13 @@ include struct
                   let _menhir_stack = MenhirCell0_MINUSDOT (_menhir_stack, _startpos_3) in
                   _menhir_run_278 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState211
               | RPAREN ->
-                  let _v = _menhir_action_174 () in
+                  let _v = _menhir_action_176 () in
                   _menhir_goto_operator _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
               | _ ->
                   _eRR ())
           | MINUS ->
               let _tok = _menhir_lexer _menhir_lexbuf in
-              let _v = _menhir_action_173 () in
+              let _v = _menhir_action_175 () in
               _menhir_goto_operator _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
           | _ ->
               _eRR ())
@@ -8073,7 +8104,7 @@ include struct
       | RPAREN ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _startpos__1_ = _startpos in
-          let _v = _menhir_action_221 () in
+          let _v = _menhir_action_223 () in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | REGION ->
           let _menhir_stack = MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos) in
@@ -8296,7 +8327,7 @@ include struct
               let _menhir_stack = MenhirCell1_LNOT (_menhir_stack, MenhirState207, _startpos_16) in
               _menhir_run_278 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState494
           | RPAREN ->
-              let _v = _menhir_action_172 () in
+              let _v = _menhir_action_174 () in
               _menhir_goto_operator _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
           | _ ->
               _eRR ())
@@ -8366,6 +8397,11 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _v = _menhir_action_151 () in
           _menhir_goto_operator _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | COLEQ ->
+          let _menhir_stack = MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos) in
+          let _tok = _menhir_lexer _menhir_lexbuf in
+          let _v = _menhir_action_173 () in
+          _menhir_goto_operator _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | CMD ->
           let _menhir_stack = MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos) in
           _menhir_run_276 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState207
@@ -8380,7 +8416,53 @@ include struct
           _menhir_run_254 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState207
       | BANG ->
           let _menhir_stack = MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos) in
-          _menhir_run_278 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState207
+          let _startpos_25 = _menhir_lexbuf.Lexing.lex_start_p in
+          let _tok = _menhir_lexer _menhir_lexbuf in
+          (match (_tok : MenhirBasics.token) with
+          | TRUE ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_203 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | TILDE ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_204 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | STRING _v ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_206 _menhir_stack _menhir_lexbuf _menhir_lexer _v MenhirState503
+          | LPAREN ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_207 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | LBRACK ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_212 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | LBRACE ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_221 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | LBAR ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_222 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | INT _v ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_250 _menhir_stack _menhir_lexbuf _menhir_lexer _v MenhirState503
+          | ID _v ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_251 _menhir_stack _menhir_lexbuf _menhir_lexer _v MenhirState503
+          | FLOAT _v ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_252 _menhir_stack _menhir_lexbuf _menhir_lexer _v MenhirState503
+          | FALSE ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_253 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | BEGIN ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_254 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | BANG ->
+              let _menhir_stack = MenhirCell1_BANG (_menhir_stack, MenhirState207, _startpos_25) in
+              _menhir_run_278 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState503
+          | RPAREN ->
+              let _v = _menhir_action_172 () in
+              _menhir_goto_operator _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+          | _ ->
+              _eRR ())
       | ATAT ->
           let _menhir_stack = MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos) in
           let _tok = _menhir_lexer _menhir_lexbuf in
@@ -8409,7 +8491,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let op = _v in
-          let _v = _menhir_action_222 _startpos__1_ op in
+          let _v = _menhir_action_224 _startpos__1_ op in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -8443,7 +8525,7 @@ include struct
       | RBRACK ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _startpos__1_ = _startpos in
-          let _v = _menhir_action_235 () in
+          let _v = _menhir_action_237 () in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | MINUS ->
           let _menhir_stack = MenhirCell1_LBRACK (_menhir_stack, _menhir_s, _startpos) in
@@ -8550,11 +8632,11 @@ include struct
           _menhir_run_290 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState435 ->
           _menhir_run_290 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState520 ->
+      | MenhirState522 ->
           _menhir_run_290 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState526 ->
+      | MenhirState528 ->
           _menhir_run_290 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState530 ->
+      | MenhirState532 ->
           _menhir_run_290 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState291 ->
           _menhir_run_292 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
@@ -8638,7 +8720,7 @@ include struct
           _menhir_run_394 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState447 ->
           _menhir_run_394 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
-      | MenhirState513 ->
+      | MenhirState515 ->
           _menhir_run_394 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState224 ->
           _menhir_run_446 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
@@ -8655,7 +8737,7 @@ include struct
       | MenhirState461 ->
           _menhir_run_462 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState207 ->
-          _menhir_run_512 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
+          _menhir_run_514 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | _ ->
           _menhir_fail ()
   
@@ -8748,7 +8830,7 @@ include struct
           _menhir_run_341 _menhir_stack _menhir_lexbuf _menhir_lexer
       | ANDKW | ARROW | BAR | COLON | COMMA | DO | DONE | DOWNTO | ELSE | END | EOF | FUN | IN | LET | PUB | RBAR | RBRACE | RBRACK | RPAREN | THEN | TO | TYPE | VAL | WITH ->
           let e = _v in
-          let _v = _menhir_action_212 e in
+          let _v = _menhir_action_214 e in
           _menhir_goto_seq_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -8983,12 +9065,12 @@ include struct
               _menhir_run_461 _menhir_stack _menhir_lexbuf _menhir_lexer
           | RBRACE | SEMICOLON ->
               let (_menhir_s, f) = (MenhirState221, _v) in
-              let _v = _menhir_action_201 f in
+              let _v = _menhir_action_203 f in
               _menhir_goto_record_field_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
           | DOT | WITH ->
               let _v =
                 let id = _v in
-                _menhir_action_220 id
+                _menhir_action_222 id
               in
               _menhir_run_463 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_0 _v MenhirState221 _tok
           | _ ->
@@ -9441,7 +9523,7 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let (_startpos_i_, i) = (_startpos, _v) in
-      let _v = _menhir_action_215 i in
+      let _v = _menhir_action_217 i in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_i_ _v _menhir_s _tok
   
   and _menhir_run_251 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -9449,7 +9531,7 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let (_startpos_id_, id) = (_startpos, _v) in
-      let _v = _menhir_action_220 id in
+      let _v = _menhir_action_222 id in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_id_ _v _menhir_s _tok
   
   and _menhir_run_252 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -9457,7 +9539,7 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let (_startpos_f_, f) = (_startpos, _v) in
-      let _v = _menhir_action_216 f in
+      let _v = _menhir_action_218 f in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_f_ _v _menhir_s _tok
   
   and _menhir_run_253 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -9465,7 +9547,7 @@ include struct
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
       let _startpos__1_ = _startpos in
-      let _v = _menhir_action_218 () in
+      let _v = _menhir_action_220 () in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
   
   and _menhir_run_254 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
@@ -9548,7 +9630,7 @@ include struct
       | END ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let _startpos__1_ = _startpos in
-          let _v = _menhir_action_228 () in
+          let _v = _menhir_action_230 () in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | CMD ->
           let _menhir_stack = MenhirCell1_BEGIN (_menhir_stack, _menhir_s, _startpos) in
@@ -10168,7 +10250,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_LBAR (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let elems = _v in
-          let _v = _menhir_action_234 _startpos__1_ elems in
+          let _v = _menhir_action_236 _startpos__1_ elems in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -10250,13 +10332,13 @@ include struct
               _menhir_run_465 _menhir_stack _menhir_lexbuf _menhir_lexer _v_0 MenhirState469
           | RBRACE ->
               let f = _v in
-              let _v = _menhir_action_203 f in
+              let _v = _menhir_action_205 f in
               _menhir_goto_record_field_exprs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
           | _ ->
               _eRR ())
       | RBRACE ->
           let f = _v in
-          let _v = _menhir_action_202 f in
+          let _v = _menhir_action_204 f in
           _menhir_goto_record_field_exprs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
       | _ ->
           _menhir_fail ()
@@ -10271,7 +10353,7 @@ include struct
           _menhir_run_461 _menhir_stack _menhir_lexbuf _menhir_lexer
       | RBRACE | SEMICOLON ->
           let f = _v in
-          let _v = _menhir_action_201 f in
+          let _v = _menhir_action_203 f in
           _menhir_goto_record_field_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -10295,14 +10377,14 @@ include struct
       let MenhirCell1_simple (_menhir_stack, _, e, _) = _menhir_stack in
       let MenhirCell1_LBRACE (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let fields = _v in
-      let _v = _menhir_action_230 _startpos__1_ e fields in
+      let _v = _menhir_action_232 _startpos__1_ e fields in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
   
   and _menhir_run_470 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_record_field_expr -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v ->
       let MenhirCell1_record_field_expr (_menhir_stack, _menhir_s, f) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_204 f rest in
+      let _v = _menhir_action_206 f rest in
       _menhir_goto_record_field_exprs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
   and _menhir_run_471 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_LBRACE -> _ -> _ -> _ -> _menhir_box_prog =
@@ -10310,7 +10392,7 @@ include struct
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_LBRACE (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let fields = _v in
-      let _v = _menhir_action_229 _startpos__1_ fields in
+      let _v = _menhir_action_231 _startpos__1_ fields in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
   
   and _menhir_run_463 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LBRACE as 'stack) -> _ -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -10526,7 +10608,7 @@ include struct
           _menhir_run_280 _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s
       | AND | ANDKW | ARROW | AT | ATAT | BAR | BITOP _ | COLEQ | COLON | COMMA | CONS | DIV | DIVDOT | DO | DONE | DOWNTO | ELSE | END | EOF | EQUAL | GEQ | GT | IN | LARROW | LEQ | LTGT | MINUSDOT | MOD | NEQ | OR | PERCENT | PIPE | PLUS | PLUSDOT | PUB | RBAR | RBRACE | RBRACK | RPAREN | SEMICOLON | SHIFTOP _ | THEN | TIMES | TIMESDOT | TO | TYPE | VAL | WITH ->
           let MenhirCell1_expr (_menhir_stack, _menhir_s, e, _) = _menhir_stack in
-          let _v = _menhir_action_213 e in
+          let _v = _menhir_action_215 e in
           _menhir_goto_seq_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -10563,17 +10645,17 @@ include struct
       | MenhirState219 ->
           _menhir_run_474 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | MenhirState207 ->
-          _menhir_run_505 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+          _menhir_run_507 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState202 ->
-          _menhir_run_519 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState520 ->
-          _menhir_run_521 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
-      | MenhirState201 ->
+          _menhir_run_521 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+      | MenhirState522 ->
           _menhir_run_523 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
-      | MenhirState526 ->
-          _menhir_run_527 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
-      | MenhirState530 ->
-          _menhir_run_531 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState201 ->
+          _menhir_run_525 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState528 ->
+          _menhir_run_529 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState532 ->
+          _menhir_run_533 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | _ ->
           _menhir_fail ()
   
@@ -10586,7 +10668,7 @@ include struct
           let MenhirCell1_DOT (_menhir_stack, _, _startpos__2_) = _menhir_stack in
           let MenhirCell1_simple (_menhir_stack, _menhir_s, e, _startpos_e_) = _menhir_stack in
           let i = _v in
-          let _v = _menhir_action_237 _startpos__2_ e i in
+          let _v = _menhir_action_239 _startpos__2_ e i in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos_e_ _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -10595,7 +10677,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_expr (_menhir_stack, _menhir_s, e1, _) = _menhir_stack in
       let e2 = _v in
-      let _v = _menhir_action_214 e1 e2 in
+      let _v = _menhir_action_216 e1 e2 in
       _menhir_goto_seq_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_352 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_FOR _menhir_cell0_ID _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_cell1_expr -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -10636,7 +10718,7 @@ include struct
       let MenhirCell1_typ (_menhir_stack, _, t) = _menhir_stack in
       let MenhirCell1_COLON (_menhir_stack, _menhir_s) = _menhir_stack in
       let e = _v in
-      let _v = _menhir_action_282 e t in
+      let _v = _menhir_action_284 e t in
       _menhir_goto_value_rhs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_value_rhs : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -10645,7 +10727,7 @@ include struct
       | MenhirState257 ->
           _menhir_run_374 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | MenhirState140 ->
-          _menhir_run_524 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+          _menhir_run_526 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | _ ->
           _menhir_fail ()
   
@@ -10757,7 +10839,7 @@ include struct
       let _v = _menhir_action_127 f rest in
       _menhir_goto_local_funs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
-  and _menhir_run_524 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_ID -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_526 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_ID -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_ID (_menhir_stack, _menhir_s, name, _) = _menhir_stack in
       let e = _v in
@@ -10769,7 +10851,7 @@ include struct
       match (_tok : MenhirBasics.token) with
       | ANDKW ->
           let _menhir_stack = MenhirCell1_let_fun (_menhir_stack, _menhir_s, _v) in
-          let _menhir_s = MenhirState534 in
+          let _menhir_s = MenhirState536 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | ID _v ->
@@ -10807,13 +10889,13 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       match _menhir_s with
       | MenhirState139 ->
-          _menhir_run_532 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
-      | MenhirState534 ->
-          _menhir_run_535 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+          _menhir_run_534 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState536 ->
+          _menhir_run_537 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | _ ->
           _menhir_fail ()
   
-  and _menhir_run_532 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LET, _menhir_box_prog) _menhir_cell1_REC -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_534 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LET, _menhir_box_prog) _menhir_cell1_REC -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_REC (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_LET (_menhir_stack, _menhir_s, _) = _menhir_stack in
@@ -10825,18 +10907,18 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       match _menhir_s with
       | MenhirState137 ->
-          _menhir_run_541 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+          _menhir_run_543 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | MenhirState000 ->
-          _menhir_run_548 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState549 ->
-          _menhir_run_548 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+          _menhir_run_550 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+      | MenhirState551 ->
+          _menhir_run_550 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _menhir_fail ()
   
-  and _menhir_run_541 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_PUB -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_543 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_PUB -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let ds = _v in
-      let _v = _menhir_action_194 ds in
+      let _v = _menhir_action_196 ds in
       _menhir_goto_pub_definition _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
   
   and _menhir_goto_pub_definition : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_PUB -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -10846,13 +10928,13 @@ include struct
       let _v = _menhir_action_041 _startpos__1_ ds in
       _menhir_goto_definition _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
-  and _menhir_run_548 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_550 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let ds = _v in
       let _v = _menhir_action_040 ds in
       _menhir_goto_definition _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
-  and _menhir_run_535 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_let_fun -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_537 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_let_fun -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_let_fun (_menhir_stack, _menhir_s, d) = _menhir_stack in
       let rest = _v in
@@ -10891,7 +10973,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_EQUAL (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let e = _v in
-      let _v = _menhir_action_210 e in
+      let _v = _menhir_action_212 e in
       _menhir_goto_rhs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_rhs : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -10931,7 +11013,7 @@ include struct
       | MenhirState431 ->
           _menhir_run_432 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | MenhirState138 ->
-          _menhir_run_536 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
+          _menhir_run_538 _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok
       | _ ->
           _menhir_fail ()
   
@@ -11151,12 +11233,12 @@ include struct
           _menhir_run_433 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | MenhirState430 ->
           _menhir_run_434 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState536 ->
-          _menhir_run_537 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
+      | MenhirState538 ->
+          _menhir_run_539 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | _ ->
           _menhir_fail ()
   
-  and _menhir_run_537 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LET, _menhir_box_prog) _menhir_cell1_let_binding -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_539 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LET, _menhir_box_prog) _menhir_cell1_let_binding -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_let_binding (_menhir_stack, _, b, _startpos_b_) = _menhir_stack in
       let MenhirCell1_LET (_menhir_stack, _menhir_s, _) = _menhir_stack in
@@ -11164,15 +11246,15 @@ include struct
       let _v = _menhir_action_106 _startpos_b_ b bs in
       _menhir_goto_let_definition _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
-  and _menhir_run_536 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LET as 'stack) -> _ -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_538 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LET as 'stack) -> _ -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok ->
       let _menhir_stack = MenhirCell1_let_binding (_menhir_stack, _menhir_s, _v, _startpos) in
       match (_tok : MenhirBasics.token) with
       | ANDKW ->
-          _menhir_run_431 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState536
+          _menhir_run_431 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState538
       | EOF | FUN | LET | PUB | TYPE | VAL ->
           let _v_0 = _menhir_action_005 () in
-          _menhir_run_537 _menhir_stack _menhir_lexbuf _menhir_lexer _v_0 _tok
+          _menhir_run_539 _menhir_stack _menhir_lexbuf _menhir_lexer _v_0 _tok
       | _ ->
           _eRR ()
   
@@ -11242,7 +11324,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_BEGIN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let e = _v in
-          let _v = _menhir_action_227 e in
+          let _v = _menhir_action_229 e in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -11306,18 +11388,18 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_505 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_507 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       match (_tok : MenhirBasics.token) with
       | RPAREN ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let e = _v in
-          let _v = _menhir_action_223 e in
+          let _v = _menhir_action_225 e in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | COLON ->
           let _menhir_stack = MenhirCell1_seq_expr (_menhir_stack, _menhir_s, _v) in
-          let _menhir_s = MenhirState507 in
+          let _menhir_s = MenhirState509 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | T_UNIT ->
@@ -11351,12 +11433,12 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_519 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_WHILE as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_521 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_WHILE as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let _menhir_stack = MenhirCell1_seq_expr (_menhir_stack, _menhir_s, _v) in
       match (_tok : MenhirBasics.token) with
       | DO ->
-          let _menhir_s = MenhirState520 in
+          let _menhir_s = MenhirState522 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | WHILE ->
@@ -11420,7 +11502,7 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_521 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_WHILE, _menhir_box_prog) _menhir_cell1_seq_expr -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_523 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_WHILE, _menhir_box_prog) _menhir_cell1_seq_expr -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       match (_tok : MenhirBasics.token) with
       | DONE ->
@@ -11433,14 +11515,14 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_523 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_525 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_EQUAL (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let e = _v in
-      let _v = _menhir_action_281 e in
+      let _v = _menhir_action_283 e in
       _menhir_goto_value_rhs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
-  and _menhir_run_527 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_529 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_params (_menhir_stack, _, ps) = _menhir_stack in
@@ -11449,7 +11531,7 @@ include struct
       let _v = _menhir_action_109 body name ps in
       _menhir_goto_let_fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
-  and _menhir_run_531 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params, _menhir_box_prog) _menhir_cell1_typ _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_533 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params, _menhir_box_prog) _menhir_cell1_typ _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_typ (_menhir_stack, _, ret) = _menhir_stack in
@@ -15740,7 +15822,7 @@ include struct
           _menhir_run_341 _menhir_stack _menhir_lexbuf _menhir_lexer
       | ANDKW | EOF | FUN | IN | LET | PUB | TYPE | VAL ->
           let e = _v in
-          let _v = _menhir_action_212 e in
+          let _v = _menhir_action_214 e in
           _menhir_goto_seq_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -15908,8 +15990,8 @@ include struct
           _menhir_run_396 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
       | MenhirState447 ->
           _menhir_run_448 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState513 ->
-          _menhir_run_514 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
+      | MenhirState515 ->
+          _menhir_run_516 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _menhir_fail ()
   
@@ -15918,7 +16000,7 @@ include struct
       let MenhirCell1_expr (_menhir_stack, _, e, _) = _menhir_stack in
       let MenhirCell1_EQUAL (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let es = _v in
-      let _v = _menhir_action_211 _startpos__1_ e es in
+      let _v = _menhir_action_213 _startpos__1_ e es in
       _menhir_goto_rhs _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_396 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_cell1_expr -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -15972,7 +16054,7 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_514 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_516 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       match (_tok : MenhirBasics.token) with
       | RPAREN ->
@@ -15980,11 +16062,11 @@ include struct
           let MenhirCell1_expr (_menhir_stack, _, e, _) = _menhir_stack in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let rest = _v in
-          let _v = _menhir_action_225 _startpos__1_ e rest in
+          let _v = _menhir_action_227 _startpos__1_ e rest in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | COLON ->
           let _menhir_stack = MenhirCell1_nonempty_arg_list (_menhir_stack, _menhir_s, _v) in
-          let _menhir_s = MenhirState516 in
+          let _menhir_s = MenhirState518 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | T_UNIT ->
@@ -16170,7 +16252,7 @@ include struct
           _menhir_run_341 _menhir_stack _menhir_lexbuf _menhir_lexer
       | WITH ->
           let e = _v in
-          let _v = _menhir_action_212 e in
+          let _v = _menhir_action_214 e in
           _menhir_goto_seq_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -16398,7 +16480,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_LBRACK (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let elems = _v in
-          let _v = _menhir_action_236 _startpos__1_ elems in
+          let _v = _menhir_action_238 _startpos__1_ elems in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -16491,12 +16573,12 @@ include struct
           let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
           let MenhirCell1_ID (_menhir_stack, _menhir_s, f, _) = _menhir_stack in
           let e = _v in
-          let _v = _menhir_action_200 e f in
+          let _v = _menhir_action_202 e f in
           _menhir_goto_record_field_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
   
-  and _menhir_run_512 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN as 'stack) -> _ -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_514 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN as 'stack) -> _ -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _startpos _v _menhir_s _tok ->
       match (_tok : MenhirBasics.token) with
       | TIMESDOT ->
@@ -16570,7 +16652,7 @@ include struct
           _menhir_run_319 _menhir_stack _menhir_lexbuf _menhir_lexer
       | COMMA ->
           let _menhir_stack = MenhirCell1_expr (_menhir_stack, _menhir_s, _v, _startpos) in
-          let _menhir_s = MenhirState513 in
+          let _menhir_s = MenhirState515 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | WHILE ->
@@ -16648,7 +16730,7 @@ include struct
           _menhir_run_341 _menhir_stack _menhir_lexbuf _menhir_lexer
       | COLON | RPAREN ->
           let e = _v in
-          let _v = _menhir_action_212 e in
+          let _v = _menhir_action_214 e in
           _menhir_goto_seq_expr _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -16814,14 +16896,14 @@ include struct
       let MenhirCell0_MINUSDOT (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_TILDE (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
       let e = _v in
-      let _v = _menhir_action_233 _startpos__1_ e in
+      let _v = _menhir_action_235 _startpos__1_ e in
       _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
   
   and _menhir_run_361 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_param -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_param (_menhir_stack, _menhir_s, p) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_184 p rest in
+      let _v = _menhir_action_186 p rest in
       _menhir_goto_params _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_375 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -16969,14 +17051,14 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_525 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_527 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let _menhir_stack = MenhirCell1_params (_menhir_stack, _menhir_s, _v) in
       match (_tok : MenhirBasics.token) with
       | EQUAL ->
           let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
           let _menhir_stack = MenhirCell0_EQUAL (_menhir_stack, _startpos) in
-          let _menhir_s = MenhirState526 in
+          let _menhir_s = MenhirState528 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | WHILE ->
@@ -17038,7 +17120,7 @@ include struct
           | _ ->
               _eRR ())
       | COLON ->
-          let _menhir_s = MenhirState528 in
+          let _menhir_s = MenhirState530 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | T_UNIT ->
@@ -17122,7 +17204,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_or_pattern (_menhir_stack, _menhir_s, p) = _menhir_stack in
       let q = _v in
-      let _v = _menhir_action_176 p q in
+      let _v = _menhir_action_178 p q in
       _menhir_goto_or_pattern _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_or_pattern : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -17171,7 +17253,7 @@ include struct
           _menhir_run_161 _menhir_stack _menhir_lexbuf _menhir_lexer
       | ARROW | AS | COLON | COMMA | RBRACE | RBRACK | RPAREN | SEMICOLON | WHEN ->
           let p = _v in
-          let _v = _menhir_action_185 p in
+          let _v = _menhir_action_187 p in
           _menhir_goto_pattern _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -17236,7 +17318,7 @@ include struct
           let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
           let MenhirCell1_ID (_menhir_stack, _menhir_s, f, _) = _menhir_stack in
           let p = _v in
-          let _v = _menhir_action_205 f p in
+          let _v = _menhir_action_207 f p in
           _menhir_goto_record_field_pat _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -17249,7 +17331,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_pattern (_menhir_stack, _menhir_s, p) = _menhir_stack in
           let x = _v in
-          let _v = _menhir_action_186 p x in
+          let _v = _menhir_action_188 p x in
           _menhir_goto_pattern _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -17280,7 +17362,7 @@ include struct
               _menhir_run_153 _menhir_stack _menhir_lexbuf _menhir_lexer _v_1 MenhirState176
           | RBRACK ->
               let p = _v in
-              let _v = _menhir_action_190 p in
+              let _v = _menhir_action_192 p in
               _menhir_goto_pattern_semi_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
           | _ ->
               _eRR ())
@@ -17289,7 +17371,7 @@ include struct
           _menhir_run_158 _menhir_stack _menhir_lexbuf _menhir_lexer
       | RBRACK ->
           let p = _v in
-          let _v = _menhir_action_189 p in
+          let _v = _menhir_action_191 p in
           _menhir_goto_pattern_semi_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
       | _ ->
           _eRR ()
@@ -17316,7 +17398,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v ->
       let MenhirCell1_pattern (_menhir_stack, _menhir_s, p) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_191 p rest in
+      let _v = _menhir_action_193 p rest in
       _menhir_goto_pattern_semi_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s
   
   and _menhir_run_178 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -17427,7 +17509,7 @@ include struct
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let p = _v in
-          let _v = _menhir_action_179 _startpos__1_ p in
+          let _v = _menhir_action_181 _startpos__1_ p in
           _menhir_goto_param _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | COLON ->
           let _menhir_stack = MenhirCell1_full_pattern (_menhir_stack, _menhir_s, _v) in
@@ -17623,7 +17705,7 @@ include struct
           _menhir_run_161 _menhir_stack _menhir_lexbuf _menhir_lexer
       | ARROW | AS | COLON | EQUAL | RPAREN | WHEN ->
           let p = _v in
-          let _v = _menhir_action_187 p in
+          let _v = _menhir_action_189 p in
           _menhir_goto_pattern_comma_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -17668,7 +17750,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       let MenhirCell1_or_pattern (_menhir_stack, _menhir_s, p) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_188 p rest in
+      let _v = _menhir_action_190 p rest in
       _menhir_goto_pattern_comma_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_400 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_COMMA -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -17770,7 +17852,7 @@ include struct
   and _menhir_run_167 : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let p = _v in
-      let _v = _menhir_action_175 p in
+      let _v = _menhir_action_177 p in
       _menhir_goto_or_pattern _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_398 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_CONS -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -17863,13 +17945,13 @@ include struct
           let MenhirCell1_full_pattern (_menhir_stack, _, p) = _menhir_stack in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let t = _v in
-          let _v = _menhir_action_180 _startpos__1_ p t in
+          let _v = _menhir_action_182 _startpos__1_ p t in
           _menhir_goto_param _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | COMMA ->
           let _tok = _menhir_lexer _menhir_lexbuf in
           let MenhirCell1_full_pattern (_menhir_stack, _, _) = _menhir_stack in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
-          let _v = _menhir_action_182 _startpos__1_ in
+          let _v = _menhir_action_184 _startpos__1_ in
           _menhir_goto_param _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -18043,7 +18125,7 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_508 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_seq_expr -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_510 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_seq_expr -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       match (_tok : MenhirBasics.token) with
       | RPAREN ->
@@ -18051,12 +18133,12 @@ include struct
           let MenhirCell1_seq_expr (_menhir_stack, _, e) = _menhir_stack in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let t = _v in
-          let _v = _menhir_action_224 _startpos__1_ e t in
+          let _v = _menhir_action_226 _startpos__1_ e t in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | _ ->
           _eRR ()
   
-  and _menhir_run_517 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_cell1_nonempty_arg_list -> _ -> _ -> _ -> _ -> _menhir_box_prog =
+  and _menhir_run_519 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_expr, _menhir_box_prog) _menhir_cell1_nonempty_arg_list -> _ -> _ -> _ -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok ->
       match (_tok : MenhirBasics.token) with
       | RPAREN ->
@@ -18065,19 +18147,19 @@ include struct
           let MenhirCell1_expr (_menhir_stack, _, e, _) = _menhir_stack in
           let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _startpos__1_) = _menhir_stack in
           let t = _v in
-          let _v = _menhir_action_226 _startpos__1_ e rest t in
+          let _v = _menhir_action_228 _startpos__1_ e rest t in
           _menhir_goto_simple _menhir_stack _menhir_lexbuf _menhir_lexer _startpos__1_ _v _menhir_s _tok
       | _ ->
           _eRR ()
   
-  and _menhir_run_529 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
+  and _menhir_run_531 : type  ttv_stack. (((ttv_stack, _menhir_box_prog) _menhir_cell1_ID, _menhir_box_prog) _menhir_cell1_params as 'stack) -> _ -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok ->
       let _menhir_stack = MenhirCell1_typ (_menhir_stack, _menhir_s, _v) in
       match (_tok : MenhirBasics.token) with
       | EQUAL ->
           let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
           let _menhir_stack = MenhirCell0_EQUAL (_menhir_stack, _startpos) in
-          let _menhir_s = MenhirState530 in
+          let _menhir_s = MenhirState532 in
           let _tok = _menhir_lexer _menhir_lexbuf in
           (match (_tok : MenhirBasics.token) with
           | WHILE ->
@@ -18166,7 +18248,7 @@ include struct
       let MenhirCell0_ID (_menhir_stack, name, _) = _menhir_stack in
       let MenhirCell1_TYVAR (_menhir_stack, _menhir_s, tv) = _menhir_stack in
       let t = _v in
-      let _v = _menhir_action_272 name t tv in
+      let _v = _menhir_action_274 name t tv in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_123 : type  ttv_stack. ((ttv_stack, _menhir_box_prog) _menhir_cell1_LPAREN, _menhir_box_prog) _menhir_cell1_tyvar_comma_list _menhir_cell0_ID _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -18176,7 +18258,7 @@ include struct
       let MenhirCell1_tyvar_comma_list (_menhir_stack, _, tvs) = _menhir_stack in
       let MenhirCell1_LPAREN (_menhir_stack, _menhir_s, _) = _menhir_stack in
       let t = _v in
-      let _v = _menhir_action_273 name t tvs in
+      let _v = _menhir_action_275 name t tvs in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_132 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_ID _menhir_cell0_EQUAL -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -18184,7 +18266,7 @@ include struct
       let MenhirCell0_EQUAL (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_ID (_menhir_stack, _menhir_s, name, _) = _menhir_stack in
       let t = _v in
-      let _v = _menhir_action_271 name t in
+      let _v = _menhir_action_273 name t in
       _menhir_goto_type_binding _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_106 : type  ttv_stack. (ttv_stack _menhir_cell0_EQUAL as 'stack) -> _ -> _ -> ('stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -18196,7 +18278,7 @@ include struct
     fun _menhir_stack _menhir_lexbuf _menhir_lexer ->
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_typ_atom (_menhir_stack, _menhir_s, t) = _menhir_stack in
-      let _v = _menhir_action_254 t in
+      let _v = _menhir_action_256 t in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_068 : type  ttv_stack. (ttv_stack, _menhir_box_prog) _menhir_cell1_typ_atom -> _ -> _ -> _ -> _menhir_box_prog =
@@ -18204,7 +18286,7 @@ include struct
       let _tok = _menhir_lexer _menhir_lexbuf in
       let MenhirCell1_typ_atom (_menhir_stack, _menhir_s, t) = _menhir_stack in
       let name = _v in
-      let _v = _menhir_action_258 name t in
+      let _v = _menhir_action_260 name t in
       _menhir_goto_typ_atom_nonid _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_goto_star_typ_list : type  ttv_stack. ttv_stack -> _ -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _ -> _menhir_box_prog =
@@ -18242,11 +18324,11 @@ include struct
           _menhir_run_061 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState422 ->
           _menhir_run_061 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState507 ->
+      | MenhirState509 ->
           _menhir_run_061 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState516 ->
+      | MenhirState518 ->
           _menhir_run_061 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
-      | MenhirState528 ->
+      | MenhirState530 ->
           _menhir_run_061 _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | MenhirState050 ->
           _menhir_run_066 _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
@@ -18309,7 +18391,7 @@ include struct
       let MenhirCell0_TIMES (_menhir_stack, _) = _menhir_stack in
       let MenhirCell1_typ_atom (_menhir_stack, _menhir_s, t) = _menhir_stack in
       let rest = _v in
-      let _v = _menhir_action_239 rest t in
+      let _v = _menhir_action_241 rest t in
       _menhir_goto_star_typ_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
   
   and _menhir_run_102 : type  ttv_stack. (ttv_stack _menhir_cell0_EQUAL, _menhir_box_prog) _menhir_cell1_typ_atom _menhir_cell0_TIMES -> _ -> _ -> _ -> _ -> _menhir_box_prog =
@@ -18325,7 +18407,7 @@ include struct
           let MenhirCell0_TIMES (_menhir_stack, _) = _menhir_stack in
           let MenhirCell1_typ_atom (_menhir_stack, _menhir_s, t) = _menhir_stack in
           let rest = _v in
-          let _v = _menhir_action_239 rest t in
+          let _v = _menhir_action_241 rest t in
           _menhir_goto_star_typ_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -18503,7 +18585,7 @@ include struct
           _menhir_run_068 _menhir_stack _menhir_lexbuf _menhir_lexer _v_2
       | ARROW ->
           let t = _v in
-          let _v = _menhir_action_238 t in
+          let _v = _menhir_action_240 t in
           _menhir_goto_star_typ_list _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -18517,7 +18599,7 @@ include struct
           _menhir_goto_alias_typ _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | ARROW | ID _ | REF | TIMES | T_ARRAY | T_LIST ->
           let t = _v in
-          let _v = _menhir_action_242 t in
+          let _v = _menhir_action_244 t in
           _menhir_goto_typ_atom _menhir_stack _menhir_lexbuf _menhir_lexer _v _menhir_s _tok
       | _ ->
           _eRR ()
@@ -18537,7 +18619,7 @@ include struct
               let _startpos_1 = _menhir_lexbuf.Lexing.lex_start_p in
               let _tok = _menhir_lexer _menhir_lexbuf in
               let (_startpos_name_, name) = (_startpos_1, _v) in
-              let _v = _menhir_action_193 _startpos_name_ name in
+              let _v = _menhir_action_195 _startpos_name_ name in
               _menhir_goto_pub_definition _menhir_stack _menhir_lexbuf _menhir_lexer _v _tok
           | _ ->
               _eRR ())
@@ -18575,7 +18657,7 @@ include struct
       | _ ->
           _eRR ()
   
-  and _menhir_run_542 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
+  and _menhir_run_544 : type  ttv_stack. ttv_stack -> _ -> _ -> (ttv_stack, _menhir_box_prog) _menhir_state -> _menhir_box_prog =
     fun _menhir_stack _menhir_lexbuf _menhir_lexer _menhir_s ->
       let _startpos = _menhir_lexbuf.Lexing.lex_start_p in
       let _tok = _menhir_lexer _menhir_lexbuf in
@@ -18603,10 +18685,10 @@ include struct
       | LET ->
           _menhir_run_138 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState000
       | FUN ->
-          _menhir_run_542 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState000
+          _menhir_run_544 _menhir_stack _menhir_lexbuf _menhir_lexer MenhirState000
       | EOF ->
           let _v = _menhir_action_121 () in
-          _menhir_run_546 _menhir_stack _v
+          _menhir_run_548 _menhir_stack _v
       | _ ->
           _eRR ()
   
