@@ -340,11 +340,11 @@ BROKEN = [
     ("store in one through a parameter",
      b"let names = [| \"a\" |]\nlet put a (s : string) = a.(0) <- s\n"
      b"let f () = put names \"b\"; put (Array.copy names) \"c\"\n",
-     "<stdin>:2:31: this may store a string in the top-level array 'names'"),
+     "<stdin>:2:32: this may store a string in the top-level array 'names'"),
     ("store in one through data",
      b"let names = [| \"a\" |]\ntype t = { mutable a : string array }\n"
      b"let f () = let t = { a = [| \"\" |] } in t.a <- names; t.a.(0) <- \"b\"\n",
-     "<stdin>:3:64: this may store a string in the top-level array 'names'"),
+     "<stdin>:3:62: this may store a string in the top-level array 'names'"),
     ("mixed top-level array", b"let g = [| \"a\"; 1 |]\nlet f () = g.(0)\n",
      "global val 'g': the elements have different types"),
     ("string list leaves a region", b"let f () = region (fun () -> [\"a\"])\n",
@@ -355,7 +355,7 @@ BROKEN = [
     ("val float range", b"let g = [| 100000.0 |]\nlet f () : int = 1\n",
      "global val 'g': float literal 100000 is out of range"),
     ("val computed elem", b"let g = [| 1 + 2 |]\nlet f () : int = 1\n",
-     "global val 'g': every element must be an int or float literal"),
+     "global val 'g': every element must be an int, float, char or string literal"),
     ("float literal range", b"let f () : float =\n  1.0 +. 100000.0\n",
      "<stdin>:2:7: float literal 100000 is out of range"),
     # Arrays: OCaml's syntax, and what may not go into one.
