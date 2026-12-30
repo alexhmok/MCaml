@@ -1,0 +1,5 @@
+#! given if score param_0 vars matches 0..
+#! decreases param_0
+execute if score X vars matches ..0 run scoreboard players set flag vars 1
+scoreboard players set param_0 vars 0
+scoreboard players operation $ret vars = param_1 vars

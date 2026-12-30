@@ -196,7 +196,11 @@ more than the reference does:
   windows: callers do not save registers they know the callee leaves alone);
 * **unset scores**: it tests, `get`s or displays no score that may be unset
   unless the reference does so under the same conditions (`param_N` counts
-  as set where the reference reads it);
+  as set where the reference reads it). A score named in a `cmd!` that may be
+  unset must behave like some number in EVERY function that runs, also in
+  those the rewrite leaves alone: `given` lines, closed forms, unrolling and
+  dead slots all use what an unchanged function's conditions imply
+  (`unset_given_*`, `unset_sum_bad`, `unset_unroll_bad`);
 * **lists**: it reads or writes no list the reference never touches, and
   drops no test that a list exists.
 
@@ -560,12 +564,14 @@ usually ends `unconfirmed`.
 
 After score and list creation became visible (2026-12-30, 6-core VM):
 
-* `mcequiv.py cases`: 131/131 as expected; `test_mcequiv.py` passes.
+* `mcequiv.py cases`: 137/137 as expected; `test_mcequiv.py` passes.
 * `fuzz.py mutants`, which now also compares which scores exist: 300 random
   programs (144 proved) and 200 rewrites with hints (10 proved), 0 wrong.
   `scan` 1000 and `model` 500 programs: 0 bad.
-* 34 hand-written attacks by a second reviewer: 33 stopped; the other is the
-  compiler-name limit above.
+* Two rounds of hand-written attacks by a second reviewer: all stopped but
+  one, the compiler-name limit above. The second round found 5 wrong proofs
+  (hints that used an unchanged function's test of an unset score), since
+  fixed.
 
 Earlier versions, including the one described next, did give wrong `proved`
 verdicts for programs whose `cmd!` creates scores or lists. The self-check

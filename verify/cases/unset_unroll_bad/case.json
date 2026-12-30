@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "unsafe",
+ "cost": false,
+ "note": "g is unrolled away: only the reference tests X"
+}

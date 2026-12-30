@@ -390,11 +390,11 @@ def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : Stri
   let cc := fun g => (total ec (ec g)).1.writes
   let refReach := (total er ref).2
   let candReach := (total ec cand).2
-  let same := fun (r c : Cmds) => decide (r = c)
-  -- Everything that runs and is not the same on both sides.
-  let differing := (if same ref cand then [] else [ref, cand]) ++
-    bs.flatMap fun (_, r, c) => if same r c then [] else [r, c]
-  let acts := fun k => actsLikeValue ((differing.map (readsOf k)).foldl Reads.join {})
+  -- Everything that runs, also what is the same on both sides: a proof may
+  -- use what such a body's conditions imply (`given`, closed forms,
+  -- unrolling, dead slots), and an unset score need not obey that.
+  let all := [ref, cand] ++ bs.flatMap fun (_, r, c) => [r, c]
+  let acts := fun k => actsLikeValue ((all.map (readsOf k)).foldl Reads.join {})
   let one := fun (fn : String) (r c : S) =>
     -- Scores a `cmd!` may test unset, on either side: dropping a test
     -- that every value passes is as wrong as adding one.
@@ -405,8 +405,10 @@ def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : Stri
     else [s!"{fn}may test a score that is not set (a condition on an unset score is false): {quoteAll t bad}"]
   let none' : S := { always := #[], ver := #[] }
   one "" (runWalk n cr ref) (runWalk n cc cand) ++
+  -- What only the reference calls (a loop the candidate replaced).
+  (bs.filter fun b => refReach.contains b.1 && !candReach.contains b.1).flatMap (fun (g, rb, _) =>
+    one s!"{g}: " (runWalk n cr rb) none') ++
   (bs.filter fun b => candReach.contains b.1).flatMap fun (g, _, cb) =>
-    -- (A body that is the same on both sides behaves the same.)
     -- A function only the candidate calls gets no benefit of the doubt.
     -- (One that stands for a reference function under another name is entered
     -- in the states that one is entered in, `Mcf.Con`.)

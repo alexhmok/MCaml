@@ -1,1 +1,5 @@
-{"fn": "f", "expect": "not_proved", "cost": false}
+{
+ "fn": "f",
+ "expect": "unsafe",
+ "cost": false
+}

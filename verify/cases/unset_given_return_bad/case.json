@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "unsafe",
+ "cost": false,
+ "note": "a proof used the condition of an unchanged function, which an unset X does not obey"
+}
