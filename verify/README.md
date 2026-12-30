@@ -544,18 +544,40 @@ usually ends `unconfirmed`.
 
 ## Results so far
 
-Current checker and compiler (2026-12-28):
+Checker with the two-way theorem, entry conditions, unrolling and closed
+forms (2026-12-30, on a 6-core VM; compiled programs from the compiler as of
+`d93ff01`):
 
-* `mcequiv.py cases`: 73/73 as expected.
-* `selfcheck.py` over the 11 canary builds: all 817 functions supported,
-  **817 proved**. (`suite/run_all` needs more than the default 600 s.)
-* `diff_sim.py` over the same 817 functions, 40 trials each: 0 mismatches.
-  Trials that hit the sim's chain limit are skipped.
-* `fuzz.py mutants`, 7600 new seeds (2300 of them mutated compiler output):
-  2989 `proved`, each attacked in sim.py, **0 wrong**, 0 errors.
-* `fuzz.py server`: 4400 random programs on a real 26.3 server, 0 mismatches.
-* `fuzz.py model` (1500 programs) and `scan` (800): 0 bad.
-* `test_accept.py` 4/4, `test_mcequiv.py` 6/6.
+* `mcequiv.py cases`: 113/113 as expected.
+* `scripts/demos/superopt/`: 4 rewrites proved and accepted, 5.8 to 200,000
+  times fewer commands (its README has the table).
+* `fuzz.py mutants`, each `proved` one attacked in sim.py, **0 wrong**, 0
+  errors: 300 of rewrites with hints (`--hints`: 16 proved), 300 random
+  programs (151 proved), 150 of recursive compiler output (`--recursive`: 4
+  proved, 15 timeouts, so a weak test).
+* `fuzz.py model` (1000 programs): 0 mismatches. `fuzz.py scan` (1500
+  programs, 599 compiled functions): 0 bad.
+* `dead_regs.py`: 1139 runs, 0 bad.
+* `diff_sim.py` over the 11 canary builds: 0 mismatches, 1 function timed
+  out.
+* `test_accept.py` 7/7, `test_mcequiv.py` 6/6.
+* `selfcheck.py`: all 429 supported functions of the ten builds other than
+  `graph` **proved** equal to themselves (8 min). `graph` (170 functions) is
+  not finished: its largest need more than 10 minutes each, and
+  `dijkstra_step` more than 6 GB.
+
+Known gap: 214 of the 813 functions of those builds are `unsupported`. Since
+heap cells are read through one copy (`data modify storage mcaml:tmp cell set
+from …`) and closures dispatch by a macro function name, functions that use
+lists, records or closures mostly need forms `Parse.lean` does not have yet.
+
+A step of the prover costs about 40% more than before the two-way theorem;
+only the largest functions notice.
+
+Previous checker (2026-12-28): 73/73 cases; all 817 functions of the canary
+builds supported and **817 proved** equal to themselves; `fuzz.py mutants`
+2989 `proved` of 7600, 0 wrong; `fuzz.py server` 4400 random programs on a
+real 26.3 server, 0 mismatches.
 
 The fuzzers did find wrong `proved` verdicts in earlier versions of the
 checker (user scores tested while unset, a command hidden behind a lone
