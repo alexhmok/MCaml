@@ -1,0 +1,7 @@
+{
+  "fn": "time_of_day",
+  "expect": "proved",
+  "budget": 20,
+  "cost": false,
+  "note": "scripts/demos/superopt: repeated subtraction as %"
+}

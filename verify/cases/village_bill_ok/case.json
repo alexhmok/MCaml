@@ -1,0 +1,7 @@
+{
+  "fn": "bill",
+  "expect": "proved",
+  "budget": 20,
+  "cost": false,
+  "note": "scripts/demos/superopt: repeated addition as a multiplication"
+}

@@ -1,0 +1,7 @@
+{
+  "fn": "hailstone",
+  "expect": "proved",
+  "budget": 20,
+  "cost": false,
+  "note": "scripts/demos/superopt: a loop of unknown length, two steps per call"
+}

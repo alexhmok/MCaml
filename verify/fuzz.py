@@ -28,6 +28,9 @@
       refused, but the witness search missed the state sim.py found) and
       `-nonterminating` (the mutant never finishes).
 
+      With --hints: mutants of the candidates in cases/ that carry hints
+      (`#!` lines, `.sum` files): their commands, closed forms and claims.
+
 Failing programs are kept under work/fuzz/.
 """
 import argparse
@@ -573,9 +576,84 @@ class Run:
         self.world = None if w is None or isinstance(w, tuple) else w
 
 
-def one_mutant(seed, builds, recursive=False):
+def hinted_cases():
+    """The provable cases whose candidate has hints."""
+    root = os.path.join(HERE, "cases")
+    out = []
+    for c in sorted(os.listdir(root)):
+        d = os.path.join(root, c)
+        with open(os.path.join(d, "case.json")) as f:
+            spec = json.load(f)
+        if spec["expect"] == "proved" and mcequiv.has_hints(os.path.join(d, "cand")):
+            out.append((d, spec["fn"]))
+    return out
+
+
+def mutate_hinted(rng, fs):
+    """`mutate` for {file name: lines} with hints. Commands and claims change
+    apart; a formula may change the same way in the code and in the `.sum`
+    that vouches for it."""
+    head = {f: [l for l in ls if l.startswith("#")] for f, ls in fs.items()}
+    body = {f: [l for l in ls if not l.startswith("#")] for f, ls in fs.items()}
+    pool = sorted(set(re.findall(r"(\S+) vars", "\n".join(sum(body.values(), [])))))
+    claims = [f for f in head if any("matches" in l or "unroll" in l for l in head[f])]
+    if claims and rng.random() < .3:
+        f = rng.choice(claims)
+        i = rng.choice([i for i, l in enumerate(head[f]) if "matches" in l or "unroll" in l])
+        m = rng.choice(list(re.finditer(r"(?<![\w$.])-?\d+|(?<=\.\.)\d+", head[f][i])))
+        head[f][i] = head[f][i][:m.start()] + str(int(m[0]) + rng.choice([1, -1])) + head[f][i][m.end():]
+    else:
+        f = rng.choice([f for f in body if body[f]])
+        twins = [g for g in body if body[g] == body[f]]
+        new = mutate(rng, body, pool, only=f)[f]
+        for g in twins if rng.random() < .8 else [f]:
+            body[g] = list(new)
+    return {f: head[f] + body[f] for f in fs}
+
+
+def try_hinted(seed, cases):
+    rng = random.Random(seed)
+    src, fn = cases[seed % len(cases)]
+    d = os.path.join(OUT, f"hint{seed}")
+    ref, cand = os.path.join(d, "ref"), os.path.join(d, "cand")
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(src, d)
+    fs = {}
+    for f in sorted(os.listdir(cand)):
+        with open(os.path.join(cand, f)) as h:
+            fs[f] = h.read().splitlines()
+    mut = fs
+    for _ in range(rng.choice([1, 1, 2])):
+        mut = mutate_hinted(rng, mut)
+    if mut == fs:
+        shutil.rmtree(d)
+        return seed, "same", None
+    for f, ls in mut.items():
+        with open(os.path.join(cand, f), "w") as h:
+            h.write("\n".join(ls) + "\n")
+    r = mcequiv.check_lean(ref, cand, fn, 10, wall=200)
+    v = r["verdict"]
+    info = None
+    if v == "proved":
+        full = mcequiv.overlay_dir(ref, cand)
+        try:
+            info = attack(ref, full, fn, seed, trials=400)
+        finally:
+            shutil.rmtree(full, ignore_errors=True)
+        if info:
+            v = "UNSOUND"
+    elif v == "error":
+        info = {k: r.get(k) for k in ("reason", "file")}
+    if info is None:
+        shutil.rmtree(d)
+    if r.get("file") and v != "UNSOUND" and v != "error" and os.path.exists(r["file"]):
+        os.unlink(r["file"])
+    return seed, v, info
+
+
+def one_mutant(seed, builds, recursive=False, hints=False):
     try:
-        return try_mutant(seed, builds, recursive)
+        return try_hinted(seed, builds) if hints else try_mutant(seed, builds, recursive)
     except Exception as e:  # noqa: BLE001 (a crash of the checker is a finding)
         return seed, "error-crash", {"exception": repr(e)[:500]}
 
@@ -638,7 +716,7 @@ def try_mutant(seed, builds, recursive=False):
 
 
 def mutants(a):
-    builds = None
+    builds = hinted_cases() if a.hints else None
     if a.builds:
         builds = []
         for b in sorted(os.listdir(a.builds)):
@@ -652,7 +730,7 @@ def mutants(a):
         random.Random(1).shuffle(builds)
     stats = collections.Counter()
     with cf.ProcessPoolExecutor(a.jobs) as ex:
-        futs = [ex.submit(one_mutant, s, builds, a.recursive) for s in range(a.seed, a.seed + a.count)]
+        futs = [ex.submit(one_mutant, s, builds, a.recursive, a.hints) for s in range(a.seed, a.seed + a.count)]
         for fu in cf.as_completed(futs):
             seed, v, info = fu.result()
             stats[v] += 1
@@ -674,6 +752,8 @@ def main():
     ap.add_argument("--recursive", action="store_true",
                     help="mutants of --builds: only functions that reach recursion, changing mostly "
                          "the recursive ones and their registers")
+    ap.add_argument("--hints", action="store_true",
+                    help="mutants of the candidates in cases/ that carry hints")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     return 1 if {"model": model, "server": server, "scan": scan, "mutants": mutants}[a.mode](a) else 0

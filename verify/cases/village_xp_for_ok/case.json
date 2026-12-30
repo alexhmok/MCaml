@@ -1,0 +1,7 @@
+{
+  "fn": "xp_for",
+  "expect": "proved",
+  "budget": 20,
+  "cost": false,
+  "note": "scripts/demos/superopt: an arithmetic series as a formula, in the range without overflow"
+}
