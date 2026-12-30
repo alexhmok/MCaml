@@ -113,9 +113,7 @@ def main() -> int:
             # budget is spent, so spend it; `other` between ticks is then
             # refused (busy) after writing param_0, as a player's call is.
             env=dict(os.environ, MCAML_TICK_BUDGET="10",
-                     **({"MCAML_TICK_COMMANDS": "12"}
-                        if os.environ.get("MCAML_YIELD_UNWIND") != "0"
-                        else {})))
+                     MCAML_TICK_COMMANDS="12"))
         if r.returncode != 0:
             report(False, "", "test_opt_plan_ticks.mcaml failed to compile")
         else:

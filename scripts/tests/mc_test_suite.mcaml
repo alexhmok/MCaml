@@ -13,7 +13,7 @@
 
      /reload                      (runs mcaml:init + __globals_init)
      /function mcaml:run_all      (synchronous suite, 66 checks)
-     /function mcaml:async_start  (cross-tick tick_guard test)
+     /function mcaml:async_start  (cross-tick test)
 
    Every check increments $pass or $fail on the `vars` objective and
    prints `[FAIL] <name>` on failure. run_all prints a final tally and
@@ -23,7 +23,7 @@
    - Region blocks only appear inside run_all itself (regions are
      restricted to public-entry functions in v1; run_all is never
      called by another function).
-   - Every loop stays far below the per-loop tick_guard iteration
+   - Every loop stays far below the per-tick iteration
      budget, so the whole of run_all completes synchronously in one
      tick and every `let v = tNN() in` read of a callee result is
      safe.
@@ -649,10 +649,10 @@ let run_all () : int =
   0
 
 (* ==================================================================
-   asynchronous tick_guard test — run separately from run_all.
+   asynchronous test — run separately from run_all.
 
    sum(1..60000) = 1800030000. The loop body costs ~10 commands, so
-   with the default MCAML_TICK_COMMANDS=60000 budget the guard yields
+   with the default MCAML_TICK_COMMANDS=60000 budget it pauses
    roughly every 6000 iterations: the loop takes ~10 game ticks,
    re-scheduling itself each time via `schedule ... 1t`. The final
    iteration self-checks the sum and prints PASS/FAIL, and $async_done

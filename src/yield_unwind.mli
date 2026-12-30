@@ -1,6 +1,5 @@
-(* The tick scheduler (default): pause at any call depth by
+(* The tick scheduler: pause at any call depth by
    unwinding to the scheduler and resuming from continuation files. *)
-val enabled : unit -> bool
 val runtime_names : string list
 val checkpoints :
   ?static_trips:(string * int) list ->

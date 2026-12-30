@@ -687,7 +687,7 @@ let region_walker_list_rebuild_body : string list =
 (* Body of region_truncate_<k>_objpool.mcfunction. Three guarded
    commands per iteration: pop the tail cell, decrement the bump
    counter, self-recurse while counter > saved. v1 limitation: no
-   tick_guard-style slicing because the helper is called synchronously
+   checkpoints because the helper is called synchronously
    from the region-containing function and the caller depends on
    completion — yielding mid-helper would return partial work and the
    caller would continue past the region exit with a dangling pool
