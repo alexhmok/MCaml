@@ -43,7 +43,7 @@ theorem mkLs_getL (pre l : List LSt) :
     simp only [List.length_cons, mkLs, h, this]
 
 theorem norm_eq {n nl : Nat} {s : St} (h : Good n nl s) (h0 : getAt s.sc 0 = 0) :
-    norm n nl s = ⟨s.sc, s.ls, false, [], false⟩ := by
+    norm n nl s = ⟨s.sc, s.ls, false, [], false, false⟩ := by
   obtain ⟨rfl, rfl⟩ := h
   have h1 := initSlots_getAt [] s.sc
   have he : entry (getAt s.sc) = getAt s.sc := by
@@ -174,17 +174,22 @@ theorem run_good (O : Oracle) (hn : 0 < n) (p : Cmds) (I : Init) : Good n nl (ru
     | succ _ ih => simp [ih]
 
 /-- A call that happens, from a state of a run, runs the callee's body on the
-    caller's own slots and lists; its caller gets all of the result but the
-    `halted` flag, which `St.sel` would drop anyway (`sel_halted`). -/
-theorem oracleN_step (hn : 0 < n) (E : String → Cmds) (d : Nat) (g : String) {s : St}
+    caller's own slots and lists (and logs its entry state); its caller gets
+    all of the result but the `halted` flag, which `St.sel` would drop anyway
+    (`sel_halted`), and `fail`, which no such run sets. -/
+theorem oracleN_step (hn : 0 < n) (hid : List Nat) (E : String → Cmds) (d : Nat) (g : String) {s : St}
     (h : Good n nl s) (h0 : getAt s.sc 0 = 0) :
-    oracleN n nl E (d + 1) g s =
-      St.haltedTo false (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, [], false⟩) := by
-  have hg : Good n nl (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, [], false⟩) :=
+    oracleN n nl hid E (d + 1) g s =
+      { runList (oracleN n nl hid E d) true (E g) ⟨s.sc, s.ls, false, [], false, false⟩ with
+        halted := false, fail := false,
+        out := snapOf hid s ::
+          (runList (oracleN n nl hid E d) true (E g) ⟨s.sc, s.ls, false, [], false, false⟩).out } := by
+  have hg : Good n nl (runList (oracleN n nl hid E d) true (E g) ⟨s.sc, s.ls, false, [], false, false⟩) :=
     runList_good _ hn _ _ _ h
-  have h1 := initSlots_getAt [] (runList (oracleN n nl E d) true (E g) ⟨s.sc, s.ls, false, [], false⟩).sc
+  have h1 := initSlots_getAt [] (runList (oracleN n nl hid E d) true (E g) ⟨s.sc, s.ls, false, [], false, false⟩).sc
   simp only [List.nil_append, List.length_nil, hg.1] at h1
-  simp only [oracleN, norm_eq h h0, tidy, h1, St.haltedTo]
+  simp only [oracleN, norm_eq h h0, St.logged]
+  simp only [tidy, h1]
 
 theorem sel_halted (pc b : Bool) (r s : St) : St.sel pc (St.haltedTo b r) s = St.sel pc r s := rfl
 

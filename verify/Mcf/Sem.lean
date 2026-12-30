@@ -16,7 +16,7 @@ import Mcf.Syntax
     term never duplicates and `bv_decide` sees plain bit-vector `ite`s;
   * list writes become `bif pc ∧ … then new else old` inside the list's
     cell functions;
-  * an effect APPENDS `(pc, text, values)` unconditionally, so the log's
+  * an effect APPENDS `(pc && !bad, text, values)` unconditionally, so the log's
     shape is fixed by the program text. Two programs have equal logs iff
     they emit the same texts in the same order under equivalent conditions
     (stricter than "same observable output", hence sound).
@@ -147,6 +147,14 @@ end LSt
 /-- `0 ≤ i < len`. -/
 @[simp] def inRange (i len : Val) : Bool := (0 : Val).sle i && i.slt len
 
+/-- An entry of the log: an effect the model does not interpret (its text and
+    the values it reads), or, not part of Minecraft, a snapshot of what other
+    code could see (scores that are not scratch, storage) when a recursive
+    function was called (`oracleN`): the soundness theorem compares them. -/
+inductive Ev where
+  | eff (text : String) (reads : List Val)
+  | snap (sc : List Val) (ls : List LSt)
+
 /-- Slot values are an explicit fixed-length list (one entry per slot in
     the shared slot table), so a symbolic write rewrites one list cell and
     a read is a direct projection: the symbolic state stays linear in the
@@ -155,12 +163,14 @@ structure St where
   sc : List Val
   ls : List LSt
   halted : Bool
-  out : List (Bool × String × List Val)
-  /-- Not part of Minecraft: a call this state depends on was cut off at the
-      depth bound of `oracleN`, or broke the entry condition its proof
-      assumes (`Mcf.Con`). Nothing reads it; the soundness theorem is about
-      runs that end with it unset. -/
+  out : List (Bool × Ev)
+  /-- Not part of Minecraft: a call was cut off at the depth bound of
+      `oracleN`, so nothing after it means anything. No effect after that
+      counts as happening. -/
   bad : Bool
+  /-- Not part of Minecraft: a call (before any cut) broke the entry
+      condition its proof assumes (`Mcf.Con`). -/
+  fail : Bool
 
 namespace St
 @[simp] def get (s : St) (k : Nat) : Val := getAt s.sc k
@@ -333,7 +343,8 @@ abbrev Oracle := String → St → St
     effects appended under `pc`. -/
 @[simp] def St.sel (pc : Bool) (r s : St) : St :=
   ⟨selSc pc r.sc 0 s.sc, selLs pc r.ls 0 s.ls, s.halted,
-   s.out ++ r.out.map fun e => (pc && e.1, e.2), s.bad || (pc && r.bad)⟩
+   s.out ++ r.out.map fun e => (pc && !s.bad && e.1, e.2), s.bad || (pc && r.bad),
+   s.fail || (pc && !s.bad && r.fail)⟩
 
 /-! ### Return values
 
@@ -350,8 +361,8 @@ under `return run` leaves the callee's. -/
     (`keepRet_mk`), like `haltedTo` below. -/
 def St.keepRet (v : Val) (s : St) : St := { s with sc := v :: s.sc.drop 1 }
 
-theorem St.keepRet_mk (v a : Val) (sc c d e f) :
-    St.keepRet v ⟨a :: sc, c, d, e, f⟩ = ⟨v :: sc, c, d, e, f⟩ := rfl
+theorem St.keepRet_mk (v a : Val) (sc c d e f g) :
+    St.keepRet v ⟨a :: sc, c, d, e, f, g⟩ = ⟨v :: sc, c, d, e, f, g⟩ := rfl
 
 /-- `s` with its `halted` flag replaced / or-ed with `pc`. Deliberately NOT
     unfolded by the symbolic executor until `s` is an explicit `St.mk`
@@ -360,9 +371,9 @@ theorem St.keepRet_mk (v a : Val) (sc c d e f) :
 def St.haltedTo (h : Bool) (s : St) : St := { s with halted := h }
 def St.orHalted (pc : Bool) (s : St) : St := { s with halted := s.halted || pc }
 
-theorem St.haltedTo_mk (h : Bool) (a b c d e) : St.haltedTo h ⟨a, b, c, d, e⟩ = ⟨a, b, h, d, e⟩ := rfl
-theorem St.orHalted_mk (pc : Bool) (a b c d e) :
-    St.orHalted pc ⟨a, b, c, d, e⟩ = ⟨a, b, c || pc, d, e⟩ := rfl
+theorem St.haltedTo_mk (h : Bool) (a b c d e f) : St.haltedTo h ⟨a, b, c, d, e, f⟩ = ⟨a, b, h, d, e, f⟩ := rfl
+theorem St.orHalted_mk (pc : Bool) (a b c d e f) :
+    St.orHalted pc ⟨a, b, c, d, e, f⟩ = ⟨a, b, c || pc, d, e, f⟩ := rfl
 
 /-- Outcome of one command: new state, the result and success its callback
     receives, and whether it was reached at all (`fired`). An `execute` whose
@@ -442,14 +453,14 @@ mutual
       ⟨s'.haltedTo s.halted, 0, true, true⟩
   | .rcall g false binds, s =>
       let s1 := bindArgs pc s binds s
-      ⟨(St.sel pc (O g { s1 with halted := !pc, out := [], bad := false }) s).keepRet (s.get 0),
+      ⟨(St.sel pc (O g { s1 with halted := !pc, out := [], bad := false, fail := false }) s).keepRet (s.get 0),
        0, true, true⟩
   | .rcall g true binds, s =>
       let s1 := bindArgs pc s binds s
       -- The callee starts `halted` iff the call is gated off (`pc` false):
       -- its result is then masked by `St.sel`, and a concrete evaluator
       -- (`Main.evalOracle`) skips it. `oracleN` resets the flag (`norm`).
-      ⟨St.sel pc (O g { s1 with halted := !pc, out := [], bad := false }) s, 0, true, true⟩
+      ⟨St.sel pc (O g { s1 with halted := !pc, out := [], bad := false, fail := false }) s, 0, true, true⟩
   | .sget p, s =>
       let r := sread s p
       ⟨s, bif r.1 then r.2 else 0, r.1, true⟩
@@ -463,7 +474,7 @@ mutual
       let ok := inRange i l.len
       ⟨s.setList root (l.del (pc && ok) i), bif ok then 1 else 0, ok, true⟩
   | .effect t reads, s =>
-      ⟨{ s with out := s.out ++ [(pc, t, reads.map s.get)] }, 0, true, true⟩
+      ⟨{ s with out := s.out ++ [(pc && !s.bad, .eff t (reads.map s.get))] }, 0, true, true⟩
 
 /-- Run commands in order under `pc`; once halted, later commands run under
     a false path condition (their effects are masked). -/
@@ -494,7 +505,7 @@ structure Init where
 /-- Run a function body over `n` slots and `nl` lists from a fresh,
     non-halted state. -/
 @[simp] def run (O : Oracle) (n nl : Nat) (p : Cmds) (I : Init) : St :=
-  runList O true p ⟨initSlots I.sc 0 n, initLs I 0 nl, false, [], false⟩
+  runList O true p ⟨initSlots I.sc 0 n, initLs I 0 nl, false, [], false, false⟩
 
 /-! ### Depth-bounded semantics of recursive functions
 
@@ -510,7 +521,7 @@ change; `step` never changes the lengths). -/
 
 @[simp] def mkSt (n nl : Nat) (sc len0 : Nat → Val) (ih : Nat → Val → Nat → Bool)
     (iv : Nat → Val → Nat → Val) : St :=
-  ⟨initSlots sc 0 n, mkLs len0 ih iv 0 nl, false, [], false⟩
+  ⟨initSlots sc 0 n, mkLs len0 ih iv 0 nl, false, [], false, false⟩
 
 /-- Slots on entry to a function: the caller's, with nothing returned yet
     (slot 0, see "Return values"). -/
@@ -522,19 +533,37 @@ def norm (n nl : Nat) (s : St) : St :=
 
 /-- A callee's final state as its caller sees it: exactly `n` slots, and no
     `halted` flag (`St.sel` keeps the caller's). -/
-def tidy (n : Nat) (r : St) : St := ⟨initSlots (getAt r.sc) 0 n, r.ls, false, r.out, r.bad⟩
+def tidy (n : Nat) (r : St) : St := ⟨initSlots (getAt r.sc) 0 n, r.ls, false, r.out, r.bad, false⟩
+
+@[simp] def memN : List Nat → Nat → Bool
+  | [], _ => false
+  | d :: ds, k => (k == d) || memN ds k
+
+/-- `0` in the slots of `I`, and everywhere if the call is gated off (`h`). -/
+@[simp] def maskSc (h : Bool) (I : List Nat) (i : Nat) : List Val → List Val
+  | [] => []
+  | v :: vs => (bif h || memN I i then 0 else v) :: maskSc h I (i + 1) vs
+
+/-- What other code can see at a call: `hid` = the scratch slots. -/
+def snapOf (hid : List Nat) (s : St) : Bool × Ev := (true, .snap (maskSc false hid 0 s.sc) s.ls)
+
+/-- `r` with a snapshot of the call's entry state in front. -/
+def St.logged (r : St) (hid : List Nat) (s : St) : St := { r with out := snapOf hid s :: r.out }
 
 /-- The result of a call past the depth bound: meaningless, and marked so. -/
-def lost (n : Nat) : St := ⟨initSlots (fun _ => 0) 0 n, [], false, [], true⟩
+def lost (n : Nat) : St := ⟨initSlots (fun _ => 0) 0 n, [], false, [], true, false⟩
 
 /-- The oracle that runs a recursive function's body `E g` with recursion
-    depth at most `d`; a deeper call is `lost`. A call that is gated off
-    (`halted` on entry, see `step`'s `.rcall`) is computed too, but `St.sel`
-    drops its result and marks its effects as not happening. A run that
-    terminates is the depth-`d` one, with `bad` unset, for all large `d`. -/
-def oracleN (n nl : Nat) (E : String → Cmds) : Nat → Oracle
-  | 0 => fun _ _ => lost n
-  | d + 1 => fun g s => tidy n (runList (oracleN n nl E d) true (E g) (norm n nl s))
+    depth at most `d`; a deeper call is `lost`. Either way the call's entry
+    state is logged. A call that is gated off (`halted` on entry, see
+    `step`'s `.rcall`) is computed too, but `St.sel` drops its result and
+    marks its log as not happening. A run that terminates is the depth-`d`
+    one, with `bad` unset, for all large `d`; an endless one is `bad` at every
+    depth, and its log up to there grows with `d`. -/
+def oracleN (n nl : Nat) (hid : List Nat) (E : String → Cmds) : Nat → Oracle
+  | 0 => fun _ s => (lost n).logged hid s
+  | d + 1 => fun g s =>
+      (tidy n (runList (oracleN n nl hid E d) true (E g) (norm n nl s))).logged hid s
 
 /-! ### Observational equality of storage lists (used by `Mcf.Equiv`) -/
 

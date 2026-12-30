@@ -729,6 +729,8 @@ the reference's:
   `#! like <g>`                 this function stands for the reference's `g`
   `#! given if score … …`       and is only entered when this holds
   `#! unroll <g> <k>`           compare after unrolling `g`'s calls `k` times
+  `#! decreases <score>`        (closed forms) why `g` ends: every call it
+                                makes of itself has a smaller <score>
 
 and `<g>.sum` (same lines, then commands without calls) is a closed form of
 the reference's `g`. Lines `given` are the conditions of an `execute`. -/
@@ -737,6 +739,7 @@ structure Hint where
   like : Option String := none
   given : List (Bool × Cond) := []
   unroll : Option (String × Nat) := none
+  rank : Option Nat := none
   deriving Repr, Inhabited
 
 def parseHint (text : String) : P Hint := do
@@ -749,6 +752,7 @@ def parseHint (text : String) : P Hint := do
     | ["unroll", g, k] =>
         let some k := k.toNat? | fail s!"bad hint: {l}"
         h := { h with unroll := some (g, k) }
+    | ["decreases", x] => h := { h with rank := some (← holder x "vars") }
     | "given" :: rest =>
         match ← parseCmd false ("execute" :: rest) with
         | .test subs => h := { h with given := h.given ++ condsOf subs }

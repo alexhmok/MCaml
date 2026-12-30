@@ -48,7 +48,7 @@ def isAtomic (e : Lean.Expr) : Bool :=
 /-- An oracle application `O g (St.mk …)` (the only function variable
     applied to an explicit state). -/
 def isOracleApp (x : Lean.Expr) : Bool :=
-  x.getAppNumArgs == 2 && x.getAppFn.isFVar && (x.getArg! 1).isAppOfArity ``St.mk 5
+  x.getAppNumArgs == 2 && x.getAppFn.isFVar && (x.getArg! 1).isAppOfArity ``St.mk 6
 
 partial def listElems (e : Lean.Expr) : List Lean.Expr :=
   if e.isAppOfArity ``List.cons 3 then e.getArg! 1 :: listElems (e.getArg! 2)
@@ -73,13 +73,13 @@ def collectSubterms (e : Lean.Expr) (p : Lean.Expr → Bool) (descend : Bool := 
     functions and flags). -/
 def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
   let mut acc : Array Lean.Expr := #[]
-  for s in (← collectSubterms e (·.isAppOfArity ``St.mk 5)) do
+  for s in (← collectSubterms e (·.isAppOfArity ``St.mk 6)) do
     for v in listElems (s.getArg! 0) do
       acc := acc.push v
     for l in listElems (s.getArg! 1) do
       if l.isAppOfArity ``LSt.mk 3 then
         acc := acc.push (l.getArg! 0) |>.push (l.getArg! 1) |>.push (l.getArg! 2)
-    acc := acc.push (s.getArg! 2) |>.push (s.getArg! 4)
+    acc := acc.push (s.getArg! 2) |>.push (s.getArg! 4) |>.push (s.getArg! 5)
     -- The effect list itself is named too (after its entries: minimal
     -- first), so the goal does not grow with the number of effects; simp
     -- and `generalize` walk the whole goal at every step. `mc_finish`
@@ -90,8 +90,8 @@ def stateComponents (e : Lean.Expr) : MetaM (Array Lean.Expr) := do
       if o.isAppOfArity ``Prod.mk 4 then
         acc := acc.push (o.getArg! 2)
         let rest := o.getArg! 3
-        if rest.isAppOfArity ``Prod.mk 4 then
-          for v in listElems (rest.getArg! 3) do acc := acc.push v
+        if rest.isAppOfArity ``Ev.eff 2 then
+          for v in listElems (rest.getArg! 1) do acc := acc.push v
   -- Oracle results `O g (St.mk …)` are named as a whole (first: every
   -- component of the caller's state after the call contains one), so the
   -- components read a variable instead of carrying the callee's whole
@@ -322,17 +322,41 @@ simproc_decl addLitP ((_ : BitVec 32) + (_ : BitVec 32)) := fun e => do
 def blendR (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) : St := blend n U r j
 theorem wrap_app (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) (g : String) (s : St) :
     wrap n nl P O J g s = answer n nl P O g s (J g s) := by rw [wrap]
+theorem wrapN_app (n : Nat) (P : Plan) (O : Oracle) (J : Junk) (g : String) (s : St) :
+    wrapN n P O J g s = blend n (P.dead g).2 (O g (dull (P.dead g).1 s)) (J g s) := by rw [wrapN]
 theorem wrapC_app (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) (h : String) (s : St) :
-    wrapC n nl P O J h s =
-      demand (allHold (norm n nl s) (P.con h).pre) (answer n nl P O (P.con h).fn s (J h s)) := by
+    wrapC n nl P O J h s = demand (allHold (norm n nl s) (P.con h).pre)
+      (blend n (P.dead (P.con h).fn).2 (O (P.con h).fn (dull (P.dead (P.con h).fn).1 s)) (J h s)) := by
   rw [wrapC]
+theorem guardO_app (n nl : Nat) (g : String) (pre : Pre) (rank : Nat) (v : Val) (O : Oracle) (g' : String) (s : St) :
+    guardO n nl g pre rank v O g' s = ⟨(O g' s).sc, (O g' s).ls, false, [],
+      !(g' == g && (allHold (norm n nl s) pre && BitVec.ult (getAt (norm n nl s).sc rank) v)), false⟩ := by
+  rw [guardO]
 theorem answer_none {n nl : Nat} {P : Plan} {g : String} (h : P.sum g = none) (O s j) :
     answer n nl P O g s j = blend n (P.dead g).2 (O g (dull (P.dead g).1 s)) j := by
   unfold answer; rw [h]
-theorem answer_some {n nl : Nat} {P : Plan} {g : String} {pre code} (h : P.sum g = some (pre, code)) (O s j) :
-    answer n nl P O g s j = blendR n (P.dead g).2 (mix n nl (allHold (norm n nl s) pre)
-        (runList noO true code (norm n nl s)) (O g (dull (P.dead g).1 s))) j := by
+theorem answer_some {n nl : Nat} {P : Plan} {g : String} {σ : Sum} (h : P.sum g = some σ) (O s j) :
+    answer n nl P O g s j = blendR n (P.dead g).2 (mix n nl (allHold (norm n nl s) σ.pre)
+        (runList noO true σ.code (norm n nl s)) (O g (dull (P.dead g).1 s))) j := by
   unfold answer; rw [h]; rfl
+/-- The log of a call that happens iff `p`. (A constant: a call in a call
+    gates a gated log, and the lambdas would pile up.) -/
+def gate (p : Bool) (o : List (Bool × Ev)) : List (Bool × Ev) := o.map fun e => (p && e.1, e.2)
+theorem gate_append (p a b) : gate p (a ++ b) = gate p a ++ gate p b := by rw [gate, List.map_append]; rfl
+theorem gate_cons (p a b o) : gate p ((a, b) :: o) = (p && a, b) :: gate p o := by rw [gate]; rfl
+theorem gate_nil (p) : gate p [] = [] := by rw [gate]; rfl
+theorem gate_gate (p q o) : gate p (gate q o) = gate (p && q) o := by
+  simp [gate, Bool.and_assoc]
+theorem live_gate_false (o : Log) : live (gate false o) = [] := by
+  have := live_map false o; rwa [Bool.cond_false] at this
+theorem live_cons_false (e o) : live ((false, e) :: o) = live o := by simp [live]
+theorem live_app (a b : Log) : live (a ++ b) = live a ++ live b := live_append a b
+theorem live_nil : live [] = [] := rfl
+theorem live_cons_split (e : Bool × Ev) (o : Log) : live (e :: o) = live [e] ++ live o := by
+  rw [← live_append]; rfl
+theorem cut_true (P : Plan) : P.cut true = P := rfl
+theorem cut_false (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) :
+    wrap n nl (P.cut false) O J = wrapN n P O J := rfl
 theorem unf_zero (n nl E u W) : unf n nl E u 0 W = W := by rw [unf]
 theorem unf_hit (n nl E u k W s) :
     unf n nl E u (k + 1) W u s = tidy n (runList (unf n nl E u k W) true (E u) (norm n nl s)) := by
@@ -341,26 +365,26 @@ theorem unf_miss (n nl E u k W g s) (h : (u == g) = false) : unf n nl E u k W g 
   cases k with
   | zero => rfl
   | succ k => simp only [unf, h, Bool.cond_false]
-theorem dull_mk (I : List Nat) (a b c d e) :
-    dull I ⟨a, b, c, d, e⟩ = ⟨maskSc c I 0 a, b, c, [], false⟩ := by rw [dull]
-theorem norm_mk (n nl : Nat) (a b c d e) :
-    norm n nl ⟨a, b, c, d, e⟩ = ⟨initSlots (entry (getAt a)) 0 n,
+theorem dull_mk (I : List Nat) (a b c d e f) :
+    dull I ⟨a, b, c, d, e, f⟩ = ⟨maskSc c I 0 a, b, c, [], false, false⟩ := by rw [dull]
+theorem norm_mk (n nl : Nat) (a b c d e f) :
+    norm n nl ⟨a, b, c, d, e, f⟩ = ⟨initSlots (entry (getAt a)) 0 n,
       mkLs (fun r => (getL b r).len) (fun r => (getL b r).has) (fun r => (getL b r).val) 0 nl,
-      false, [], false⟩ := by rw [norm, mkSt]
-theorem tidy_mk (n : Nat) (a b c d e) :
-    tidy n ⟨a, b, c, d, e⟩ = ⟨initSlots (getAt a) 0 n, b, false, d, e⟩ := by rw [tidy]
-theorem hide_mk (n : Nat) (U : List Nat) (a b c d e) :
-    hide n U ⟨a, b, c, d, e⟩ =
-      ⟨initSlots (fun k => bif memN U k then 0 else getAt a k) 0 n, b, false, d, e⟩ := by
-  rw [hide]
-theorem blendR_mk (n nl : Nat) (U : List Nat) (p : Bool) (a b c d e) (o : St) (j : Nat → Val) :
-    blendR n U (mix n nl p ⟨a, b, c, d, e⟩ o) j =
+      false, [], false, false⟩ := by rw [norm, mkSt]
+theorem tidy_mk (n : Nat) (a b c d e f) :
+    tidy n ⟨a, b, c, d, e, f⟩ = ⟨initSlots (getAt a) 0 n, b, false, d, e, false⟩ := by rw [tidy]
+theorem view_mk (n : Nat) (U : List Nat) (a b c d e f) :
+    view n U ⟨a, b, c, d, e, f⟩ =
+      ⟨initSlots (fun k => bif memN U k then 0 else getAt a k) 0 n, b, false, [], false, false⟩ := by
+  rw [view]
+theorem blendR_mk (n nl : Nat) (U : List Nat) (p : Bool) (a b c d e f) (o : St) (j : Nat → Val) :
+    blendR n U (mix n nl p ⟨a, b, c, d, e, f⟩ o) j =
       ⟨initSlots (fun k => bif memN U k then j k else bif p then getAt a k else getAt o.sc k) 0 n,
        mkLs (fun i => bif p then (getL b i).len else (getL o.ls i).len)
          (fun i j k => bif p then (getL b i).has j k else (getL o.ls i).has j k)
          (fun i j k => bif p then (getL b i).val j k else (getL o.ls i).val j k) 0 nl,
-       false, [], o.bad⟩ := by
-  simp only [blendR, blend, mix]
+       false, gate (!p) o.out, !p && o.bad, false⟩ := by
+  simp only [blendR, blend, mix, gate]
   congr 1
   exact initSlots_congr 0 n fun k hk => by rw [getAt_initSlots _ 0 n k (by omega), Nat.zero_add]
 /-- `St.sel` is unfolded only around a callee result that has been computed
@@ -368,17 +392,14 @@ theorem blendR_mk (n nl : Nat) (U : List Nat) (p : Bool) (a b c d e) (o : St) (j
     field. -/
 theorem sel_blend (pc : Bool) (n U r j s) : St.sel pc (blend n U r j) s =
     ⟨selSc pc (blend n U r j).sc 0 s.sc, selLs pc (blend n U r j).ls 0 s.ls, s.halted,
-     s.out ++ (blend n U r j).out.map fun e => (pc && e.1, e.2), s.bad || (pc && (blend n U r j).bad)⟩ := by
-  rw [St.sel]
-theorem sel_mk (pc : Bool) (a b c d e s) : St.sel pc ⟨a, b, c, d, e⟩ s =
+     s.out ++ gate (pc && !s.bad) (blend n U r j).out, s.bad || (pc && (blend n U r j).bad), s.fail⟩ := by
+  rw [St.sel]; simp [blend, gate]
+theorem sel_mk (pc : Bool) (a b c d e f s) : St.sel pc ⟨a, b, c, d, e, f⟩ s =
     ⟨selSc pc a 0 s.sc, selLs pc b 0 s.ls, s.halted,
-     s.out ++ d.map fun e => (pc && e.1, e.2), s.bad || (pc && e)⟩ := by rw [St.sel]
-theorem demand_true (r : St) : demand true r = r := by simp [demand]
+     s.out ++ gate (pc && !s.bad) d, s.bad || (pc && e), s.fail || (pc && !s.bad && f)⟩ := by rw [St.sel]; rfl
 theorem demand_blend (ok : Bool) (n U r j) : demand ok (blend n U r j) =
-    ⟨(blend n U r j).sc, (blend n U r j).ls, false, (blend n U r j).out, (blend n U r j).bad || !ok⟩ := by
+    ⟨(blend n U r j).sc, (blend n U r j).ls, false, (blend n U r j).out, (blend n U r j).bad, !ok⟩ := by
   rw [demand]; rfl
-theorem demand_mk (ok : Bool) (a b c d e) : demand ok ⟨a, b, c, d, e⟩ = ⟨a, b, c, d, e || !ok⟩ := by
-  rw [demand]
 theorem blend_sc (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) (k : Nat) (h : k < n) :
     getAt (blend n U r j).sc k = bif memN U k then j k else getAt r.sc k := by
   simp only [blend]; rw [getAt_initSlots _ 0 n k h, Nat.zero_add]
@@ -395,8 +416,8 @@ macro_rules
   | `(tactic| mc_step_simp) => `(tactic|
       simp only [step, opStep, St.get, St.setIf, St.list, St.setList, getAt, setAt, getL, setL,
         applyOp, divLike, lit, evalCond, condsOf, holds, allHold, initHold, lastHold,
-        applyStores, bindArgs, fdiv, fmod, wrap_app, wrapC_app, mc_dead, dull_mk, maskSc, memN,
-        unf_zero, unf_hit, norm_mk, tidy_mk, blendR_mk, sel_blend, sel_mk, demand_true, demand_blend, demand_mk,
+        applyStores, bindArgs, fdiv, fmod, cut_true, cut_false, wrap_app, wrapC_app, wrapN_app, guardO_app, mc_dead, dull_mk, maskSc, memN,
+        unf_zero, unf_hit, norm_mk, tidy_mk, blendR_mk, sel_blend, sel_mk, demand_blend, gate_append, gate_cons, gate_nil, gate_gate,
         initSlots, mkLs, entry, allHold,
         blend_sc, blend_ls, blend_out, blend_bad, Nat.reduceLT, selSc, selLs, St.haltedTo_mk, St.orHalted_mk, St.keepRet_mk,
         sread, swrite, pathExists, locIdx, locOk, normIdx, nidx, inRange,
@@ -409,7 +430,7 @@ macro_rules
         Nat.reduceAdd, Nat.reduceBEq, String.reduceBEq, answer_none, unf_miss, BitVec.reduceOfInt, BitVec.reduceOfNat,
         addLitP, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
         beq_self_eq_true,
-        List.nil_append, List.append_nil, List.map_append])
+        List.nil_append, List.append_nil])
 
 
 /-- An innermost `runList pc cs s` with an explicit `cs` (`.cons`/`.nil`)
@@ -519,7 +540,7 @@ def finishConsts : Array Name := #[``getAt, ``getL, ``St.get, ``St.list, ``cellE
   -- chains (re-normalizing to a literal list at every effect made each step
   -- linear in the number of effects so far); normalized once here.
   ``List.append_assoc, ``List.cons_append, ``List.nil_append, ``List.append_nil,
-  ``List.map_append, ``List.map_cons, ``List.map_nil]
+  ``gate_append, ``gate_cons, ``gate_nil, ``gate_gate, ``live_nil, ``Ev.eff.injEq]
 
 def finishProcs : Array Name := #[``Nat.reduceBEq, ``Nat.reduceEqDiff]
 
@@ -781,6 +802,12 @@ def mergeDefs : TacticM Unit := do
       return (← substCore g1 h (symm := false) (tryToSkip := true)).2
     replaceMainGoal [g']
 
+/-- Is the goal an equation of flags? -/
+def isBoolEq (g : MVarId) : MetaM Bool := do
+  match (← instantiateMVars (← g.getType)).eq? with
+  | some (ty, _, _) => return ty.isConstOf ``Bool
+  | none => return false
+
 /-- Side proof of `sa = sb` (two explicit callee entry states) in the
     main goal's context: per component, `bv_decide` with `secs`. Leaves the
     goal list as it found it; `none` (state restored) on failure. -/
@@ -795,7 +822,10 @@ def proveStEq (sa sb : Lean.Expr) (secs : Nat) : TacticM (Option Lean.Expr) := d
       evalTactic (← `(tactic| simp only [St.mk.injEq, List.cons.injEq, LSt.mk.injEq, and_true,
         true_and, and_self]))
       splitGoal
-      let gs ← getGoals
+      -- The `halted` flags first: calls on different paths are never equal,
+      -- and their flags say so without a hard problem.
+      let gs := (← (← getGoals).mapM fun sg => return (sg, ← isBoolEq sg)).toArray
+      let gs := (gs.filter (·.2) ++ gs.filter (!·.2)).map (·.1)
       for sg in gs do
         setGoals [sg]
         -- A storage list's contents: equal at every element and field.
@@ -910,6 +940,8 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
         unless a.getAppFn == b.getAppFn && a.getArg! 0 == b.getArg! 0 do continue
         let sa := a.getArg! 1
         let sb := b.getArg! 1
+        if (sa.getArg! 2).isConstOf ``Bool.true || (sb.getArg! 2).isConstOf ``Bool.true then
+          if sa != sb then continue
         unless sa.getArg! 3 == sb.getArg! 3 do
           failed := failed.insert (ha, hb); continue
         if (sa.getArg! 1 == sb.getArg! 1) != sameLists then continue
@@ -968,7 +1000,7 @@ def oracleCongr (secs : Nat) : TacticM Unit := do
           exprs := exprs.push (← instantiateMVars d.type)
       let isApp := fun (x : Lean.Expr) =>
         x.getAppNumArgs == 2 && x.getAppFn.isFVar && os.contains x.getAppFn.fvarId! &&
-          (x.getArg! 1).isAppOfArity ``St.mk 5 && !x.hasLooseBVars
+          (x.getArg! 1).isAppOfArity ``St.mk 6 && !x.hasLooseBVars
       let mut apps : Array Lean.Expr := #[]
       for e in exprs do
         for x in ← collectSubterms e isApp do
@@ -1042,20 +1074,40 @@ def dropJunk : TacticM Unit := withMainContext do
         hs := hs.push d.fvarId
   replaceMainGoal [← (← getMainGoal).tryClearMany hs]
 
-theorem gate_congr {p q : Bool} (h : p = q) (l : List (Bool × String × List Val)) :
-    (l.map fun e => (p && e.1, e.2)) = l.map fun e => (q && e.1, e.2) := by rw [h]
+/-- The entries of a log that is the literal concatenation of its parts:
+    `[e]` or `gate p o`. -/
+partial def logParts (e : Lean.Expr) : Array Lean.Expr :=
+  if e.isAppOfArity ``HAppend.hAppend 6 then logParts (e.getArg! 4) ++ logParts (e.getArg! 5)
+  else if e.isAppOfArity ``List.cons 3 then #[e.getArg! 1] ++ logParts (e.getArg! 2)
+  else if e.isAppOf ``List.nil then #[]
+  else #[e]
 
-/-- Compare effect lists piecewise: `xs ++ ys`, `e :: es` and an opaque
-    callee's effects under two path conditions. -/
+/-- When such an entry happens. -/
+def partGuard? (e : Lean.Expr) : Option Lean.Expr :=
+  if e.isAppOfArity ``Prod.mk 4 then some (e.getArg! 2)
+  else if e.isAppOfArity ``gate 2 then some (e.getArg! 0)
+  else none
+
+/-- What it is, apart from that. -/
+def partKey (e : Lean.Expr) : Lean.Expr :=
+  if e.isAppOfArity ``Prod.mk 4 then
+    let x := e.getArg! 3
+    if x.isAppOfArity ``Ev.eff 2 then x.getArg! 0 else x
+  else if e.isAppOfArity ``gate 2 then e.getArg! 1
+  else e
+
+/-- Prove two logs equal piece by piece. -/
 partial def splitEffects (g : MVarId) : MetaM (List MVarId) := g.withContext do
   let t ← instantiateMVars (← g.getType)
   let some (ty, a, b) := t.eq? | return [g]
-  unless ty.isAppOf ``List || ty.isAppOf ``Prod do return [g]
+  unless ty.isAppOf ``List || ty.isAppOf ``Prod || ty.isConstOf ``Ev do return [g]
   if a == b then g.assign (← mkEqRefl a); return []
-  if (a.isAppOf ``List.map && b.isAppOf ``List.map) then
-    try return ← g.apply (mkConst ``gate_congr) catch _ => return [g]
+  if a.isAppOfArity ``live 1 && b.isAppOfArity ``live 1 then
+    let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq (a.getArg! 0) (b.getArg! 0))
+    g.assign (← mkCongrArg a.appFn! h)
+    return ← splitEffects h.mvarId!
   let same := fun (c : Name) (n : Nat) => a.isAppOfArity c n && b.isAppOfArity c n
-  if same ``HAppend.hAppend 6 || same ``List.cons 3 || same ``Prod.mk 4 then
+  if same ``HAppend.hAppend 6 || same ``List.cons 3 || same ``Prod.mk 4 || same ``gate 2 || same ``Ev.eff 2 then
     let n := a.getAppNumArgs
     let h1 ← mkFreshExprSyntheticOpaqueMVar (← mkEq (a.getArg! (n - 2)) (b.getArg! (n - 2)))
     let h2 ← mkFreshExprSyntheticOpaqueMVar (← mkEq (a.getArg! (n - 1)) (b.getArg! (n - 1)))
@@ -1071,42 +1123,131 @@ def closeSyntactic (g : MVarId) : MetaM Bool := g.withContext do
     if a == b then g.assign (← mkEqRefl a); return true
   return false
 
-/-- A named `halted` flag of a call whose entry state equals no other call's:
-    the two sides call the function under different conditions (a loop
-    replaced by its formula in some range), and the calls can only be
-    compared where both happen. -/
-def splitFlag? (done : Array FVarId) : TacticM (Option FVarId) := withMainContext do
-  let mut calls : Array (Lean.Expr × Lean.Expr) := #[]
-  for d in ← getLCtx do
-    if d.isImplementationDetail then continue
-    if let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? then
-      if rhs.isFVar && isOracleApp lhs && (lhs.getArg! 1).isAppOfArity ``St.mk 5 then
-        if (← inferType rhs).isConstOf ``St then
-          calls := calls.push (lhs.appFn!, (lhs.getArg! 1).getArg! 2)
+/-- The flag to split on next, if the two sides call a function under
+    different conditions (a loop replaced by its formula in some range, or
+    unrolled): calls can only be compared where both happen. With `sure`,
+    only if some call has no partner with a provably equal flag. -/
+def splitFlag? (sure : Bool) : TacticM (Option FVarId) := do
+  let calls ← withMainContext do
+    let mut calls : Array (Lean.Expr × Lean.Expr) := #[]
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      if let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? then
+        if rhs.isFVar && isOracleApp lhs && (lhs.getArg! 1).isAppOfArity ``St.mk 6 then
+          if (← inferType rhs).isConstOf ``St then
+            let h := (lhs.getArg! 1).getArg! 2
+            unless h.isConstOf ``Bool.true do calls := calls.push (lhs.appFn!, h)
+    return calls
   if calls.size < 2 || calls.size > 12 then return none
   for i in [0:calls.size] do
+    let (f, h) := calls[i]!
+    let mut other : Option FVarId := if h.isFVar then some h.fvarId! else none
+    let mut alone := true
     for k in [0:calls.size] do
-      let (f, h) := calls[i]!
       let (g, h') := calls[k]!
-      if i != k && f == g && h != h' && h.isFVar && !done.contains h.fvarId! then
-        return some h.fvarId!
+      if i == k || f != g then continue
+      if h == h' then
+        alone := false
+      else
+        if other.isNone && h'.isFVar then other := some h'.fvarId!
+        if sure && alone then
+          if (← proveValEq h h' 3).isSome then alone := false
+    if alone && other.isSome then return other
   return none
+
+theorem beq_true_p (b : Bool) : (b == true) = b := by cases b <;> rfl
+theorem beq_false_p (b : Bool) : (b == false) = !b := by cases b <;> rfl
+
+/-- After a split: the conditions that hold on this path decide the `bif`s
+    on them, so what the two sides computed here looks alike again. -/
+def propagate : TacticM Unit := do
+  let isFact := fun (t : Lean.Expr) => match t.eq? with
+    | some (_, _, b) => b.isConstOf ``Bool.true || b.isConstOf ``Bool.false
+    | none => false
+  let props : TacticM (Array FVarId × Array FVarId) := withMainContext do
+    let mut fs := #[]
+    let mut os := #[]
+    for d in ← getLCtx do
+      if d.isImplementationDetail || !(← isProp d.type) then continue
+      if d.userName.toString.startsWith "hc" then continue
+      let t ← instantiateMVars d.type
+      if isFact t then fs := fs.push d.fvarId
+      else if t.eq?.isSome then os := os.push d.fvarId
+    return (fs, os)
+  let bools := #[``beq_true_p, ``beq_false_p, ``Bool.not_not, ``true_and_p, ``and_true_p, ``false_and_p,
+    ``and_false_p, ``not_true_p, ``not_false_p, ``cond_true_p, ``cond_false_p, ``cond_self_p]
+  let (fs, os) ← props
+  simpWith (bools ++ #[``Bool.not_eq_true', ``Bool.not_eq_false', ``Bool.and_eq_true]) #[] #[] fs
+  if (← getGoals).isEmpty then return
+  simpWith bools #[] #[] os
+  if (← getGoals).isEmpty then return
+  -- `a = true ∧ b = true` → two facts.
+  for _ in [0:64] do
+    let g ← getMainGoal
+    let some h ← withMainContext do
+        for d in ← getLCtx do
+          if !d.isImplementationDetail && (← instantiateMVars d.type).isAppOfArity ``And 2 then return some d.fvarId
+        return none
+      | break
+    let #[c] ← g.cases h | break
+    replaceMainGoal [c.mvarId]
+  let (fs, os) ← props
+  withMainContext <| simpWith bools #[] fs os
+  if (← getGoals).isEmpty then return
+  substTrivial
+  mergeDefs
 
 /-- Merge calls, splitting on such flags (at most `n` deep). -/
 partial def mergeCalls (n : Nat) : TacticM Unit := do
-  oracleCongrDefs 10
-  oracleCongr 10
-  mergeGoalVals 10
+  let first ← if n == 0 then pure none else splitFlag? true
+  if first.isNone then
+    oracleCongrDefs 10
+    oracleCongr 10
+    mergeGoalVals 10
   if n == 0 then return
-  let some h ← splitFlag? #[] | return
+  let some h ← (if first.isSome then pure first else splitFlag? false) | return
   dbgLog "finish: case split on a call's guard"
   let gs := (← (← getMainGoal).cases h).map (·.mvarId)
   let mut out := #[]
   for g in gs do
+    -- A combination of paths that cannot happen?
     setGoals [g]
+    let saved ← saveState
+    let dead ← try
+        setGoals [← g.exfalso]
+        pruneHyps
+        evalTactic (← `(tactic| bv_decide (config := { timeout := 3 })))
+        pure true
+      catch _ => restoreState saved; pure false
+    if dead then continue
+    setGoals [g]
+    let saved ← saveState
+    try propagate catch e => dbgLog s!"propagate: {(← e.toMessageData.toString).take 200}"; restoreState saved; setGoals [g]
+    if (← getGoals).isEmpty then continue
     mergeCalls (n - 1)
     out := out ++ (← getGoals)
   setGoals out.toList
+
+/-- For a goal `live a = live b` whose parts do not correspond (one side
+    calls or acts at more places): drop the parts that cannot happen here. -/
+def dropIdle (g : MVarId) : TacticM Unit := do
+  setGoals [g]
+  let ty ← instantiateMVars (← g.getType)
+  let some (_, a, b) := ty.eq? | return
+  unless a.isAppOfArity ``live 1 && b.isAppOfArity ``live 1 do return
+  let ps := logParts (a.getArg! 0)
+  let qs := logParts (b.getArg! 0)
+  if ps.map partKey == qs.map partKey then return
+  let mut hs := #[]
+  for p in (ps ++ qs).filterMap partGuard? do
+    if p.isConstOf ``Bool.false || p.isConstOf ``Bool.true then continue
+    if let some prf ← withMainContext (proveValEq p (mkConst ``Bool.false) 5) then
+      let g ← getMainGoal
+      let (h, g') ← (← g.assert `hidle (← g.withContext (mkEq p (mkConst ``Bool.false))) prf).intro1P
+      replaceMainGoal [g']
+      hs := hs.push h
+  withMainContext <| simpWith #[``live_app, ``live_gate_false, ``live_cons_false, ``live_nil, ``List.nil_append,
+    ``List.append_nil, ``List.append_assoc, ``live_cons_split] #[] hs #[]
 
 /-- `mc_finish` for one goal, once its calls are merged. -/
 def finishRest : TacticM Unit := do
@@ -1180,7 +1321,7 @@ def finishRest : TacticM Unit := do
   --    to compile past a few thousand hypotheses.
   splitGoal
   dbgLog "finish: split"
-  let gs := (← (← getGoals).mapM fun g => (splitEffects g : MetaM _)).flatten
+  let gs := (← (← getGoals).mapM fun g => do dropIdle g; return ← (← getGoals).mapM (splitEffects ·)).flatten.flatten
   let mut out := #[]
   let hc : HypCache ← IO.mkRef {}
   dbgLog s!"finish: {gs.length} goals"
@@ -1226,7 +1367,7 @@ elab "mc_finish" : tactic => do
   if (← getGoals).isEmpty then return
   dbgLog "finish: reads unfolded"
   -- 1b. Merge oracle calls on provably equal states (named results first).
-  mergeCalls 3
+  mergeCalls 6
   dbgLog "finish: oracleCongr done"
   let mut out := #[]
   for g in ← getGoals do

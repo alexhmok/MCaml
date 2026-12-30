@@ -1,0 +1,5 @@
+#! given if score $ref_licm_4 vars matches 24000
+#! given if score param_0 vars matches 0..
+#! decreases param_0
+scoreboard players operation param_0 vars %= $ref_licm_4 vars
+scoreboard players operation $ret vars = param_0 vars

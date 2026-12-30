@@ -442,6 +442,12 @@ def obsSlots (f : String) (t : Parse.Tab) (ref : Cmds) (bs : Bodies) : List Nat 
     !isScratch n || (n == "$arr_result" && own.contains i) ||
       (shared && !n.startsWith "$macro:" && !n.startsWith "@mcaml:tmp/")
 
+/-- The slots nobody else may read while a function runs, so that a snapshot
+    at a call (`oracleN`) leaves out: scratch, and the returned value so far
+    (slot 0), which is not a score. -/
+def hidSlots (t : Parse.Tab) : List Nat :=
+  0 :: (List.range t.slots.size).filter fun i => isScratch t.slots[i]!
+
 /-! ### Dead slots of recursive functions (a guess, not trusted) -/
 
 /-- For Mcf/Dead.lean: the scratch slots each function in `bs` that reaches a

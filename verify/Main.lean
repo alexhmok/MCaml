@@ -132,7 +132,7 @@ def depthMarker : String := "<recursion depth exhausted>"  -- (as in diff_sim.py
 
 partial def evalOracle (n nl : Nat) (E : String → Cmds) (d : Nat) (g : String) (s : St) : St :=
   if s.halted then s
-  else if d == 0 then { s with out := [(true, depthMarker, [])] }
+  else if d == 0 then { s with out := [(true, .eff depthMarker [])] }
   else runList (evalOracle n nl E (d - 1)) true (E g) (norm n nl s)
 
 def cmdEval (dir fn : String) : IO UInt32 := do
@@ -154,8 +154,10 @@ def cmdEval (dir fn : String) : IO UInt32 := do
         let O := evalOracle t.slots.size t.roots.size body depth
         let s := run O t.slots.size t.roots.size prog init
         let outs := (List.range t.slots.size).map fun k => s!"{t.slots[k]!}={toSigned (s.get k)}"
-        let said := (s.out.filter (·.1)).map fun (_, txt, vs) =>
-          if vs.isEmpty then txt else txt ++ " " ++ " ".intercalate (vs.map (toString ∘ toSigned))
+        let said := (s.out.filter (·.1)).filterMap fun
+          | (_, .eff txt vs) =>
+            some (if vs.isEmpty then txt else txt ++ " " ++ " ".intercalate (vs.map (toString ∘ toSigned)))
+          | _ => none
         let lists := (List.range t.roots.size).map fun r =>
           s!"{rootToken t.roots[r]!}={showList t (s.list r)}"
         IO.println (" ".intercalate outs ++ "\t" ++ "\u001f".intercalate said ++ "\t" ++
@@ -204,8 +206,11 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
     -- For mcequiv.py: the slots that may differ.
     let hidden := (List.range t.slots.size).filter (!obs.contains ·)
     IO.eprintln s!"unobserved: {" ".intercalate (hidden.map (t.slots[·]!))}"
-    if Print.effectTexts r != Print.effectTexts c ||
-        bodies.any (fun (_, rb, cb) => Print.effectTexts rb != Print.effectTexts cb) then
+    -- (With hints the two sides may call different functions, or fewer.)
+    let hinted := !(← loadExt candDir "sum").isEmpty ||
+      (← loadDir candDir).any fun f => (f.2.splitOn "\n").any fun l => l.trimAscii.toString.startsWith "#! "
+    if !hinted && (Print.effectTexts r != Print.effectTexts c ||
+        bodies.any (fun (_, rb, cb) => Print.effectTexts rb != Print.effectTexts cb)) then
       IO.println "EFFECTS_MISMATCH"
       t.slots.forM IO.println
       return 4
@@ -241,7 +246,9 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
     let cs : ConL := fns.filterMap fun h =>
       let x := hint h
       if x.like.isNone && x.given.isEmpty then none else some (h, x.like.getD h, x.given)
-    let ss : SumL := sums.map fun (g, h, code) => (g, h.given, code)
+    if let some (g, _) := sums.find? (·.2.1.rank.isNone) then
+      return ← unsupported s!"{g}.sum: a closed form needs a line '#! decreases <score>'"
+    let ss : SumL := sums.map fun (g, h, code) => (g, ⟨h.given, code, h.rank.getD 0⟩)
     let likeOf := fun h => ((cs.find? (·.1 == h)).map (·.2.1)).getD h
     if let some h := (cs.map (·.2.1)).find? (!fns.contains ·) then
       return ← unsupported s!"a hint names the function '{h}', which is not a recursive function of the reference"
@@ -253,7 +260,7 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
     let plan := planOf bodies ds cs ss
     let conOf := fun h => plan.con h
     let D := plan.dead
-    let strict := fun g => (D g).2.isEmpty && (plan.con g) == ⟨g, []⟩
+    let strict := strict plan
     let q := quietSet (bodyOf true bodies) fns
     let listThm := fun (name lhs : String) (vals : List String) (dflt : String) =>
       if nb == 0 then "" else
@@ -264,8 +271,8 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       "\n".intercalate ((List.range nb).map fun i =>
         s!"@[mc_dead] theorem {name}{i} : {lhs} {bodies[i]!.1.quote} = {vals[i]!} :=\n" ++
         s!"  congrArg (fun l => l.getD {i} {dflt}) {name}s") ++ "\n"
-    let sumDefs := "\n".intercalate ((List.range ss.length).flatMap fun i => Print.chain s!"sm{i}" ss[i]!.2.2)
-    let sumLit := fun i => s!"({Print.pre ss[i]!.2.1}, sm{i}_0)"
+    let sumDefs := "\n".intercalate ((List.range ss.length).flatMap fun i => Print.chain s!"sm{i}" ss[i]!.2.code)
+    let sumLit := fun i => s!"⟨{Print.pre ss[i]!.2.pre}, sm{i}_0, {ss[i]!.2.rank}⟩"
     let sumVal := fun g => match ss.findIdx? (·.1 == g) with
       | some i => s!"some {sumLit i}"
       | none => "none"
@@ -274,7 +281,7 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       listThm "con" "plan.con" (fns.map fun h => conLit (conOf h)) "⟨\"\", []⟩" ++
       listThm "sum" "plan.sum" (fns.map sumVal) "none"
     let ansThm := "\n".intercalate ((List.range ss.length).map fun i =>
-      let (g, p, _) := ss[i]!
+      let (g, ⟨p, _, rank⟩) := ss[i]!
       let gi := (fns.idxOf? g).getD 0
       s!"@[mc_dead] theorem ans{i} (O : Oracle) (s : St) (j : Nat → Val) : answer {t.slots.size} {t.roots.size} plan O {g.quote} s j =\n" ++
       s!"    blendR {t.slots.size} {reprStr (D g).2} (mix {t.slots.size} {t.roots.size} (allHold (norm {t.slots.size} {t.roots.size} s) {Print.pre p})\n" ++
@@ -292,7 +299,7 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       let c := conOf h
       let gi := (fns.idxOf? c.fn).getD i
       let (u, k) := unroll (hint h)
-      s!"theorem body{i} : BodyRel {N} plan rbodies {u} {k} {reprStr (D c.fn).2} {Print.pre c.pre} rb{gi}_0 {cname i} := by\n" ++
+      s!"theorem body{i} : BodyRel {N} plan {!same i} rbodies {u} {k} {reprStr (D c.fn).2} {Print.pre c.pre} rb{gi}_0 {cname i} := by\n" ++
       if self i && k == "0" then "  exact bodyRel_self (by native_decide)\n"
       else s!"  mc_body [Cmds.ofList] {budget}\n"
     let selfThms := (List.range ds.length).map fun i =>
@@ -302,10 +309,11 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       if I.isEmpty then "" else
       s!"theorem selfRel{i} : SelfRel {N} plan {reprStr I} {reprStr U} rb{gi}_0 := by\n  mc_body [Cmds.ofList] {budget}\n"
     let sumThms := (List.range ss.length).map fun i =>
-      let (g, p, _) := ss[i]!
+      let (g, ⟨p, _, rank⟩) := ss[i]!
       let gi := (fns.idxOf? g).getD 0
       let (u, k) := unroll sums[i]!.2.1
-      s!"theorem sumRel{i} : BodyRel {N} plan rbodies {u} {k} {reprStr (D g).2} {Print.pre p} rb{gi}_0 sm{i}_0 := by\n  mc_body [Cmds.ofList] {budget}\n"
+      s!"theorem sumRel{i} : SumRel {N} plan rbodies {u} {k} {reprStr (D g).2} {Print.pre p} rb{gi}_0 sm{i}_0 := by\n  mc_body [Cmds.ofList] {budget}\n" ++
+      s!"theorem termRel{i} : TermRel {N} {g.quote} {Print.pre p} {rank} rb{gi}_0 := by\n  mc_body [Cmds.ofList] {budget}\n"
     let cases := fun (hyp list : String) (m : Nat) (pf : Nat → String) =>
       if m == 0 then s!"    intro x {hyp}; simp only [{list}, List.mem_nil_iff] at {hyp}"
       else s!"    intro x {hyp}\n    simp only [{list}, List.mem_cons, List.mem_nil_iff, or_false] at {hyp}\n" ++
@@ -317,11 +325,11 @@ def cmdGen (refDir candDir fn out : String) (bud : Option String) : IO UInt32 :=
       (cases "hx" "bodies" nb fun i =>
         let (u, k) := unroll (hint bodies[i]!.1)
         let gi := (fns.idxOf? (conOf bodies[i]!.1).fn).getD i
-        s!"exact ⟨{u}, {k}, by rw [con{i}]; show BodyRel _ _ _ _ _ _ (plan.dead _).2 _ _ _; rw [dead{gi}]; exact body{i}⟩").drop 3 ++ "\n  ·" ++
+        s!"exact ⟨{!same i}, {u}, {k}, by rw [con{i}]; show BodyRel _ _ _ _ _ _ _ (plan.dead _).2 _ _ _; rw [dead{gi}]; exact body{i}⟩").drop 3 ++ "\n  ·" ++
       (cases "hx" "ss" ss.length fun i =>
         let (u, k) := unroll sums[i]!.2.1
         let gi := (fns.idxOf? ss[i]!.1).getD 0
-        s!"exact ⟨⟨{u}, {k}, by rw [dead{gi}]; exact sumRel{i}⟩, by native_decide, {reprStr q}, by native_decide, by native_decide⟩").drop 3
+        s!"exact ⟨⟨{u}, {k}, by rw [dead{gi}]; exact sumRel{i}⟩, termRel{i}, {reprStr q}, by native_decide, by native_decide⟩").drop 3
     let bad := Scan.violations t r c bodies likeOf
     if !bad.isEmpty then
       IO.println s!"UNSAFE: {"; ".intercalate bad}"
@@ -372,7 +380,7 @@ abbrev rbodies : String → Cmds := bodyOf true bodies
 def ds : DeadL := {reprStr ds}
 def cs : ConL := {"[" ++ ", ".intercalate (cs.map fun (h, g, p) => s!"({h.quote}, {g.quote}, {Print.pre p})") ++ "]"}
 {sumDefs}
-def ss : SumL := {"[" ++ ", ".intercalate ((List.range ss.length).map fun i => s!"({ss[i]!.1.quote}, {Print.pre ss[i]!.2.1}, sm{i}_0)") ++ "]"}
+def ss : SumL := {"[" ++ ", ".intercalate ((List.range ss.length).map fun i => s!"({ss[i]!.1.quote}, {sumLit i})") ++ "]"}
 def plan : Plan := planOf bodies ds cs ss
 {planThm}
 {ansThm}
@@ -384,10 +392,11 @@ theorem checks : Parse.resolvePair {modular} {useDead} refFiles candFiles {fn.qu
     Scan.violations tab ref cand bodies (fun h => ((planOf bodies ds cs ss).con h).fn) = [] ∧
     obs = Scan.obsSlots {fn.quote} tab ref bodies ∧ consts = constSlots tab.slots ∧
     roots = List.range tab.roots.size ∧ flds = fieldIds tab ∧ 0 < tab.slots.size ∧
+    scratchOnly (Scan.hidSlots tab) ds = true ∧
     tab.slots.size = {n} ∧ tab.roots.size = {nl} := by
   native_decide
 
-theorem equiv : EquivSpec {n} {nl} plan rbodies {(unroll (hint fn)).1} {(unroll (hint fn)).2} ref cand obs consts roots flds := by
+theorem equiv : EquivSpec {n} {nl} plan true rbodies {(unroll (hint fn)).1} {(unroll (hint fn)).2} ref cand obs consts roots flds := by
   {tac}
 
 {"\n".intercalate (selfThms ++ sumThms ++ bodyThms)}
@@ -395,11 +404,12 @@ theorem bodiesOk : BodiesOk {n} {nl} bodies plan ds ss := by
 {bodiesOkPf}
 
 theorem verified : Verified refFiles candFiles {fn.quote} :=
-  ⟨{modular}, {useDead}, ref, cand, tab, obs, consts, roots, flds, bodies, ds, cs, ss,
+  ⟨{modular}, {useDead}, ref, cand, tab, obs, consts, roots, flds, bodies, ds, cs, ss, true,
     {(unroll (hint fn)).1}, {(unroll (hint fn)).2}, checks.1, checks.2.1, checks.2.2.1,
     checks.2.2.2.1, checks.2.2.2.2.1, checks.2.2.2.2.2.1, checks.2.2.2.2.2.2.1,
-    by rw [checks.2.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2.2]; exact equiv,
-    by rw [checks.2.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2.2]; exact bodiesOk⟩
+    checks.2.2.2.2.2.2.2.1,
+    by rw [checks.2.2.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2.2.2]; exact equiv,
+    by rw [checks.2.2.2.2.2.2.2.2.1, checks.2.2.2.2.2.2.2.2.2]; exact bodiesOk⟩
 
 #print axioms verified
 "
