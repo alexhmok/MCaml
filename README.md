@@ -257,11 +257,12 @@ fun total(l: button list, x: int): int = match l with
 ```
 
 A function read back out of data is always dispatched at run time, and
-the build prints a `[closure] … ESCAPING` note with the cost: 7 commands
-more than a direct call, plus one per argument, one per captured variable
-and one for each function the dispatcher tries first (it goes through
-all the program's dispatched functions in order). Reading the function
-out of a record field costs 6 more. Such data cannot leave a `region`.
+the build prints a `[closure] … ESCAPING` note with the cost: 6 commands
+more than a direct call, plus one per argument and one per captured
+variable (5 if the program dispatches only one function). The number of
+functions does not matter. Reading the function out of a record field
+costs 6 more, or 2 if another field of that record was just read. Such
+data cannot leave a `region`.
 
 Explicit partial application works on top-level functions: an
 under-applied call evaluates the supplied arguments once and yields a
@@ -469,6 +470,7 @@ once with `MCAML_O0`.
 | `MCAML_NO_LICM=1` | Loop-invariant code motion (hoisting array initializers out of loops). |
 | `MCAML_NO_SR=1` | Strength reduction (per-iteration index multiplies → carried increments). |
 | `MCAML_NO_UNROLL=1` | Full unrolling of counted `for`-loop helpers. |
+| `MCAML_NO_CELL_SHARE=1` | One copy of a list/record/constructor cell for several field reads. |
 | `MCAML_NO_SROA=1` | Scalar replacement of aggregates (small static-access arrays → registers). |
 
 ### Optimization tuning

@@ -295,6 +295,12 @@ class Debugger:
                                 for m in _SLOT_WRITE.finditer(l)}
                 calls[flat] = {layout.unnest(c) for l in lines
                                for c in _CALLEE.findall(l)}
+            # `$return run function mcaml:apply_dispatch_$(code)`: any of them.
+            targets = {f for f in writes if f.startswith('apply_dispatch_')}
+            for c in calls.values():
+                if 'apply_dispatch_' in c:
+                    c.discard('apply_dispatch_')
+                    c |= targets
             self._clobber = (writes, calls)
         writes, calls = self._clobber
         seen, todo = set(), list(calls.get(layout.unnest(helper), ()))

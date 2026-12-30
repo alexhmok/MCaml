@@ -76,7 +76,7 @@ let estimate (i : instr) : int =
   | IHeapSet _                  -> 6
   (* Phase B cons ops per §5.1–5.2: ICons is the 5-command inline
      sequence; IHead/ITail each lower to 3 commands via a per-field
-     macro helper. *)
+     macro helper (1 or 3 lines when Cell_share shares a copy). *)
   | ICons _                     -> 5
   | IHead _                     -> 3
   | ITail _                     -> 3
@@ -225,15 +225,12 @@ let cmd_cost (c : string) : int =
 
 (* [sum_lines weigh lines]: the cost of a file whose line [l] costs
    [weigh l] when its guards pass. All lines add up, except the branches
-   of the closure dispatcher (`apply`): each ends the function, so at
-   most one is taken and those before it cost only their failed guard. *)
-let dispatch_branch = "execute if score $code vars matches "
-
+   of the closure dispatcher (`apply_jump`), which end up as one macro line
+   that runs exactly one of them: the dearest counts, without its guard. *)
 let sum_lines (weigh : string -> int) (lines : string list) : int =
   List.fold_right (fun l rest ->
-    if String.starts_with ~prefix:dispatch_branch l
-       && contains l " run return run function "
-    then max (weigh l) (1 + rest)
+    if Codegen_helpers.parse_apply_branch l <> None
+    then max (weigh l - 1) rest
     else weigh l + rest) lines 0
 
 (* [lines_cost lines]: the lines' chain cost plus, for every call to a

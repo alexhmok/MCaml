@@ -124,8 +124,8 @@ let check_dispatch_cost () =
     Hashtbl.replace shapes s.Closure_layout.fname s) by_code;
   let layout = { Closure_layout.shapes; by_code } in
   let tbl = Hashtbl.create 8 in
-  Hashtbl.replace tbl "apply"
-    (Codegen_helpers.apply_dispatch_body (List.init n Fun.id));
+  List.iter (fun (f, c) -> Hashtbl.replace tbl f c)
+    (Codegen_helpers.apply_dispatch_files (List.init n Fun.id));
   Array.iter (fun s ->
     Hashtbl.replace tbl
       (Printf.sprintf "apply_dispatch_%d" s.Closure_layout.code)
@@ -137,11 +137,23 @@ let check_dispatch_cost () =
     (Closure_layout.max_overhead layout + 2)
     (price (Codegen_helpers.cmd_apply "$r0" [ "$r1" ]));
   (* a direct call: 3 copies and the call *)
+  (* pricing the branches equals pricing the line they become *)
+  let jump = Hashtbl.find tbl "apply_jump" in
+  Alcotest.(check (list string)) "lowered"
+    [ "$return run function mcaml:apply_dispatch_$(code)" ]
+    (Codegen_helpers.lower_apply_jump jump);
+  Alcotest.(check (list int)) "no jump for 0 or 1 shapes, one for 2" [ 1; 1; 2 ]
+    (List.map (fun codes ->
+       List.length (Codegen_helpers.apply_dispatch_files codes))
+       [ []; [ 3 ]; [ 3; 5 ] ]);
+  Alcotest.(check int) "same price"
+    (Cost.cmd_cost (List.hd (Codegen_helpers.lower_apply_jump jump)) + 6)
+    (price jump);
   Alcotest.(check (option int)) "extra of the last"
     (Some (Closure_layout.max_overhead layout + 2 - 4))
     (Closure_layout.extra_per_call layout "lam4");
-  Alcotest.(check (option int)) "pruned shapes are not tested"
-    (Some (Closure_layout.max_overhead layout + 2 - 4 - 4))
+  Alcotest.(check (option int)) "a single shape needs no jump"
+    (Some (Closure_layout.max_overhead layout + 2 - 4 - 1))
     (Closure_layout.extra_per_call ~live:(( = ) "lam4") layout "lam4");
   Alcotest.(check (option int)) "never dispatched" None
     (Closure_layout.extra_per_call layout "other")

@@ -91,6 +91,8 @@ type state = {
      function emits an IHead / ITail. After the block walk, [emit]
      appends [cons_head.mcfunction] / [cons_tail.mcfunction] once per
      flagged field. Dedupe is by filename in main.ml. *)
+  cell_form : int * int -> Cell_share.form;
+  mutable emit_obj_cell : bool;   (* some read copies its cell *)
   mutable emit_cons_head : bool;
   mutable emit_cons_tail : bool;
   (* Phase D / D5: ADT macro-getter usage. [emit_obj_tag] is set the
@@ -274,6 +276,18 @@ let region_ret_error (st : state) (ty : string) =
      region; reduce the result to one of those inside the region"
     (Srcloc.user_fun st.cfg.fname) ty
 
+(* A read of [field] of cell [c] into [d], in the form Cell_share chose;
+   [single] emits the one with its own macro getter. *)
+let read_cell st prefix site d c field single =
+  let read () = push_cmd st prefix (cmd_cell_read d field) in
+  match st.cell_form site with
+  | Cell_share.Single -> single ()
+  | Cell_share.Shared -> read ()
+  | Cell_share.Copy ->
+      st.emit_obj_cell <- true;
+      push_cmds st prefix (cmd_cell_copy c);
+      read ()
+
 let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : int) (instr : instr) : unit =
   match instr with
   | IConst (d, k) ->
@@ -381,19 +395,23 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
   | ICons (d, h, t) ->
       push_cmds st prefix (cmd_cons d h t)
   | IHead (d, c) ->
-      st.emit_cons_head <- true;
-      push_cmds st prefix (cmd_cons_head d c)
+      read_cell st prefix (b.label, i) d c "h" (fun () ->
+        st.emit_cons_head <- true;
+        push_cmds st prefix (cmd_cons_head d c))
   | ITail (d, c) ->
-      st.emit_cons_tail <- true;
-      push_cmds st prefix (cmd_cons_tail d c)
+      read_cell st prefix (b.label, i) d c "t" (fun () ->
+        st.emit_cons_tail <- true;
+        push_cmds st prefix (cmd_cons_tail d c))
   | IAdtAlloc (d, tag, args) ->
       push_cmds st prefix (cmd_adt_alloc d tag args)
   | ITagGet (d, c) ->
-      st.emit_obj_tag <- true;
-      push_cmds st prefix (cmd_obj_tag_get d c)
+      read_cell st prefix (b.label, i) d c "tag" (fun () ->
+        st.emit_obj_tag <- true;
+        push_cmds st prefix (cmd_obj_tag_get d c))
   | IFieldGet (d, c, k) ->
-      st.obj_field_indices <- cons_uniq k st.obj_field_indices;
-      push_cmds st prefix (cmd_obj_field_get d c k)
+      read_cell st prefix (b.label, i) d c (Printf.sprintf "f%d" k) (fun () ->
+        st.obj_field_indices <- cons_uniq k st.obj_field_indices;
+        push_cmds st prefix (cmd_obj_field_get d c k))
   | IRegionEnter k ->
       push_cmds st prefix (cmd_region_enter k)
   | IRegionExit (k, ret, ret_typ) ->
@@ -501,6 +519,7 @@ let append_flagged_helpers (st : state) : unit =
     add_helper st (Printf.sprintf "%s_set" (pool_name p)) [pool_set_body p]
   ) st.heap_set_pools;
   (* Phase B: cons-cell macro helpers. *)
+  if st.emit_obj_cell then add_helper st "obj_cell" [obj_cell_body];
   if st.emit_cons_head then add_helper st "cons_head" [cons_head_body];
   if st.emit_cons_tail then add_helper st "cons_tail" [cons_tail_body];
   (* Phase D / D5: ADT macro getters — one obj_tag plus one obj_f<k>
@@ -729,6 +748,8 @@ let emit ?(closure_layout = Closure_layout.empty)
     emitted_setters = Hashtbl.create 8;
     heap_get_pools = [];
     heap_set_pools = [];
+    cell_form = Cell_share.analyze cfg;
+    emit_obj_cell = false;
     emit_cons_head = false;
     emit_cons_tail = false;
     emit_obj_tag = false;
