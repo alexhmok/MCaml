@@ -205,6 +205,11 @@ def run(w, name):
     return ticks
 
 
+def of_run(want, again):
+    """What run number [again] (1 or 2) of a program must give."""
+    return want[again - 1] if isinstance(want, tuple) else want
+
+
 def suite(name):
     """The OCaml suite under one build, in this process."""
     env = CONFIGS[name]
@@ -250,8 +255,7 @@ def programs(config):
                 bad.append(f"{config}, {name}: at load {w.chat}")
             lits = len(w.storage.get("mcaml:rt", {}).get("lits", []))
             for again in (1, 2):
-                chat = chats[again - 1] if isinstance(chats, tuple) else chats
-                ret = rets[again - 1] if isinstance(rets, tuple) else rets
+                chat, ret = of_run(chats, again), of_run(rets, again)
                 w.chat.clear()
                 paused += run(w, entry) > 0
                 got = [str(c) for c in w.chat]

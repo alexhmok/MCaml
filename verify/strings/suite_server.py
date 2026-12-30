@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Compiled string programs on a vanilla server: what they show in chat.
+"""Compiled programs on a vanilla server: strings, printing, mutable data.
 
 Runs scripts/tests/test_strings.mcaml (the chat must be OCaml's output) and
-the programs of tools/test_strings.py, failures included, under a few of
-its builds.
+the programs of tools/test_strings.py, failures included, and
+scripts/tests/test_mutable.mcaml (the results must be OCaml's), under a few
+builds.
 
     python3 verify/strings/suite_server.py [--mc-version 26.3]
                                            [--server-root DIR] [--builds a,b]
+                                           [--only strings|mutable]
 
 Nobody is online to read chat, so each `tellraw` instead stores its message,
 and a helper gives it to a boss bar of its own, whose name the server shows
@@ -24,6 +26,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 for d in ("tools", "sim", os.path.join("verify", "server")):
     sys.path.insert(0, os.path.join(REPO, d))
 import mcserver  # noqa: E402
+import sim_check_mutable as mutable  # noqa: E402
 import sim_check_strings as ocaml  # noqa: E402
 import test_strings as own  # noqa: E402
 
@@ -91,7 +94,7 @@ class Runner:
         self.s.install_functions(files)
         self.s.cmd("scoreboard players reset * vars")
         for sid in ("sched", "stk", "tmp", "objpool", "out", "rt", "heap"):
-            for key in ("U", "R", "frames", "args", "j", "cells", "line", "cell"):
+            for key in ("U", "R", "frames", "args", "j", "cells", "line", "cell", "lits"):
                 self.s.cmd(f"data remove storage mcaml:{sid} {key}")
         self.s.cmd("data modify storage mcaml:stk frames set value []")
         self.s.cmd("scoreboard players set $c256 vars 256")
@@ -130,7 +133,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mc-version", default=mcserver.VERSION)
     ap.add_argument("--server-root", help="folder of the server installs")
-    ap.add_argument("--builds", default="default,O0,outline+nested,cuts 4")
+    ap.add_argument("--builds", default="default,O0,outline+nested,cuts 4,heap refs")
+    ap.add_argument("--only", choices=["strings", "mutable"])
     a = ap.parse_args()
     if a.server_root:
         mcserver.ROOT = os.path.abspath(a.server_root)
@@ -145,31 +149,55 @@ def main():
         if got != want:
             bad += 1
             print(f"FAIL {what}:\n  got  {got!r}\n  want {want!r}", flush=True)
+
+    def strings(build):
+        with tempfile.TemporaryDirectory(prefix="mcstr_") as out:
+            err = own.compile_src(ocaml.SOURCE, out, own.CONFIGS[build])
+            assert err is None, err
+            want = ocaml.expected()
+            got = r.install(out)
+            check(f"{build}, at load", "\n".join(got) + "\n",
+                  want["t_hello"] + want["t_literals"])
+            for name, text in want.items():
+                check(f"{build}, {name}", "\n".join(r.run(name)) + "\n", text)
+                check(f"{build}, {name}, left", r.left(), (0, 0))
+        for name, src, entry, chat, ret in own.PROGRAMS:
+            with tempfile.TemporaryDirectory(prefix="mcstr_") as out:
+                path = os.path.join(out, "p.mcaml")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(src)
+                err = own.compile_src(path, out, own.CONFIGS[build])
+                assert err is None, err
+                r.install(out)
+                for again in (1, 2):
+                    what = f"{build}, {name}, run {again}"
+                    check(what, r.run(entry), own.of_run(chat, again))
+                    check(what + ", left", r.left(), (0, 0))
+                    check(what + ", $ret", r.score("$ret"), own.of_run(ret, again))
+
+    def refs(build):
+        with tempfile.TemporaryDirectory(prefix="mcstr_") as out:
+            err = own.compile_src(mutable.SOURCE, out, own.CONFIGS[build])
+            assert err is None, err
+            r.install(out)
+            with open(mutable.SOURCE, encoding="utf-8") as f:
+                names = re.findall(r"^let (t_\w+) \(\)", f.read(), re.M)
+            for name in names:
+                r.run(name)
+                check(f"{build}, {name}", r.score("$ret"), mutable.WANT[name])
+                check(f"{build}, {name}, left", r.left()[0], 0)
+            chat = r.run("failed_run")
+            check(f"{build}, failed_run", len(chat), 1)
+            table = r.s.cmd("data get storage mcaml:objpool cells[0].a")
+            check(f"{build}, table after failed_run",
+                  table.split(": ", 1)[-1].strip(), "[10, 22, 31]")
+
     try:
         for build in a.builds.split(","):
-            with tempfile.TemporaryDirectory(prefix="mcstr_") as out:
-                err = own.compile_src(ocaml.SOURCE, out, own.CONFIGS[build])
-                assert err is None, err
-                want = ocaml.expected()
-                got = r.install(out)
-                check(f"{build}, at load", "\n".join(got) + "\n",
-                      want["t_hello"] + want["t_literals"])
-                for name, text in want.items():
-                    check(f"{build}, {name}", "\n".join(r.run(name)) + "\n", text)
-                    check(f"{build}, {name}, left", r.left(), (0, 0))
-            for name, src, entry, chat, ret in own.PROGRAMS:
-                with tempfile.TemporaryDirectory(prefix="mcstr_") as out:
-                    path = os.path.join(out, "p.mcaml")
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(src)
-                    err = own.compile_src(path, out, own.CONFIGS[build])
-                    assert err is None, err
-                    r.install(out)
-                    for again in (1, 2):
-                        what = f"{build}, {name}, run {again}"
-                        check(what, r.run(entry), chat)
-                        check(what + ", left", r.left(), (0, 0))
-                        check(what + ", $ret", r.score("$ret"), ret)
+            if a.only != "mutable":
+                strings(build)
+            if a.only != "strings":
+                refs(build)
             print(f"{build}: done", flush=True)
     finally:
         r.close()
