@@ -51,7 +51,7 @@ MCAML = os.path.join(REPO, "mcaml")
 REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
 CODE = re.compile(rb"\{tag:-2,code:(\d+)")
 # `let f a (b : int) =` at the start of a line, `let rec`/`and` included.
-FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+([a-z_][A-Za-z0-9_]*)"
+FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+(?!rec\b)([a-z_][A-Za-z0-9_]*)"
                  r"((?:\s+[a-z_][A-Za-z0-9_]*|\s*\([^)]*\))+)[^=\n]*=", re.M)
 PARAM = re.compile(r"\(([^)]*)\)|([a-z_][A-Za-z0-9_]*)")
 SHRINKS = {"__globals_init", "apply", "rt/apply"}
