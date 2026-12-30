@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "not_proved",
+  "note": "the closed form drops the return value of the loop's last command"
+}

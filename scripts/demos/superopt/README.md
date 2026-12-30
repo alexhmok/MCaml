@@ -14,7 +14,7 @@ Outside those ranges the original loop runs. `verify/accept.py` proves each
 rewrite equal to the compiler's output for every input, then rebuilds:
 
 ```
-python3 verify/accept.py scripts/demos/superopt/village.mcaml \\
+python3 verify/accept.py scripts/demos/superopt/village.mcaml \
     scripts/demos/superopt/rewrites -o OUT --budget 20
 python3 scripts/demos/superopt/measure.py OUT
 ```

@@ -359,7 +359,8 @@ theorem live_gate_false (o : Log) : live (gate false o) = [] := by
 theorem live_cons_false (e o) : live ((false, e) :: o) = live o := by simp [live]
 theorem live_app (a b : Log) : live (a ++ b) = live a ++ live b := live_append a b
 theorem live_nil : live [] = [] := rfl
-theorem live_cons_split (e : Bool × Ev) (o : Log) : live (e :: o) = live [e] ++ live o := by
+/-- (Only while two are left: `live [e]` must not match, or `simp` loops.) -/
+theorem live_cons_split (e f : Bool × Ev) (o : Log) : live (e :: f :: o) = live [e] ++ live (f :: o) := by
   rw [← live_append]; rfl
 theorem cut_true (P : Plan) : P.cut true = P := rfl
 theorem cut_false (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) :
