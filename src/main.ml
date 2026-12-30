@@ -862,7 +862,7 @@ let write_files out_dir final_files : unit =
 
 (* ---- 4a: entry set ---- *)
 
-(* The entry set: `pub fun` names, then MCAML_ENTRIES / -e names.
+(* The entry set: `pub let` names, then MCAML_ENTRIES / -e names.
    Empty means no dead-function elimination (every function is an
    entry, as before). Each name must be a user-written, directly
    invocable function.
@@ -988,7 +988,7 @@ let () =
 
     (* Register global val types before for_lift too: its Let-threading
        oracle (Typing.infer) falls back to TInt on any error, so a
-       `let r = ref g[0]` / `let a = [| g[0] |]` whose RHS reads a global
+       `let r = ref g.(0)` / `let a = [| g.(0) |]` whose RHS reads a global
        was threaded as TInt and the loop helper got an int capture param
        for a ref/array (a spurious "arg type mismatch" type error). *)
     let globals = collect_globals program in

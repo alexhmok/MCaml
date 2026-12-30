@@ -147,7 +147,7 @@ let rec use_helpers (e : expr) : expr =
   | Lambda (ps, b) -> Lambda (ps, r b)
   | LetFun (rc, fs, b) ->
       LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, r b)) fs, r b)
-  | Sugar _ -> e
+  | Sugar _ | Apply _ -> e
 
 (* Until build_sigs runs, [fun_sigs] describes a helper to the typing
    oracle with stand-ins for whatever its annotations leave open (the
@@ -253,7 +253,7 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
       List.fold_left (fun acc (_, ps, _, b) ->
         S.union acc (free_vars (S.union bound (S.of_list (List.map fst ps))) b))
         (free_vars bound b) fs
-  | Sugar _ -> S.empty
+  | Sugar _ | Apply _ -> S.empty
   | Loc (_, e) -> free_vars bound e
   | Match (e, arms) ->
       List.fold_left (fun acc (p, body) ->
@@ -444,7 +444,7 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       (Closure (synth, fv_args), d_inner @ [helper])
   | When (g, b) -> walk2 parent env (fun g b -> When (g, b)) g b
   | LetFun (_, fs, e2) -> lift_local parent env fs e2
-  | Sugar _ -> failwith "internal error: surface syntax reached for_lift"
+  | Sugar _ | Apply _ -> failwith "internal error: surface syntax reached for_lift"
   (* Only ever produced by this walk itself (see above), never present
      in the input program — kept for match exhaustiveness / defensive
      correctness if a Closure ever arrives already-converted. *)

@@ -79,6 +79,7 @@ type expr =
   | Lambda of (string * typ) list * expr
   | Closure of string * expr list
   | When of expr * expr   (* only as the direct body of a match arm *)
+  | Apply of expr * expr list   (* f x y; gone after partial_app *)
   | LetFun of bool * local_fun list * expr
   | Sugar of sugar        (* gone after desugar.ml *)
   (* Source location of the wrapped expression (diagnostics only). The
@@ -100,7 +101,7 @@ and sugar =
   | Function of (pattern * expr) list
   | Append of expr * expr
   | Bit of bitop * expr * expr
-  | CallField of expr * string * expr list   (* e.f(args) *)
+  | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
 type def =
     Val of string * expr
@@ -111,9 +112,12 @@ type def =
   | TypeRec of def list
 type program = def list
 
-(* 4a: `pub fun` names with the location of their `pub` (reverse parse
+(* 4a: `pub let` names with the location of their `pub` (reverse parse
    order), set by the parser; main.ml keeps only top-level-file ones. *)
 val pub_funs : (string * Srcloc.t) list ref
+
+(* Top-level `let f x = ..` names written without `rec`; compare with ==. *)
+val nonrec_funs : string list ref
 
 (* Peel location wrappers off an expression (shallow: only the head). *)
 val strip_loc : expr -> expr

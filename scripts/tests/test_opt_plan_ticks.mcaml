@@ -4,9 +4,9 @@
    runs `other` (which reuses the $rN slots) before every scheduled
    continuation. r must still read n + 1 = 6 at the end: a ref read
    must never be forwarded to a $rN copy across a possible cut. *)
-val g = [| 0; 0; 0 |]
+let g = [| 0; 0; 0 |]
 
-fun big(n: int): int =
+let big (n : int) : int =
   let r = ref 0 in
   r := n;
   g.(0) <- 1; g.(1) <- 2; g.(2) <- 3; g.(0) <- 4; g.(1) <- 5; g.(2) <- 6;
@@ -14,4 +14,4 @@ fun big(n: int): int =
   r := !r + 1;
   0
 
-fun other(x: int): int = x * 7 + 1
+let other (x : int) : int = x * 7 + 1

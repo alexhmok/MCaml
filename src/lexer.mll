@@ -36,9 +36,9 @@ let id = ['a'-'z' 'A'-'Z' '_'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
 let selector = '@' ['a' 'e' 'p' 'r' 's'] ('[' [^ ']']* ']')?
 let tyvar = '\'' ['a'-'z' 'A'-'Z' '0'-'9' '_']*  (* G4: decl-side type variable, e.g. 'a — §13.11 decision 3 *)
 
-rule read = parse
-  | white    { read lexbuf }
-  | newline  { next_line lexbuf; read lexbuf }
+rule token = parse
+  | white    { token lexbuf }
+  | newline  { next_line lexbuf; token lexbuf }
   
   (* FIX: Ignore comments *)
   | "(*"     { let start = Lexing.lexeme_start lexbuf in
@@ -184,9 +184,13 @@ and read_comment start buf = parse
                  comments := (start, Lexing.lexeme_end lexbuf,
                               Buffer.contents buf) :: !comments
                end;
-               read lexbuf }
+               token lexbuf }
   | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
                next_line lexbuf; read_comment start buf lexbuf }
   | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
                read_comment start buf lexbuf }
   | eof      { raise (SyntaxError ("Comment not terminated")) }
+
+{
+  let read = token
+}

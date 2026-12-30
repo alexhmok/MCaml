@@ -10,19 +10,18 @@
      test_multi_alloc    -> 211
      test_mixed          -> 302 *)
 
-fun test_basic () : int =
-  let a = Array.make(4, 0) in
+let test_basic () : int =
+  let a = Array.make 4 0 in
   a.(0) <- 10;
   a.(1) <- 20;
   a.(2) <- 30;
   a.(3) <- 40;
   a.(2)
 
-(* Read-modify-write: a.(1) <- a.(0) + a.(2). Exercises the Array.get
-   App path producing values into fresh temps that feed a BinOp whose
+(* Read-modify-write: a.(1) <- a.(0) + a.(2). Exercises the App.(path) producing values into fresh temps that feed a BinOp whose
    result is then Array.set's value operand. *)
-fun test_rmw () : int =
-  let a = Array.make(3, 0) in
+let test_rmw () : int =
+  let a = Array.make 3 0 in
   a.(0) <- 10;
   a.(1) <- 20;
   a.(2) <- 30;
@@ -32,9 +31,9 @@ fun test_rmw () : int =
 (* Two independent allocations in the same pool; verifies the bump
    counter advances so base_b = base_a + len_a, and reads from one
    don't leak into the other. *)
-fun test_multi_alloc () : int =
-  let a = Array.make(3, 0) in
-  let b = Array.make(2, 0) in
+let test_multi_alloc () : int =
+  let a = Array.make 3 0 in
+  let b = Array.make 2 0 in
   a.(0) <- 7;
   a.(2) <- 11;
   b.(0) <- 100;
@@ -45,9 +44,9 @@ fun test_multi_alloc () : int =
    compile-time storage-id alias (hits arr_env + per-aid macro helper);
    d is a runtime handle (hits dyn_env + the shared scratch helpers).
    The two paths share no state; we sum one element from each. *)
-fun test_mixed () : int =
+let test_mixed () : int =
   let s = [| 1; 2; 3 |] in
-  let d = Array.make(3, 0) in
+  let d = Array.make 3 0 in
   d.(0) <- 100;
   d.(1) <- 200;
   d.(2) <- 300;

@@ -25,11 +25,11 @@
      dot4_f a b      = float dot product (N=4 demo)
 *)
 
-val int_exp_lut = [|
+let int_exp_lut = [|
   1.0; 2.7182769775390625; 7.3890533447265625; 20.085540771484375; 54.59814453125; 148.4131622314453; 403.4287872314453; 1096.6331634521484; 2980.957992553711; 8103.083923339844; 22026.465789794922
 |]
 
-val frac_exp_lut = [|
+let frac_exp_lut = [|
   1.0; 1.0039215087890625; 1.007843017578125; 1.0117950439453125; 1.0157470703125; 1.0197296142578125;
   1.023712158203125; 1.0277252197265625; 1.03173828125; 1.0357818603515625; 1.0398406982421875; 1.0438995361328125;
   1.0479888916015625; 1.052093505859375; 1.05621337890625; 1.0603485107421875; 1.0644989013671875; 1.06866455078125;
@@ -75,7 +75,7 @@ val frac_exp_lut = [|
   2.6761322021484375; 2.686614990234375; 2.6971282958984375; 2.7076873779296875
 |]
 
-val log_frac_lut = [|
+let log_frac_lut = [|
   0.0; 0.00390625; 0.007781982421875; 0.01165771484375; 0.0155029296875; 0.01934814453125;
   0.023162841796875; 0.0269775390625; 0.0307769775390625; 0.0345458984375; 0.0383148193359375; 0.0420684814453125;
   0.045806884765625; 0.049530029296875; 0.0532379150390625; 0.05694580078125; 0.0606231689453125; 0.064300537109375;
@@ -121,7 +121,7 @@ val log_frac_lut = [|
   0.685302734375; 0.6872711181640625; 0.689239501953125; 0.691192626953125
 |]
 
-val sigmoid_lut = [|
+let sigmoid_lut = [|
   0.5; 0.5078125; 0.515625; 0.5234222412109375; 0.5312042236328125; 0.5389862060546875;
   0.5467376708984375; 0.554473876953125; 0.5621795654296875; 0.569854736328125; 0.5774993896484375; 0.5850982666015625;
   0.5926666259765625; 0.600189208984375; 0.607666015625; 0.615081787109375; 0.6224517822265625; 0.6297760009765625;
@@ -167,7 +167,7 @@ val sigmoid_lut = [|
   0.9996185302734375; 0.9996337890625; 0.9996490478515625; 0.9996490478515625
 |]
 
-val tanh_lut = [|
+let tanh_lut = [|
   0.0; 0.015625; 0.0312347412109375; 0.046844482421875; 0.0624237060546875; 0.077972412109375;
   0.093475341796875; 0.10894775390625; 0.124359130859375; 0.13970947265625; 0.1549835205078125; 0.170196533203125;
   0.185333251953125; 0.20037841796875; 0.21533203125; 0.2301788330078125; 0.2449188232421875; 0.259552001953125;
@@ -213,7 +213,7 @@ val tanh_lut = [|
   0.999237060546875; 0.999267578125; 0.9992828369140625; 0.9993133544921875
 |]
 
-val gelu_lut = [|
+let gelu_lut = [|
   -0.0001220703125; -0.0001373291015625; -0.0001678466796875; -0.00018310546875; -0.000213623046875; -0.0002288818359375;
   -0.0002593994140625; -0.0002899169921875; -0.000335693359375; -0.0003662109375; -0.0004119873046875; -0.0004730224609375;
   -0.000518798828125; -0.000579833984375; -0.0006561279296875; -0.000732421875; -0.0008087158203125; -0.0009002685546875;
@@ -291,8 +291,8 @@ val gelu_lut = [|
    *. plus LUT frac truncation (drops bottom 8 bits of the
    fractional raw). Callers needing <0.01% should linear-interpolate
    between adjacent frac_exp_lut entries (~+8 cmds). *)
-fun exp_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let exp_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   let n = x_raw / 65536 in
   let k = (x_raw % 65536) / 256 in
   let ei = int_exp_lut.(n) in
@@ -319,29 +319,29 @@ fun exp_fixed (x: float) : float =
    cost ranges from ~35 cmds (x near 1) to ~120 cmds (x near the
    saturation extremes). For a typical workload expect ~50-60 cmds. *)
 
-fun log_reduce_up (x_raw: int, n: int) : int =
+let rec log_reduce_up (x_raw : int) (n : int) : int =
   if x_raw >= 131072 then
-    log_reduce_up(x_raw / 2, n + 1)
+    log_reduce_up (x_raw / 2) (n + 1)
   else
     let offset = (x_raw - 65536) / 256 in
-    let lv = raw_of_float(log_frac_lut.(offset)) in
+    let lv = raw_of_float log_frac_lut.(offset) in
     n * 45426 + lv
 
-fun log_reduce_down (x_raw: int, n: int) : int =
+let rec log_reduce_down (x_raw : int) (n : int) : int =
   if x_raw < 65536 then
-    log_reduce_down(x_raw * 2, n - 1)
+    log_reduce_down (x_raw * 2) (n - 1)
   else
     let offset = (x_raw - 65536) / 256 in
-    let lv = raw_of_float(log_frac_lut.(offset)) in
+    let lv = raw_of_float log_frac_lut.(offset) in
     n * 45426 + lv
 
-fun log_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let log_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   let r =
-    if x_raw >= 65536 then log_reduce_up(x_raw, 0)
-    else log_reduce_down(x_raw, 0)
+    if x_raw >= 65536 then log_reduce_up x_raw 0
+    else log_reduce_down x_raw 0
   in
-  float_of_raw(r)
+  float_of_raw r
 
 (* -------- Math2: sigmoid / tanh / gelu via bounded-domain LUTs --------
 
@@ -357,8 +357,8 @@ fun log_fixed (x: float) : float =
    divide we use /2048. Similarly tanh /1024 over [0, 4), and gelu
    /2048 over [-4, 4). *)
 
-fun sigmoid_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let sigmoid_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 524288 then
     1.0                                  (* x >= 8, saturate to 1.0 *)
   else if x_raw >= 0 then
@@ -372,8 +372,8 @@ fun sigmoid_fixed (x: float) : float =
       let s = sigmoid_lut.(abs_raw / 2048) in
       1.0 -. s
 
-fun tanh_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let tanh_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 262144 then
     1.0                                  (* x >= 4, saturate *)
   else if x_raw >= 0 then
@@ -387,8 +387,8 @@ fun tanh_fixed (x: float) : float =
       let t = tanh_lut.(abs_raw / 1024) in
       ~-. t
 
-fun gelu_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let gelu_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 262144 then
     x                                    (* x >= 4: gelu(x) ~ x *)
   else if x_raw < 0 - 262144 then
@@ -411,20 +411,20 @@ fun gelu_fixed (x: float) : float =
    hand-written tensor ops can copy the N=4 templates and substitute
    their shape. *)
 
-fun relu_f (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let relu_f (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 0 then x else 0.0
 
-fun vec_add4_f (a: arr[float, 4], b: arr[float, 4], out: arr[float, 4]) : int =
+let vec_add4_f (a : arr[float, 4]) (b : arr[float, 4]) (out : arr[float, 4]) : int =
   for i = 0 to 4 do
     out.(i) <- a.(i) +. b.(i)
   done;
   0
 
-fun dot4_f (a: arr[float, 4], b: arr[float, 4]) : float =
+let dot4_f (a : arr[float, 4]) (b : arr[float, 4]) : float =
   let acc = ref 0 in
   for i = 0 to 4 do
     let prod = a.(i) *. b.(i) in
-    acc := !acc + raw_of_float(prod)
+    acc := !acc + raw_of_float prod
   done;
-  float_of_raw(!acc)
+  float_of_raw !acc

@@ -7,7 +7,7 @@
    function it can reach.
 
    A store is fine if the value is a plain int / float / bool, or if the ref
-   or array is itself made inside (by `let x = ref ..` / `Array.make(..)` in
+   or array is itself made inside (by `let x = ref ..` / `Array.make ..` in
    the body or in a reached function). A reached function may also have run
    before the region, so what it makes does not count once a closure
    captures it: the closure may be the earlier run's. Anything whose type is not known here

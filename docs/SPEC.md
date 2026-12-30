@@ -31,6 +31,7 @@ If you change a rule, change its test in the same commit.
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
 | `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
 | `AR:name` | `scripts/tests/test_arrays.mcaml` | `tools/sim_check_arrays.py` |
+| `OF:name` | `scripts/tests/test_ocaml_functions.mcaml` | `tools/sim_check_ocaml_functions.py` |
 | `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
@@ -52,8 +53,15 @@ above them do not break citations.
 
 1.1. A program is one text read from stdin (or the positional input
 file): a sequence of top-level declarations — `type` declarations,
-`val` globals and `fun` definitions — in any interleaving. There is no
-module system. *Pinned by every suite.*
+`let` globals and `let` functions — in any interleaving. There is no
+module system. *Pinned by every suite.* A function may use itself only
+after `let rec` (`C:let without rec`); `let rec f … and g …` defines
+several (`OF:t_rec_and`). Unlike OCaml, a function may use later ones
+either way (`OF:t_later_def`). The syntax MCaml had before
+(`fun f(x: int) = …`, `val`, `ref int`, `(a, b) -> c`) is a compile error
+that says what to write (`C:old fun definition`, `C:old val`, `C:old parameters`,
+`C:old function type`, `C:old unit function type`, `C:old ref type`); `tools/to_ocaml_syntax.py`
+converts old files.
 
 1.2. **`include "path"`.** Before lexing, a line consisting of exactly
 `include "path"` is replaced by that file's contents. Paths resolve
@@ -88,7 +96,7 @@ Diagnostics inside included text name the included file and line:
 `"recovered error does not leak"`.
 
 1.5. **Entry points and dead-function elimination.** With no entry
-set every function is emitted. An entry set — `pub fun` in the
+set every function is emitted. An entry set — `pub let` in the
 top-level text (a `pub` inside an `include`d file is ignored, with a
 note), `-e f,g` / `--entry f`, or `MCAML_ENTRIES=f,g`, all unioned —
 keeps only the entries, what they reach (calls, tail calls, closures
@@ -99,7 +107,7 @@ specializations (array/function parameters), is a compile error, as is
 an entry option naming no function. A declared entry that only a
 pruned function called is not a public entry (§19.5), so it gets no
 heap reset. `DFE`, `U:test_cli/"malformed options fail"`,
-`U:test_fmt/"pub fun kept"`.
+`U:test_fmt/"pub let kept"`.
 
 ## 2. Lexical structure
 
@@ -121,7 +129,7 @@ literal folds into the literal (`-7` is the constant −7,
 
 2.4. **Float literals** are `[0-9]+ '.' [0-9]*` (`1.` is legal, `.5` is
 not). There is no float unary minus on non-literals except `~-. e`
-(= `0.0 -. e`), `S:t46_fneg`.
+(= `0.0 -. e`), `S:t46_fneg`, `OF:t_float_neg`.
 
 2.5. **Identifiers** are `[A-Za-z_][A-Za-z0-9_]*`. A Capitalized
 identifier is a constructor; anything else is a variable or function
@@ -161,8 +169,14 @@ Derived from `src/parser.mly` (menhir, zero conflicts). Notation:
 
 ```
 program    ::= decl* EOF
-decl       ::= "val" ID "=" seq_expr
-             | "pub"? "fun" ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
+decl       ::= "let" ID "=" seq_expr                      (global value)
+             | "pub"? "let" fundef
+             | "pub"? "let" "rec" fundef ("and" fundef)*
+fundef     ::= ID params (":" typ)? "=" seq_expr
+params     ::= param param*
+param      ::= ID | "(" ")" | "(" pattern (":" typ)? ")"
+             | "(" pattern "," {pattern ","} (":" typ)? ")"
+             | "{" ID "=" pattern (";" ID "=" pattern)* "}"
              | "type" tbind ("and" tbind)*
 tbind      ::= tparams? ID "=" "|"? ctor ("|" ctor)*
              | tparams? ID "=" typ                      (alias)
@@ -170,65 +184,65 @@ tbind      ::= tparams? ID "=" "|"? ctor ("|" ctor)*
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"
 ctor       ::= CTOR | CTOR "of" typ_atom ("*" typ_atom)*
 field_decl ::= ID ":" typ
-param      ::= ID (":" typ)?
 
 typ        ::= typ_atom ("*" typ_atom)*                 (tuple if 2+)
-             | typ_atom ("*" typ_atom)* "->" typ        (one argument)
-             | "(" ")" "->" typ
-             | "(" typ "," {typ ","} ")" "->" typ        (n-ary)
+             | typ_atom ("*" typ_atom)* "->" typ        (one argument each)
 typ_atom   ::= "int" | "float" | "bool" | "unit" | "sel" | "pos"
              | "arr" "[" ("int"|"float") "," INT "]"
              | "mat" "[" ("int"|"float") "," INT "," INT "]"
-             | "list" | "ref" "int" | "ref" "bool"
+             | "list" | "int" "ref" | "bool" "ref"
              | ID | TYVAR | "(" typ ")"
              | typ_atom ID | typ_atom ("list" | "array")           (postfix application)
              | "(" typ "," {typ ","} ")" ID
 
 seq_expr   ::= expr | expr ";" seq_expr
-expr       ::= INT | FLOAT | "true" | "false" | ID | SELECTOR | "(" ")"
+expr       ::= simple | simple simple simple*             (call, `f x y`)
+             | SELECTOR
              | "<" coord "," coord "," coord ">"
              | "cmd!" STRING
-             | expr binop expr | expr bitop expr | "lnot" expr
-             | expr "@" expr | expr "::" expr | "-" expr | "~-." expr
+             | expr binop expr | expr bitop expr | "lnot" simple
+             | expr "@" expr | expr "::" expr | "-" expr
              | "let" ID "=" seq_expr "in" seq_expr
              | "let" "(" pattern "," {pattern ","} ")" "=" seq_expr "in" seq_expr
              | "let" lfun "in" seq_expr
              | "let" "rec" lfun ("and" lfun)* "in" seq_expr
              | "if" expr "then" expr ("else" expr)?
-             | ID "(" {expr ","}? ")"                 (call / ctor application)
-             | expr "|>" ID | expr "|>" ID "(" {expr ","} ")"
-             | "(" seq_expr ")" | "begin" seq_expr? "end"
-             | "(" expr "," {expr ","} ")"
-             | "{" ID "=" expr (";" ID "=" expr)* "}" | expr "." ID
-             | "{" ubase "with" ID "=" expr (";" ID "=" expr)* "}"
-             | "ref" expr | "!" expr | expr ":=" expr
+             | expr "|>" simple simple*
+             | "ref" simple | expr ":=" expr
              | "for" ID "=" expr ("to" | "downto") expr "do" seq_expr "done"
              | "while" seq_expr "do" seq_expr "done"
-             | "[|" {expr ";"}? "|]" | "[" "]" | "[" {expr ";"} "]"
-             | expr "." "(" seq_expr ")" | expr "." "(" seq_expr ")" "<-" expr
-             | ARRAYFN "(" {expr ","} ")"
+             | expr "<-" expr                          (array element)
              | "region" "(" "fun" "(" ")" "->" seq_expr ")"
-             | "fun" "(" {param ","}? ")" "->" expr
+             | "fun" params "->" expr
              | "match" seq_expr "with" "|"? arm ("|" arm)*
              | "function" "|"? arm ("|" arm)*
-ARRAYFN    ::= "Array.make" | "Array.get" | "Array.set" | "Array.length"
-lfun       ::= ID "(" {param ","}? ")" (":" typ)? "=" seq_expr
-ubase      ::= ID | ID "(" {expr ","}? ")" | ubase "." ID | "!" ubase
-             | "(" seq_expr ")"
+lfun       ::= fundef
+simple     ::= INT | FLOAT | "true" | "false" | STRING | ID
+             | "(" ")" | "(" seq_expr ")" | "begin" seq_expr? "end"
+             | "(" expr "," {expr ","} ")"                (tuple)
+             | "{" ID "=" expr (";" ID "=" expr)* "}"
+             | "{" simple "with" ID "=" expr (";" ID "=" expr)* "}"
+             | "[" "]" | "[" {expr ";"} "]" | "[|" {expr ";"}? "|]"
+             | "!" simple | "~-." simple | simple "." ID
+             | simple "." "(" seq_expr ")"             (array element)
 arm        ::= pattern ("when" expr)? "->" expr
 pattern    ::= cpat ("|" cpat)* | pattern "as" ID
-cpat       ::= apat ("::" cpat)?
-apat       ::= INT | "-" INT | ID | CTOR "(" {pattern ","} ")" | "[" "]"
+cpat       ::= bpat ("::" cpat)?
+bpat       ::= apat | CTOR apat
+apat       ::= INT | "-" INT | ID | "[" "]"
              | "(" pattern ")" | "(" pattern "," {pattern ","} ")"
              | "{" ID "=" pattern (";" ID "=" pattern)* "}"
 ```
 
 3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
-< `|` < `|>` (right) < `let`/`if` bodies < `:= <-` (right) < `||` < `&&` <
-`= != < > <= >=` (left) < `@` (right) < `::` (right) < `+ - +. -.`
+< `|` < `let`/`if` bodies < `:= <-` (right) < `||` < `&&` <
+`= != < > <= >= |>` (left) < `@` (right) < `::` (right) < `+ - +. -.`
 (left) < `* / % *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
-prefix `ref - ~-. lnot` < postfix `.( )` and `.` < prefix `!`, so `!r.f`
-is `(!r).f` as in OCaml.
+prefix `-` < calls `f x`, `ref x`, `lnot x` < postfix `.( )` and `.` <
+prefix `!` and `~-.`. These are OCaml's levels, so `!r.x` is `(!r).x`
+(`OF:t_deref_field`), `- f x` negates the call (`OF:t_neg_call`),
+`ref f x` is an error (`C:ref takes one operand`), and `r := x |> f`
+assigns the piped result (`OF:t_pipe_prec`, `OF:t_pipe_if`).
 `2 + 3 * 4 = 14`: `S:t01_arith_precedence`. Comparisons are left
 associative, so `a < b < c` compares a bool and is a type error
 (§5.4). The bitwise levels: `SX:t_bit_prec`; that the formatter's
@@ -242,10 +256,24 @@ nearest `if`. Branches are `expr`, not `seq_expr`: write
 parentheses. A `;` after an `if` sequences after the whole `if`.
 `SX:t_if`, `SX:t_begin`.
 
-3.3. **Calls** take a name: `ID(args)`. A call on any other expression
-(`(!r)(1)`, `f(1)(2)`) is a parse error; bind it with `let` first.
-`P-rej:callee_must_be_name`. `x |> f` is `f(x)` and `x |> f(a, b)` is
-`f(x, a, b)`: `S:t60_pipe` (first form); second form *unpinned*.
+3.3. **Calls** are written `f x y` (`OF:t_call`), and bind tighter than
+any binary operator (`OF:t_binds_tightest`), so a negative or compound
+argument needs parentheses: `f (-1) (a + b)`; `f x - 1` subtracts
+(`OF:t_minus`, `OF:t_negative`). What is called may be any `simple`:
+`(!r) 1`, `o.step 4`, `(f 1) 2` (`OF:t_deref`, `OF:t_field`,
+`OF:t_paren_head`). `f ()` calls a function without parameters.
+
+`(x, y)` is always one tuple, with or without a space before it: `f (x, y)`
+and `f(x, y)` pass one argument (`OF:t_tuple_arg`, `OF:t_glued`). Giving
+it to a function of two is an error that says so:
+`C:tuple for two arguments`, `C:tuple, unannotated`.
+
+`[` always starts a list, with or without a space: `f [1; 2]` and `f[1; 2]`
+pass one (`OF:t_list_arg`); an element is `xs.(0)`, also as an argument:
+`f xs.(0)` (`OF:t_index`).
+
+`x |> f a b` is `f a b x`: `S:t60_pipe`, `OF:t_pipe_last`,
+`OF:t_pipe_paren_last`, `OF:t_tuple_pipe`.
 
 3.4. **Match arms and lambda bodies extend as far as possible**: a
 nested `match` takes every following `| arm`, so parenthesize an inner
@@ -283,10 +311,10 @@ top-level `*`, so a tuple-typed field needs parentheses:
 cannot be parameterized (grammar).
 
 4.6. **Function types**: `t -> r` (one argument; `t1 * t2 -> r` is one
-tuple argument), `() -> r`, `(t1, t2) -> r` (n-ary).
-`U:test_parser_g4b/"n-ary arrow annotation"`, `ST:S3`.
+tuple argument), `unit -> r` (none, `OF:t_unit_type`), `t1 -> t2 -> r`
+(two). `U:test_parser_g4b/"arrow annotation"`, `ST:S3`.
 
-4.7. **Refs**: the annotation forms are `ref int` and `ref bool`; refs
+4.7. **Refs**: the annotation forms are `int ref` and `bool ref`; refs
 of other types (lists, closures) are created by `ref e` and inferred.
 `E-rej:value_restriction` (a `ref []`), `CF:ref_call`.
 
@@ -483,7 +511,7 @@ directly), and an array variable cannot be aliased:
 
 10.2. Reads `a.(i)` and writes `a.(i) <- v` take any int index;
 matrices use `m.(i).(j)` (a whole row `m.(i)` is not a value:
-`C:matrix row`). `Array.length(a)` works on both kinds of array:
+`C:matrix row`). `Array.length a` works on both kinds of array:
 `AR:t_literal`. The older `a[i]` is an error that names the new form:
 `C:bracket index`, `C:element assigned with :=`. `S:t23_arr_static_get` … `S:t31_mat_dyn`
 (static and dynamic indices, read-modify-write, non-constant literal
@@ -512,16 +540,16 @@ never touches another array: `AR:t_oob2`. (OCaml raises
 `verify/tests/sim_semantics/`; whether the compiler should reject
 constant out-of-range indices is open (D11).
 
-10.6. **Arrays (`t array`)**, OCaml's `Array` in call syntax:
-`Array.make(n, x)`, `Array.length(a)`, `a.(i)`, `a.(i) <- v`, and
-`Array.get(a, i)` / `Array.set(a, i, v)` for the last two.
+10.6. **Arrays (`t array`)**, OCaml's `Array`:
+`Array.make n x`, `Array.length a`, `a.(i)`, `a.(i) <- v`, and
+`Array.get a i` / `Array.set a i v` for the last two.
 - An array is a heap value: a name is a reference to it, so it can be
   aliased (`AR:t_alias`), returned (`AR:t_return`), stored in data, refs
   and closures (`AR:t_record`, `AR:t_ctor`, `AR:t_ref`, `AR:t_closure`)
   and passed to polymorphic functions (`AR:t_poly`).
 - The element type is any type but `unit` (`C:array of units`), arrays
   included: `AR:t_nested`. `Array.make` puts the same `x` in every slot,
-  so `Array.make(2, Array.make(3, 0))` has one shared row, as in OCaml:
+  so `Array.make 2 (Array.make 3 0)` has one shared row, as in OCaml:
   `AR:t_shared_rows`.
 - `n` may be computed (`AR:t_make_13`); `n <= 0` gives an empty array
   (`AR:t_make_neg`; OCaml raises for a negative length). Every evaluation
@@ -529,6 +557,8 @@ constant out-of-range indices is open (D11).
 - `a.(i) <- v` evaluates `a`, `i`, then `v`: `AR:t_order`.
 - A static array cannot be used where a `t array` is expected:
   `P-rej:array_alias_rejected`.
+- `Array.make` and the others are built in: they need all their arguments
+  (`C:array arity`); wrap one in a `fun` to pass it on.
 
 ## 11. `for` loops
 
@@ -556,8 +586,12 @@ Nothing runs if `hi < lo`. `hi` is evaluated first, each once.
 
 ## 12. ADTs and pattern matching
 
-12.1. Constructors are applied like calls, `C(a, b)`; a nullary
-constructor is written bare. `D:d01_nullary_enum`,
+12.1. A constructor takes one argument, `C a`. If it was declared with
+several fields (`C of int * int`), that is one value for each in
+parentheses, `C (a, b)`; if with one, `(a, b)` is a tuple, as in
+`Some (1, 2)` (`OF:t_some_pair`, `C:curried constructor`). In a pattern
+`C _` ignores all fields (`OF:t_ctor_wild`). A nullary constructor is
+written bare. `D:d01_nullary_enum`,
 `D:d02_ctor_field_dispatch`, `D:d03_single_ctor`. Constructor fields
 may be any value type, including lists, tuples, records, other ADTs,
 floats and bools: `D:d10_bool_field` … `D:d13_adt_in_adt`,
@@ -600,7 +634,7 @@ other alternatives (`SX:t_or_guard`).
 12.7. `p as x` also binds `x` to the whole value `p` matched; `as` binds
 looser than `|`. `SX:t_as`, `SX:t_as_whole`.
 
-12.8. `function p -> e | …` is `fun (x) -> match x with p -> e | …`.
+12.8. `function p -> e | …` is `fun x -> match x with p -> e | …`.
 `SX:t_function`.
 
 ## 13. Tuples, records, lists, global values
@@ -620,7 +654,7 @@ patterns. `S:t36_cons_head` … `S:t40_list_from_helper`,
 `E:e28_generic_head_tail`, `E:e29_generic_is_nil`. `head`/`tail` of
 `[]` are undefined. *Unpinned.*
 
-13.4. **Global values** `val g = [| c1; c2; … |]`: the right-hand side
+13.4. **Global values** `let g = [| c1; c2; … |]`: the right-hand side
 must be an array literal of int or float constants (`C:bad val RHS`).
 It is initialized once, at datapack load, into `mcaml:heap __g_<name>`;
 functions read and write it like a local array, and writes persist
@@ -634,15 +668,34 @@ tail-recursive: stack depth grows with the length of `a`.
 
 13.6. **`{ r with f = e; … }`** is a new record with the other fields
 taken from `r`, which is evaluated once, first. `r` may be a name, a
-call, a field or a `!`; parenthesize anything else. `SX:t_update`,
+field or a `!`; parenthesize anything else, calls included. `SX:t_update`,
 `SX:t_update_nested`.
 
 ## 14. Functions, closures, partial application
 
-14.1. Functions are uncurried: `f(a, b)`. Zero-argument functions are
-called `f()`: `S:t18_zero_arg_call`.
+14.1. A function has a fixed number of parameters: `let f x y` has two.
+Its type is written `int -> int -> int`; a function of one parameter
+that returns a function is `int -> (int -> int)`, a different type
+(`OF:t_arrow_type`, `C:function type shape`). `let f () = …` has none, and
+so has one whose only parameter has type `unit` (`OF:t_unit_param`):
+`S:t18_zero_arg_call`. A `()` among other parameters is one of type
+`unit` (`OF:t_unit_last`).
 
-14.2. **Lambdas** `fun (x: t) -> e` capture free variables by value
+A parameter may be a pattern that cannot fail: `let f (a, b) = …` takes one
+tuple, `let f { x = a } = …` a record (`OF:t_tuple_arg`,
+`OF:t_tuple_nested`, `OF:t_tuple_lambda`, `OF:t_record_param`,
+`OF:t_wild_param`, `C:tuple expected`). A result type that is left out is
+inferred, `unit` included (`OF:t_unit_result`).
+
+14.1a. **Currying.** `f a b c` gives `f` as many arguments as it takes
+and passes the rest to the function it returns, and so on
+(`OF:t_returned`, `OF:t_three`, `OF:t_local_chain`); all arguments are
+evaluated first, once, left to right (`OF:t_arg_order`). How many each
+takes comes from the definition of `f` or, for a parameter, from its
+annotation (`OF:t_param_chain`); where neither says, all the arguments go
+in one call. Too many is an error: `C:too many arguments`.
+
+14.2. **Lambdas** `fun (x : t) y -> e` capture free variables by value
 (locals are immutable, so this is unobservable) and refs by reference
 (§9.3). Function-typed parameters are called like functions.
 `ST:S3` (same-function, cross-function, multi-hop, ambiguous merge),
@@ -654,27 +707,30 @@ called `f()`: `S:t18_zero_arg_call`.
 `CF:overwrite_in_loop`. A lambda may capture a closure returned by an
 annotated factory: `RG:factory_capture`, `RG:pa_capture`.
 
-14.4. **Explicit partial application.** Calling a top-level function
-with fewer arguments yields a closure over the rest; the supplied
-arguments are evaluated once, at that point; `f()` names `f` as a
-value. `PA:local_pa`, `PA:arg_pa`, `PA:factory_pa`, `PA:multi_rest`,
+14.4. **Partial application.** Calling a function with fewer arguments
+yields a closure over the rest; the supplied arguments are evaluated
+once, at that point (`OF:t_partial`, `OF:t_partial_once`). It works for
+top-level functions, and for local ones and parameters whose definition
+or annotation gives the number of parameters (`OF:t_partial_local`,
+`OF:t_partial_param`). A top-level function's name is the function as a
+value (`OF:t_named_value`,
+`OF:t_named_nullary`). `PA:local_pa`, `PA:arg_pa`, `PA:factory_pa`, `PA:multi_rest`,
 `PA:zero_supplied`, `PA:eval_once`;
 `U:test_partial_app/"under-applied desugars"`,
 `"zero-supplied eta-expands"`, `"exact application untouched"`,
-`"over-application untouched"`. Functions with array, matrix or ref
+`"extra arguments go to the result"`. Functions with array, matrix or ref
 parameters cannot be partially applied
-(`U:test_partial_app/"array-param target skipped"`). There is no
-implicit currying (§3.3).
+or named as a value (`U:test_partial_app/"array-param target skipped"`).
 
-14.5. **Local functions.** `let g(x) = e in …` defines a function in an
-expression; `let rec g(x) = … and h(y) = … in …` one or more that may
+14.5. **Local functions.** `let g x = e in …` defines a function in an
+expression; `let rec g x = … and h y = … in …` one or more that may
 call themselves and each other. Without `rec`, `g` inside `e` means an
 outer `g`: `SX:t_local_shadow`, `C:local function not recursive`. They
 see the enclosing variables, as lambdas do, and static arrays too as
 long as they are only called, not used as values (`SX:t_captures`,
 `C:local function and a static array`). A call is a direct call and a
 self tail call a loop, exactly as for a top-level function
-(`SX:t_rec`, `SX:t_deep`); as a value (`f(g)`, `let h = g`) it is a
+(`SX:t_rec`, `SX:t_deep`); as a value (`f g`, `let h = g`) it is a
 closure (`SX:t_local_value`). One that uses no enclosing variable is
 polymorphic (`SX:t_local_poly`); any other has a single type.
 
@@ -682,7 +738,7 @@ polymorphic (`SX:t_local_poly`); any other has a single type.
 tuple, record, constructor or list may hold one: `CD:t_tuple`,
 `CD:t_record`, `CD:t_option`, `CD:t_list`, `CD:t_param_type`. In a type,
 a function type inside a constructor or tuple needs parentheses:
-`Step of (int -> step)`. `r.f(a, b)` calls the function in field `f` of
+`Step of (int -> step)`. `r.f a b` calls the function in field `f` of
 `r`; `r` is evaluated before the arguments: `CD:t_record`,
 `CD:t_nested_call`, `CD:t_two_args`. A type may contain itself through a
 function (`CD:t_stream`, `CD:t_state_machine`). Such data may be captured
@@ -741,8 +797,8 @@ and at runtime: `S:t61_fmul_neg_parity`, `S:t62_fdiv_neg_parity`.
 
 16.4. **Comparisons** compare encodings: `S:t52_fcmp`.
 
-16.5. **Conversions**: `to_float(i) = i * 65536`, `to_int(x) = x / 65536`
-(floor, so `to_int(-2.5) = -3`), and the free reinterpretations
+16.5. **Conversions**: `to_float i = i * 65536`, `to_int x = x / 65536`
+(floor, so `to_int (-2.5) = -3`), and the free reinterpretations
 `raw_of_float` / `float_of_raw`. `S:t51_float_conversions`,
 `P:sp14_to_int_floor`.
 
@@ -898,7 +954,7 @@ Rules above that no test pins (candidates for future tests):
 
 - Function signatures naming later-declared types (§1.3).
 - Unterminated comments; integer literal range (§2.2, §2.3, D1).
-- `x |> f(a)` (§3.3); greedy nested `match`/lambda bodies (§3.4).
+- Greedy nested `match`/lambda bodies (§3.4).
 - Builtin arity diagnostics (§5.7).
 - Tail calls to other functions use stack depth (§6.6).
 - `head`/`tail` of `[]` (§13.3).
@@ -934,15 +990,15 @@ behaviour looks unintended. None was changed by this document.
 - **D7. Stale counts.** README says `verify_canary.py` runs "five"
   suites and the script's docstring says ten; it runs twelve.
   `sim_check_suite.py`'s docstring says 64 checks; it asserts 66.
-- **D8. Duplicate top-level `fun` names compile silently**; the later
-  definition's file wins (`fun f() = 1` then `fun f() = 2`: `f()` is 2).
+- **D8. Duplicate top-level function names compile silently**; the later
+  definition's file wins (`let f () = 1` then `let f () = 2`: `f ()` is 2).
 - **D9. User functions named like runtime helpers** (`cons_head`,
   `obj_tag`, `apply`, `__globals_init`, `<f>_call1`, …) silently share a
   file with the helper (known, noted in `CLAUDE.md` under `layout.ml`);
   only `init` (always) and `rt` (nested layout) are reserved.
 - **D10. `$ret` after a `unit` function.** `CLAUDE.md` says every
   function writes `$ret` on exit; a `unit` function whose result comes
-  from `cmd!` (`fun u(): unit = cmd! "say x"`) leaves `$ret` untouched,
+  from `cmd!` (`let u () : unit = cmd! "say x"`) leaves `$ret` untouched,
   while one ending in `()` writes 0.
 - **D11. Static out-of-range indices** (`let a = [| 1; 2 |] in a.(5)`)
   compile without complaint and evaluate as §10.5 describes (0 for a

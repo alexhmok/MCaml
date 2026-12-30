@@ -14,6 +14,7 @@ A Node is (kind, type, attrs, children): attrs are non-node data (names,
 literals, patterns), children the sub-expressions. Kinds and layouts are
 listed in print_expr below.
 """
+import re
 
 
 class Node:
@@ -99,7 +100,7 @@ def type_str(t):
     if tag == "mat":
         return f"mat[int, {t[1]}, {t[2]}]"
     if tag == "ref":
-        return f"ref {t[1]}"
+        return f"{t[1]} ref"
     if tag in ("adt", "rec"):
         return t[1]
     if tag == "opt":
@@ -107,9 +108,7 @@ def type_str(t):
     if tag == "tup":
         return "(" + " * ".join(comp_str(x) for x in t[1]) + ")"
     if tag == "fn":
-        if t[1] == 1:
-            return "int -> int"
-        return "(" + ", ".join(["int"] * t[1]) + ") -> int"
+        return " -> ".join(["int"] * t[1] + ["int"])
     raise ValueError(t)
 
 
@@ -130,6 +129,29 @@ def lit(n):
     return f"({n})" if n < 0 else str(n)
 
 
+def as_arg(s):
+    """[s] as an argument of `f x y`, in parentheses unless it has them."""
+    if re.fullmatch(r"[\w.]+(\[[^\[\]]*\])?", s) or s == "[]":
+        return s
+    depth = 0
+    for i, c in enumerate(s):
+        depth += (c in "([{") - (c in ")]}")
+        if depth == 0:
+            return s if i == len(s) - 1 else f"({s})"
+    return f"({s})"
+
+
+def print_fields(xs, show):
+    """A constructor's argument: `C x`, `C (x, y)`."""
+    if len(xs) == 1:
+        return as_arg(show(xs[0]))
+    return "(" + ", ".join(show(x) for x in xs) + ")"
+
+
+def print_call(f, xs):
+    return f + " " + (" ".join(as_arg(print_expr(x)) for x in xs) or "()")
+
+
 def print_pat(p):
     tag = p[0]
     if tag == "w":
@@ -141,7 +163,7 @@ def print_pat(p):
     if tag == "c":
         if not p[2]:
             return p[1]
-        return f"{p[1]}(" + ", ".join(print_pat(x) for x in p[2]) + ")"
+        return f"{p[1]} " + print_fields(p[2], print_pat)
     if tag == "tup":
         return "(" + ", ".join(print_pat(x) for x in p[1]) + ")"
     if tag == "rec":
@@ -166,7 +188,7 @@ def print_expr(n):
         txt = repr(abs(a[0]))
         return f"(-{txt})" if a[0] < 0 else txt
     if k == "conv":                      # a = ("to_int"|"to_float",), c = [e]
-        return f"{a[0]}({P(c[0])})"
+        return print_call(a[0], c)
     if k == "unit":
         return "()"
     if k == "var":
@@ -178,7 +200,7 @@ def print_expr(n):
     if k == "let":                       # a = (name,), c = [e1, e2]
         return f"(let {a[0]} = {P(c[0])} in {P(c[1])})"
     if k == "letref":                    # a = (name,), c = [init, body]
-        return f"(let {a[0]} = ref {P(c[0])} in {P(c[1])})"
+        return f"(let {a[0]} = ref {as_arg(P(c[0]))} in {P(c[1])})"
     if k == "letarr":                    # a = (name,), c = elems + [body]
         els = "; ".join(P(x) for x in c[:-1])
         return f"(let {a[0]} = [| {els} |] in {P(c[-1])})"
@@ -195,15 +217,16 @@ def print_expr(n):
     if k == "say":
         return f'cmd! "say {a[0]}"'
     if k == "call":                      # a = (fname,), c = args
-        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+        return print_call(a[0], c)
     if k == "deref":
         return f"(!{a[0]})"
     if k == "assign":                    # a = (refname,), c = [e]
         return f"({a[0]} := {P(c[0])})"
     if k == "letheap":                   # a = (name,), c = [length, init, body]
-        return f"(let {a[0]} = Array.make({P(c[0])}, {P(c[1])}) in {P(c[2])})"
+        make = print_call("Array.make", c[:2])
+        return f"(let {a[0]} = {make} in {P(c[2])})"
     if k == "alen":
-        return f"Array.length({a[0]})"
+        return f"(Array.length {a[0]})"
     if k == "aget":                      # a = (arr,), c = [idx]
         return f"{a[0]}.({P(c[0])})"
     if k == "aset":                      # a = (arr,), c = [idx, v]
@@ -217,7 +240,7 @@ def print_expr(n):
     if k == "ctor":                      # a = (C,), c = fields
         if not c:
             return a[0]
-        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+        return f"{a[0]} " + print_fields(c, P)
     if k == "match":                     # a = pats, c = [scrut] + bodies
         arms = " ".join(f"| {print_pat(p)} -> {P(b)}" for p, b in zip(a, c[1:]))
         return f"(match {P(c[0])} with {arms})"
@@ -228,18 +251,18 @@ def print_expr(n):
     if k == "field":                     # a = (field,), c = [e]
         return f"({P(c[0])}).{a[0]}"
     if k == "callf":                     # a = (field,), c = [record] + args
-        return f"({P(c[0])}).{a[0]}(" + ", ".join(P(x) for x in c[1:]) + ")"
+        return print_call(f"({P(c[0])}).{a[0]}", c[1:])
     if k == "nil":
         return "[]"
     if k == "cons":
         return f"({P(c[0])} :: {P(c[1])})"
     if k == "lam":                       # a = params, c = [body]
-        ps = ", ".join(f"{p}: int" for p in a)
-        return f"(fun ({ps}) -> {P(c[0])})"
+        ps = " ".join(f"({p} : int)" for p in a) or "()"
+        return f"(fun {ps} -> {P(c[0])})"
     if k == "callv":                     # a = (var,), c = args
-        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+        return print_call(a[0], c)
     if k == "pa":                        # partial application, a = (fname,), c = supplied
-        return f"{a[0]}(" + ", ".join(P(x) for x in c) + ")"
+        return print_call(a[0], c) if c else a[0]
     raise ValueError(k)
 
 
@@ -259,8 +282,8 @@ def print_program(p):
         out.append(f"type {name} = {{ " +
                    "; ".join(f"{f} : {type_str(t)}" for f, t in fields) + " }")
     for name, vals in p.globals:
-        out.append(f"val {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
+        out.append(f"let {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
     for f in p.funcs:
-        ps = ", ".join(f"{n}: {type_str(t)}" for n, t in f.params)
-        out.append(f"fun {f.name}({ps}): {type_str(f.ret)} =\n  {print_expr(f.body)}")
+        ps = " ".join(f"({n} : {type_str(t)})" for n, t in f.params) or "()"
+        out.append(f"let rec {f.name} {ps} : {type_str(f.ret)} =\n  {print_expr(f.body)}")
     return "\n".join(out) + "\n"

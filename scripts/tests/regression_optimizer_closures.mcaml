@@ -37,14 +37,14 @@
       transitive reach). *)
 
 (* --- 1: unroll trip-count from stale post-call constants --- *)
-fun unroll_stale(): int =
+let unroll_stale () : int =
   let acc0 = 0 - 15 in
   let r = ref acc0 in
   (for i = 1 to 4 do r := !r * acc0 done);
   !r + (0 - 12)                     (* (-15)^4 - 12 = 50613 *)
 
 (* --- 2: SR if-merge misclassification --- *)
-fun sr_ifmerge_mul(): int =
+let sr_ifmerge_mul () : int =
   let acc0 = 0 - 17 in
   let r = ref acc0 in
   (for i = 0 to 4 do
@@ -52,7 +52,7 @@ fun sr_ifmerge_mul(): int =
   done);
   !r                                (* -17 - 20*(0+1+4+9) = -297 *)
 
-fun sr_ifmerge_add(): int =
+let sr_ifmerge_add () : int =
   let acc0 = 0 - 17 in
   let r = ref acc0 in
   (for i = 0 to 4 do
@@ -62,90 +62,90 @@ fun sr_ifmerge_add(): int =
 
 (* SR must still FIRE on the legit derived-IV shape (value pin only;
    the carrier rewrite is visible as $ref_sr slots in the build). *)
-fun sr_legit_inner(row: int, j: int, cols: int, acc: int): int =
+let rec sr_legit_inner (row : int) (j : int) (cols : int) (acc : int) : int =
   if j >= cols then acc
   else (let idx = row * cols + j in
-        sr_legit_inner(row, j + 1, cols, acc + idx))
+        sr_legit_inner row (j + 1) cols (acc + idx))
 
-fun sr_legit(): int = sr_legit_inner(2, 0, 4, 0)   (* 8+9+10+11 = 38 *)
+let sr_legit () : int = sr_legit_inner 2 0 4 0   (* 8+9+10+11 = 38 *)
 
 (* --- 3: lambda capturing refs --- *)
-fun lambda_ref_loop(): int =
+let lambda_ref_loop () : int =
   let r = ref 0 in
-  let bump = fun (x: int) -> (r := !r + x; !r) in
+  let bump = fun (x : int) -> (r := !r + x; !r) in
   (for i = 1 to 5 do
-    let _ = bump(i) in ()
+    let _ = bump i in ()
   done);
   !r                                (* 1+2+3+4 = 10 *)
 
-fun lambda_ref_shared(): int =
+let lambda_ref_shared () : int =
   let r = ref 5 in
-  let inc = fun (x: int) -> (r := !r + x; 0) in
-  let dbl = fun (x: int) -> (r := !r * x; 0) in
-  let _ = inc(3) in
-  let _ = dbl(2) in
-  let _ = inc(1) in
+  let inc = fun (x : int) -> (r := !r + x; 0) in
+  let dbl = fun (x : int) -> (r := !r * x; 0) in
+  let _ = inc 3 in
+  let _ = dbl 2 in
+  let _ = inc 1 in
   !r                                (* 17 *)
 
 (* --- 4: lambda capturing a factory-returned / partial-app closure --- *)
-fun make_outer(k: int): int -> int =
-  fun (x: int) -> x * k + 1
+let make_outer (k : int) : int -> int =
+  fun (x : int) -> x * k + 1
 
-fun factory_capture(): int =
-  let f = make_outer(3) in
-  let g = fun (y: int) -> f(y) + f(y + 1) in
-  g(2)                              (* 7 + 10 = 17 *)
+let factory_capture () : int =
+  let f = make_outer 3 in
+  let g = fun (y : int) -> f y + f (y + 1) in
+  g 2                              (* 7 + 10 = 17 *)
 
-fun add2(a: int, b: int): int = a + b
+let add2 (a : int) (b : int) : int = a + b
 
-fun pa_capture(): int =
-  let f = add2(5) in
-  let g = fun (y: int) -> f(y) * 2 in
-  g(3)                              (* 16 *)
+let pa_capture () : int =
+  let f = add2 5 in
+  let g = fun (y : int) -> f y * 2 in
+  g 3                              (* 16 *)
 
 (* --- 5: SR latch stride must survive non-tail calls / re-entry --- *)
-fun sr_clob(a: int, b: int, c: int): int =
-  if a <= 0 then b + c else sr_clob(a - 1, b, c) + 1
+let rec sr_clob (a : int) (b : int) (c : int) : int =
+  if a <= 0 then b + c else sr_clob (a - 1) b c + 1
 
-fun sr_param_loop(i: int, n: int, w: int, acc: int): int =
+let rec sr_param_loop (i : int) (n : int) (w : int) (acc : int) : int =
   if i >= n then acc
   else (let j = i * w in
-        let t = sr_clob(1, 100, 0) in
-        sr_param_loop(i + 1, n, w, acc + j + t))
+        let t = sr_clob 1 100 0 in
+        sr_param_loop (i + 1) n w (acc + j + t))
 
-fun sr_param_stride(): int = sr_param_loop(0, 4, 3, 0)
+let sr_param_stride () : int = sr_param_loop 0 4 3 0
                                     (* 3*(0+1+2+3) + 4*101 = 422 *)
 
-fun sr_reenter_loop(i: int, n: int, acc: int): int =
+let rec sr_reenter_loop (i : int) (n : int) (acc : int) : int =
   if i >= n then acc
   else (let j = i * 5 in
-        let t = (if n > 1 then sr_reenter_loop(0, n - 1, 0) else 0) in
-        sr_reenter_loop(i + 1, n, acc + j + t))
+        let t = (if n > 1 then sr_reenter_loop 0 (n - 1) 0 else 0) in
+        sr_reenter_loop (i + 1) n (acc + j + t))
 
-fun sr_reenter(): int = sr_reenter_loop(0, 3, 0)   (* 15 + 3*5 + 0 = 30 *)
+let sr_reenter () : int = sr_reenter_loop 0 3 0   (* 15 + 3*5 + 0 = 30 *)
 
-fun sr_mk(p: int): int -> int =
-  fun (z: int) -> (if z > 0 then sr_fl(0, z, p, 0) else 0)
-fun sr_fl(i: int, n: int, w: int, acc: int): int =
+let sr_mk (p : int) : int -> int =
+  fun (z : int) -> (if z > 0 then sr_fl 0 z p 0 else 0)
+let rec sr_fl (i : int) (n : int) (w : int) (acc : int) : int =
   if i >= n then acc
   else (let j = i * w + 1 in
-        let g = sr_mk(w) in
-        let t = g(n - 1) in
-        sr_fl(i + 1, n, w, acc + j + t))
-fun sr_factory(): int = sr_fl(0, 4, 3, 0)          (* 154 *)
+        let g = sr_mk w in
+        let t = g (n - 1) in
+        sr_fl (i + 1) n w (acc + j + t))
+let sr_factory () : int = sr_fl 0 4 3 0          (* 154 *)
 
-fun sr_mr_b(k: int): int = if k <= 0 then 0 else sr_mr_loop(0, k - 1, 2, 0)
-fun sr_mr_loop(i: int, n: int, w: int, acc: int): int =
+let sr_mr_b (k : int) : int = if k <= 0 then 0 else sr_mr_loop 0 (k - 1) 2 0
+let rec sr_mr_loop (i : int) (n : int) (w : int) (acc : int) : int =
   if i >= n then acc
   else (let j = i * w in
-        let t = sr_mr_b(n - 1) in
-        sr_mr_loop(i + 1, n, w, acc + j + t))
-fun sr_mutual(): int = sr_mr_loop(0, 4, 3, 0)      (* 26 *)
+        let t = sr_mr_b (n - 1) in
+        sr_mr_loop (i + 1) n w (acc + j + t))
+let sr_mutual () : int = sr_mr_loop 0 4 3 0      (* 26 *)
 
-fun sr_tb_cb(k: int): int = sr_tb_loop(0, k, 2, 0)  (* loop call in tail position *)
-fun sr_tb_loop(i: int, n: int, w: int, acc: int): int =
+let sr_tb_cb (k : int) : int = sr_tb_loop 0 k 2 0  (* loop call in tail position *)
+let rec sr_tb_loop (i : int) (n : int) (w : int) (acc : int) : int =
   if i >= n then acc
   else (let j = i * w in
-        let t = (if n > 1 then sr_tb_cb(n - 1) else 0) in
-        sr_tb_loop(i + 1, n, w, acc + j + t))
-fun sr_tailback(): int = sr_tb_loop(0, 4, 3, 0)    (* 66 *)
+        let t = (if n > 1 then sr_tb_cb (n - 1) else 0) in
+        sr_tb_loop (i + 1) n w (acc + j + t))
+let sr_tailback () : int = sr_tb_loop 0 4 3 0    (* 66 *)

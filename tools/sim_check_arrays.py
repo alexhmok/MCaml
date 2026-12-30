@@ -23,7 +23,7 @@ WANT = {
     "t_make_64": 64064, "t_make_neg": 0, "t_big": 100003,
     "t_independent3": 51,
     "t_bool": 10, "t_float": 245760, "t_lists": 154, "t_nested": 73072,
-    "t_shared_rows": 8, "t_funs": 50,
+    "t_shared_rows": 8, "t_funs": 50, "t_partial": 35,
     "t_record": 41, "t_tuple": 7, "t_list_of_arrays": 34, "t_ctor": 1508,
     "t_closure": 43, "t_ref": 11, "t_poly": 124, "t_inferred": 7,
     "t_recursion": 6, "t_oob2": 51, "t_order": 123,
@@ -35,7 +35,7 @@ def main() -> int:
     sim.DIR = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build_arrays")
     sys.setrecursionlimit(20000)
     with open(SOURCE, encoding="utf-8") as f:
-        declared = re.findall(r"^fun (t_\w+) \(\)", f.read(), re.M)
+        declared = re.findall(r"^let (t_\w+) \(\)", f.read(), re.M)
     assert sorted(declared) == sorted(WANT), "entries and expected values differ"
     bad = 0
     for name in declared:

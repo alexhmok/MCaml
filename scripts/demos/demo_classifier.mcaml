@@ -57,20 +57,20 @@
    verbatim from scripts/primitives_v1.mcaml; change them there first,
    then sync here. *)
 
-fun dot(a: arr[int, 4], b: arr[int, 4]): int =
+let dot (a : arr[int, 4]) (b : arr[int, 4]) : int =
   let acc = ref 0 in
   for i = 0 to 4 do
     acc := !acc + a.(i) * b.(i)
   done;
   !acc
 
-fun vec_add_into(dst: arr[int, 4], a: arr[int, 4], b: arr[int, 4]): int =
+let vec_add_into (dst : arr[int, 4]) (a : arr[int, 4]) (b : arr[int, 4]) : int =
   for i = 0 to 4 do
     dst.(i) <- a.(i) + b.(i)
   done;
   0
 
-fun vec_scale_into(dst: arr[int, 4], a: arr[int, 4], k: int): int =
+let vec_scale_into (dst : arr[int, 4]) (a : arr[int, 4]) (k : int) : int =
   for i = 0 to 4 do
     dst.(i) <- a.(i) * k
   done;
@@ -88,26 +88,26 @@ fun vec_scale_into(dst: arr[int, 4], a: arr[int, 4], k: int): int =
 (* dst := k * (src + bias). [vec_scale_into] is called with dst as both
    destination and source, which works because the compiled body reads
    each element before writing it back. *)
-fun preprocess(dst: arr[int, 4], src: arr[int, 4], bias: arr[int, 4], k: int): int =
-  vec_add_into(dst, src, bias);
-  vec_scale_into(dst, dst, k);
+let preprocess (dst : arr[int, 4]) (src : arr[int, 4]) (bias : arr[int, 4]) (k : int) : int =
+  vec_add_into dst src bias;
+  vec_scale_into dst dst k;
   0
 
 (* Single-class score. Allocates a compile-time scratch array (one aid
    per source occurrence, regardless of call count), runs preprocessing,
    returns dot(scratch, w). *)
-fun score_one(
-      sample: arr[int, 4],
-      bias: arr[int, 4],
-      k: int,
-      w: arr[int, 4]): int =
+let score_one
+      (sample : arr[int, 4])
+      (bias : arr[int, 4])
+      (k : int)
+      (w : arr[int, 4]) : int =
   let scratch = [| 0; 0; 0; 0 |] in
-  preprocess(scratch, sample, bias, k);
-  dot(scratch, w)
+  preprocess scratch sample bias k;
+  dot scratch w
 
 (* -------- main entry point -------- *)
 
-fun main(x: int): int =
+let main (x : int) : int =
   (* Reset the global tick_guard counter. $tick_iters is a single
      shared scoreboard slot across every guarded loop in the program,
      and scoreboard state persists across /function invocations — so a
@@ -160,9 +160,9 @@ fun main(x: int): int =
      (see the header comment). *)
   for iter = 0 to 500 do
     (* --- sample 0, scale = 2 --- *)
-    let a0 = score_one(sample0, bias, 2, w_a) in
-    let b0 = score_one(sample0, bias, 2, w_b) in
-    let c0 = score_one(sample0, bias, 2, w_c) in
+    let a0 = score_one sample0 bias 2 w_a in
+    let b0 = score_one sample0 bias 2 w_b in
+    let c0 = score_one sample0 bias 2 w_c in
     if a0 >= b0 then
       if a0 >= c0 then votes_a := !votes_a + 1
       else votes_c := !votes_c + 1
@@ -171,9 +171,9 @@ fun main(x: int): int =
       else votes_c := !votes_c + 1;
 
     (* --- sample 1, scale = 3 --- *)
-    let a1 = score_one(sample1, bias, 3, w_a) in
-    let b1 = score_one(sample1, bias, 3, w_b) in
-    let c1 = score_one(sample1, bias, 3, w_c) in
+    let a1 = score_one sample1 bias 3 w_a in
+    let b1 = score_one sample1 bias 3 w_b in
+    let c1 = score_one sample1 bias 3 w_c in
     if a1 >= b1 then
       if a1 >= c1 then votes_a := !votes_a + 1
       else votes_c := !votes_c + 1
@@ -182,9 +182,9 @@ fun main(x: int): int =
       else votes_c := !votes_c + 1;
 
     (* --- sample 2, scale = 2 --- *)
-    let a2 = score_one(sample2, bias, 2, w_a) in
-    let b2 = score_one(sample2, bias, 2, w_b) in
-    let c2 = score_one(sample2, bias, 2, w_c) in
+    let a2 = score_one sample2 bias 2 w_a in
+    let b2 = score_one sample2 bias 2 w_b in
+    let c2 = score_one sample2 bias 2 w_c in
     if a2 >= b2 then
       if a2 >= c2 then votes_a := !votes_a + 1
       else votes_c := !votes_c + 1
@@ -193,9 +193,9 @@ fun main(x: int): int =
       else votes_c := !votes_c + 1;
 
     (* --- sample 3, scale = 3 --- *)
-    let a3 = score_one(sample3, bias, 3, w_a) in
-    let b3 = score_one(sample3, bias, 3, w_b) in
-    let c3 = score_one(sample3, bias, 3, w_c) in
+    let a3 = score_one sample3 bias 3 w_a in
+    let b3 = score_one sample3 bias 3 w_b in
+    let c3 = score_one sample3 bias 3 w_c in
     if a3 >= b3 then
       if a3 >= c3 then votes_a := !votes_a + 1
       else votes_c := !votes_c + 1

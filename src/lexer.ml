@@ -2803,18 +2803,18 @@ let __ocaml_lex_tables = {
    "";
 }
 
-let rec read lexbuf =
-   __ocaml_lex_read_rec lexbuf 0
-and __ocaml_lex_read_rec lexbuf __ocaml_lex_state =
+let rec token lexbuf =
+   __ocaml_lex_token_rec lexbuf 0
+and __ocaml_lex_token_rec lexbuf __ocaml_lex_state =
   match Lexing.engine __ocaml_lex_tables __ocaml_lex_state lexbuf with
       | 0 ->
 # 40 "lexer.mll"
-             ( read lexbuf )
+             ( token lexbuf )
 # 2814 "lexer.ml"
 
   | 1 ->
 # 41 "lexer.mll"
-             ( next_line lexbuf; read lexbuf )
+             ( next_line lexbuf; token lexbuf )
 # 2819 "lexer.ml"
 
   | 2 ->
@@ -3313,7 +3313,7 @@ and __ocaml_lex_read_rec lexbuf __ocaml_lex_state =
 # 3314 "lexer.ml"
 
   | __ocaml_lex_state -> lexbuf.Lexing.refill_buff lexbuf;
-      __ocaml_lex_read_rec lexbuf __ocaml_lex_state
+      __ocaml_lex_token_rec lexbuf __ocaml_lex_state
 
 and read_string buf lexbuf =
    __ocaml_lex_read_string_rec buf lexbuf 191
@@ -3393,7 +3393,7 @@ and __ocaml_lex_read_comment_rec start buf lexbuf __ocaml_lex_state =
                  comments := (start, Lexing.lexeme_end lexbuf,
                               Buffer.contents buf) :: !comments
                end;
-               read lexbuf )
+               token lexbuf )
 # 3398 "lexer.ml"
 
   | 1 ->
@@ -3418,3 +3418,8 @@ and __ocaml_lex_read_comment_rec start buf lexbuf __ocaml_lex_state =
 
 ;;
 
+# 194 "lexer.mll"
+ 
+  let read = token
+
+# 3426 "lexer.ml"

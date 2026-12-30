@@ -79,13 +79,22 @@ let rename_params env params =
     ((p', t) :: ps, M.add p p' acc_env)
   ) params ([], env)
 
+(* The top-level `let` (no `rec`) being renamed, if any. *)
+let not_rec : string option ref = ref None
+
+let check_rec x =
+  if !not_rec = Some x then
+    Srcloc.at_name x (fun () ->
+      failwith (Printf.sprintf
+        "'%s' is used in its own definition: write `let rec %s`" x x))
+
 (* Rename Expressions *)
 let rec g env e =
   match e with
   | Var x ->
       Var (match M.find_opt x env with
            | Some x' -> Srcloc.rename_use ~src:x x'
-           | None -> x)
+           | None -> check_rec x; x)
   | Let (x, e1, e2) ->
       let x' = new_name x in
       let env' = M.add x x' env in
@@ -108,8 +117,9 @@ let rec g env e =
   | App(f, args) ->
       let f = match M.find_opt f env with
         | Some f' -> Srcloc.rename_use ~src:f f'
-        | None -> f in
+        | None -> check_rec f; f in
       App (f, List.map (g env) args)
+  | Apply (f, args) -> let f = g env f in Apply (f, List.map (g env) args)
   | Lambda (params, body) ->
       let (params', env') = rename_params env params in
       Lambda (params', g env' body)
@@ -281,9 +291,12 @@ let h env d =
       let (params', env') = rename_params env params in
 
       (* 2. Rename body using new param names *)
-      Fun (name, params', ret, g env' body)
+      not_rec := if List.memq name !nonrec_funs then Some name else None;
+      Fun.protect ~finally:(fun () -> not_rec := None) (fun () ->
+        Fun (name, params', ret, g env' body))
 
 (* Restart binder numbering (language server re-analysis). *)
 let reset () =
   counter := 0;
+  nonrec_funs := [];
   Hashtbl.reset source_names

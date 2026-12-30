@@ -4,159 +4,159 @@
    written there. *)
 
 type button = { cost : int; action : int -> int }
-type event = { fire : () -> unit }
-type binop = { op : (int, int) -> int }
+type event = { fire : unit -> unit }
+type binop = { op : int -> int -> int }
 type check = { ok : int -> bool }
 type wave = { shape : float -> float }
 type maker = { mk : int -> (int -> int) }
 
 (* recursive through a function *)
 type step = Done of int | Step of (int -> step)
-type stream = Item of int * (() -> stream)
+type stream = Item of int * (unit -> stream)
 type 'a job = Job of ('a -> int) * 'a
 
 (* --- records --- *)
-fun t_record(): int =                                                 (* 17 *)
+let t_record () : int =                                                 (* 17 *)
   let k = 3 in
-  let b = { cost = 5; action = fun (x: int) -> x * k } in
-  b.action(4) + b.cost
-fun t_record_match(): int =                                           (* 9 *)
-  match { cost = 2; action = fun (x: int) -> x + 1 } with
-  { cost = c; action = f } -> f(6) + c
-fun total(l: button list, x: int): int = match l with
+  let b = { cost = 5; action = fun (x : int) -> x * k } in
+  b.action 4 + b.cost
+let t_record_match () : int =                                           (* 9 *)
+  match { cost = 2; action = fun (x : int) -> x + 1 } with
+  { cost = c; action = f } -> f 6 + c
+let rec total (l : button list) (x : int) : int = match l with
   | [] -> 0
-  | b :: t -> b.action(x) + b.cost + total(t, x)
-fun t_menu(): int =                                                   (* 131 *)
+  | b :: t -> b.action x + b.cost + total t x
+let t_menu () : int =                                                   (* 131 *)
   let k = 3 in
-  total([{ cost = 1; action = fun (x: int) -> x * k };
-         { cost = 2; action = fun (x: int) -> x + 100 }], 7)
-fun pick(up: bool): button =
-  if up then { cost = 0; action = fun (x: int) -> x + 1 }
-  else { cost = 0; action = fun (x: int) -> x - 1 }
-fun t_branches(): int = pick(true).action(10) * 100 + pick(false).action(10) (* 1109 *)
-fun t_nested_call(): int =                                            (* 18 *)
-  let b = { cost = 0; action = fun (x: int) -> x * 3 } in
-  b.action(b.action(2))
-fun t_same_name(): int =                                              (* 10 *)
+  total [{ cost = 1; action = fun (x : int) -> x * k };
+         { cost = 2; action = fun (x : int) -> x + 100 }] 7
+let pick (up : bool) : button =
+  if up then { cost = 0; action = fun (x : int) -> x + 1 }
+  else { cost = 0; action = fun (x : int) -> x - 1 }
+let t_branches () : int = (pick true).action 10 * 100 + (pick false).action 10 (* 1109 *)
+let t_nested_call () : int =                                            (* 18 *)
+  let b = { cost = 0; action = fun (x : int) -> x * 3 } in
+  b.action (b.action 2)
+let t_same_name () : int =                                              (* 10 *)
   let action = 9 in
-  let b = { cost = 0; action = fun (x: int) -> x + 1 } in
-  b.action(action)
-fun t_update(): int =                                                 (* 16 *)
-  let b = { cost = 2; action = fun (x: int) -> x } in
-  let c = { b with action = fun (x: int) -> b.action(x) * b.cost } in
-  c.action(8)
-fun t_two_args(): int =                                               (* 7 *)
-  let b = { op = fun (x: int, y: int) -> x - y } in b.op(9, 2)
-fun t_bool(): int =                                                   (* 10 *)
-  let b = { ok = fun (x: int) -> x > 2 } in
-  (if b.ok(3) then 10 else 0) + (if b.ok(1) then 1 else 0)
-fun t_float(): int =                                                  (* 4 *)
+  let b = { cost = 0; action = fun (x : int) -> x + 1 } in
+  b.action action
+let t_update () : int =                                                 (* 16 *)
+  let b = { cost = 2; action = fun (x : int) -> x } in
+  let c = { b with action = fun (x : int) -> b.action x * b.cost } in
+  c.action 8
+let t_two_args () : int =                                               (* 7 *)
+  let b = { op = fun (x : int) (y : int) -> x - y } in b.op 9 2
+let t_bool () : int =                                                   (* 10 *)
+  let b = { ok = fun (x : int) -> x > 2 } in
+  (if b.ok 3 then 10 else 0) + (if b.ok 1 then 1 else 0)
+let t_float () : int =                                                  (* 4 *)
   let k = 0.5 in
-  let w = { shape = fun (x: float) -> x *. k } in
-  to_int(w.shape(8.0))
-fun t_ref(): int =                                                    (* 8 *)
-  let r = ref { cost = 0; action = fun (x: int) -> x } in
-  r := { cost = 0; action = fun (x: int) -> x + 7 };
-  (!r).action(1)
+  let w = { shape = fun (x : float) -> x *. k } in
+  to_int (w.shape 8.0)
+let t_ref () : int =                                                    (* 8 *)
+  let r = ref { cost = 0; action = fun (x : int) -> x } in
+  r := { cost = 0; action = fun (x : int) -> x + 7 };
+  (!r).action 1
 
 (* --- tuples, constructors, lists --- *)
-fun app(p) = match p with (g, n) -> g(n)
-fun t_tuple(): int =                                                  (* 16 *)
-  if app((fun (x: int) -> x > 3, 5)) then app((fun (x: int) -> x + 1, 15))
+let app p = match p with (g, n) -> g n
+let t_tuple () : int =                                                  (* 16 *)
+  if app (fun (x : int) -> x > 3, 5) then app (fun (x : int) -> x + 1, 15)
   else 0
-fun orelse(o, x) = match o with Some(g) -> g(x) | None -> x
-fun t_option(): int = orelse(Some(fun (x: int) -> x * 2), 4) + orelse(None, 1) (* 9 *)
-fun pipeline(l, x) = match l with [] -> x | g :: t -> pipeline(t, g(x))
-fun t_list(): int =                                                   (* 47 *)
-  pipeline([fun (x: int) -> x + 1; fun (x: int) -> x * 10;
-            fun (x: int) -> x - 3], 4)
-fun map(g, l) = match l with [] -> [] | h :: t -> g(h) :: map(g, t)
-fun t_map_makes_functions(): int =                                    (* 320 *)
-  match map(fun (n: int) -> fun (x: int) -> x * n, [2; 3]) with
-  | a :: b :: _ -> a(10) + b(100)
+let orelse o x = match o with Some g -> g x | None -> x
+let t_option () : int = orelse (Some (fun (x : int) -> x * 2)) 4 + orelse None 1 (* 9 *)
+let rec pipeline l x = match l with [] -> x | g :: t -> pipeline t (g x)
+let t_list () : int =                                                   (* 47 *)
+  pipeline [fun (x : int) -> x + 1; fun (x : int) -> x * 10;
+            fun (x : int) -> x - 3] 4
+let rec map g l = match l with [] -> [] | h :: t -> g h :: map g t
+let t_map_makes_functions () : int =                                    (* 320 *)
+  match map (fun (n : int) -> fun (x : int) -> x * n) [2; 3] with
+  | a :: b :: _ -> a 10 + b 100
   | _ -> 0
-fun run(j) = match j with Job(g, v) -> g(v)
-fun t_param_type(): int =                                             (* 13 *)
-  run(Job(fun (x: int) -> x + 1, 2))
-  + run(Job(fun (x: bool) -> if x then 10 else 20, true))
-fun from(n: int): stream = Item(n, fun () -> from(n + 1))
-fun nth(s: stream, i: int): int = match s with
-  Item(h, t) -> if i = 0 then h else nth(t(), i - 1)
-fun t_stream(): int = nth(from(5), 7)                                 (* 12 *)
-fun count(a: int): step =
-  Step(fun (n: int) -> if n = 0 then Done(a) else count(a + n))
-fun drive(s: step, n: int): int = match s with
-  | Done(r) -> r
-  | Step(k) -> drive(k(n), n - 1)
-fun t_state_machine(): int = drive(count(0), 60)                      (* 1830 *)
+let run j = match j with Job (g, v) -> g v
+let t_param_type () : int =                                             (* 13 *)
+  run (Job (fun (x : int) -> x + 1, 2))
+  + run (Job (fun (x : bool) -> if x then 10 else 20, true))
+let rec from (n : int) : stream = Item (n, fun () -> from (n + 1))
+let rec nth (s : stream) (i : int) : int = match s with
+  Item (h, t) -> if i = 0 then h else nth (t ()) (i - 1)
+let t_stream () : int = nth (from 5) 7                                 (* 12 *)
+let rec count (a : int) : step =
+  Step (fun (n : int) -> if n = 0 then Done a else count (a + n))
+let rec drive (s : step) (n : int) : int = match s with
+  | Done r -> r
+  | Step k -> drive (k n) (n - 1)
+let t_state_machine () : int = drive (count 0) 60                      (* 1830 *)
 
 (* --- where the function comes from --- *)
-fun dbl(x: int): int = x * 2
-fun add(x: int, y: int): int = x + y
-fun t_named(): int =                                                  (* 14 *)
-  let a = { cost = 0; action = dbl() } in
-  let b = { cost = 0; action = add(2) } in
-  a.action(4) + b.action(4)
-fun t_local_rec(): int =                                              (* 32 *)
+let dbl (x : int) : int = x * 2
+let add (x : int) (y : int) : int = x + y
+let t_named () : int =                                                  (* 14 *)
+  let a = { cost = 0; action = dbl } in
+  let b = { cost = 0; action = add 2 } in
+  a.action 4 + b.action 4
+let t_local_rec () : int =                                              (* 32 *)
   let k = 2 in
-  let rec p(n) = if n = 0 then 1 else k * p(n - 1) in
+  let rec p n = if n = 0 then 1 else k * p (n - 1) in
   let b = { cost = 0; action = p } in
-  b.action(5)
-fun keep(g: int -> int): button = { cost = g(0); action = g }
-fun t_param(): int =                                                  (* 12 *)
-  let b = keep(fun (x: int) -> x + 5) in b.action(2) + b.cost
-fun t_direct_and_stored(): int =                                      (* 5 *)
-  let g = fun (x: int) -> x + 1 in
+  b.action 5
+let keep (g : int -> int) : button = { cost = g 0; action = g }
+let t_param () : int =                                                  (* 12 *)
+  let b = keep (fun (x : int) -> x + 5) in b.action 2 + b.cost
+let t_direct_and_stored () : int =                                      (* 5 *)
+  let g = fun (x : int) -> x + 1 in
   let b = { cost = 0; action = g } in
-  g(1) + b.action(2)
-fun t_returns_function(): int =                                       (* 42 *)
-  let m = { mk = fun (a: int) -> fun (c: int) -> a * 10 + c } in
-  let g = m.mk(4) in g(2)
+  g 1 + b.action 2
+let t_returns_function () : int =                                       (* 42 *)
+  let m = { mk = fun (a : int) -> fun (c : int) -> a * 10 + c } in
+  let g = m.mk 4 in g 2
 
 (* --- captured by another lambda --- *)
-fun ap(g: int -> int, x: int): int = g(x)
-fun wrap(b: button): button =
-  { b with action = fun (x: int) -> b.action(x) + 10 }
-fun t_wrap(): int =                                                   (* 26 *)
-  let b = wrap(wrap({ cost = 0; action = fun (x: int) -> x * 2 })) in
-  b.action(3)
-fun t_capture_pattern(): int =                                        (* 15 *)
-  match (fun (x: int) -> x + 1, 3) with
-  (g, n) -> ap(fun (y: int) -> g(y) * n, 4)
-fun first_twice(l) = match l with
-  | g :: _ -> ap(fun (y: int) -> g(y) * 2, 4)
+let ap (g : int -> int) (x : int) : int = g x
+let wrap (b : button) : button =
+  { b with action = fun (x : int) -> b.action x + 10 }
+let t_wrap () : int =                                                   (* 26 *)
+  let b = wrap (wrap { cost = 0; action = fun (x : int) -> x * 2 }) in
+  b.action 3
+let t_capture_pattern () : int =                                        (* 15 *)
+  match (fun (x : int) -> x + 1, 3) with
+  (g, n) -> ap (fun (y : int) -> g y * n) 4
+let first_twice l = match l with
+  | g :: _ -> ap (fun (y : int) -> g y * 2) 4
   | [] -> 0
-fun t_capture_element(): int = first_twice([fun (x: int) -> x + 1])   (* 10 *)
+let t_capture_element () : int = first_twice [fun (x : int) -> x + 1]   (* 10 *)
 
 (* --- unit results --- *)
-fun t_unit(): int =                                                   (* 4 *)
+let t_unit () : int =                                                   (* 4 *)
   let r = ref 1 in
-  let bump() = r := !r * 2 in
-  let l = [{ fire = fun () -> r := !r }; { fire = fun () -> bump() };
+  let bump () = r := !r * 2 in
+  let l = [{ fire = fun () -> r := !r }; { fire = fun () -> bump () };
            { fire = bump }] in
-  let rec go(l) = match l with [] -> () | e :: t -> (e.fire(); go(t)) in
-  go(l); !r
+  let rec go l = match l with [] -> () | e :: t -> (e.fire (); go t) in
+  go l; !r
 
 (* --- loops, recursion, regions --- *)
-fun t_for(): int =                                                    (* 14 *)
+let t_for () : int =                                                    (* 14 *)
   let s = ref 0 in
-  let b = { cost = 0; action = fun (x: int) -> x * x } in
-  for i = 0 to 4 do s := !s + b.action(i) done;
+  let b = { cost = 0; action = fun (x : int) -> x * x } in
+  for i = 0 to 4 do s := !s + b.action i done;
   !s
-fun t_for_pattern(): int =                                            (* 6 *)
+let t_for_pattern () : int =                                            (* 6 *)
   let s = ref 0 in
-  (match (fun (x: int) -> x + 1, 3) with
-   (g, n) -> for i = 0 to n do s := !s + g(i) done);
+  (match (fun (x : int) -> x + 1, 3) with
+   (g, n) -> for i = 0 to n do s := !s + g i done);
   !s
-fun weigh(b: button, i: int): int =
-  if i = 0 then b.cost else b.action(i) + weigh(b, i - 1) * 2
-fun t_live_across(): int = weigh({ cost = 1; action = fun (x: int) -> x }, 4) (* 42 *)
-fun t_region(): int =                                                 (* 5 *)
+let rec weigh (b : button) (i : int) : int =
+  if i = 0 then b.cost else b.action i + weigh b (i - 1) * 2
+let t_live_across () : int = weigh { cost = 1; action = fun (x : int) -> x } 4 (* 42 *)
+let t_region () : int =                                                 (* 5 *)
   region (fun () ->
-    let b = { cost = 0; action = fun (x: int) -> x + 2 } in b.action(3))
+    let b = { cost = 0; action = fun (x : int) -> x + 2 } in b.action 3)
 (* Long enough to pause: the record outlives several ticks. *)
-fun spin(b: button, i: int, acc: int): int =
-  if i = 0 then acc else spin(b, i - 1, b.action(acc))
-fun t_pause(): int =                                                  (* 40003 *)
+let rec spin (b : button) (i : int) (acc : int) : int =
+  if i = 0 then acc else spin b (i - 1) (b.action acc)
+let t_pause () : int =                                                  (* 40003 *)
   let k = 4 in
-  spin({ cost = 0; action = fun (x: int) -> x + k }, 10000, 3)
+  spin { cost = 0; action = fun (x : int) -> x + k } 10000 3

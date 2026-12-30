@@ -718,7 +718,7 @@ class Ctx:
         return Node("let", t, (v,), [e1, sub.expr(t, d - 1)])
 
     def letheap(self, t, d):
-        """`let a = Array.make(n, x)`: a fresh array per evaluation, so also
+        """`let a = Array.make n x`: a fresh array per evaluation, so also
         in re-entered functions. Kind "heap": not for arr[..] parameters."""
         g = self.g
         v = g.fresh()

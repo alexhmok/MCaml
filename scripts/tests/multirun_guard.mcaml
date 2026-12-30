@@ -10,6 +10,6 @@
    with the counter reset at natural loop exit, both runs complete
    synchronously. *)
 
-fun msum (i: int, n: int, acc: int) : int =
+let rec msum (i : int) (n : int) (acc : int) : int =
   if i > n then acc
-  else msum(i + 1, n, acc + i)
+  else msum (i + 1) n (acc + i)
