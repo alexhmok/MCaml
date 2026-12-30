@@ -807,7 +807,6 @@ let apply_dispatch_files ?(live : (string -> bool) option) closure_layout
           List.filter (fun s -> is_live s.Closure_layout.fname) shapes
     in
     let codes = List.map (fun s -> s.Closure_layout.code) shapes in
-    let apply_file = ("apply", Codegen_helpers.apply_dispatch_body codes) in
     let trampolines =
       List.map (fun s ->
         (Printf.sprintf "apply_dispatch_%d" s.Closure_layout.code,
@@ -816,7 +815,7 @@ let apply_dispatch_files ?(live : (string -> bool) option) closure_layout
            s.Closure_layout.fname))
         shapes
     in
-    apply_file :: trampolines
+    Codegen_helpers.apply_dispatch_files codes @ trampolines
   end
 
 (* ---- Phase 4/5 post-passes + write ---- *)
@@ -1146,7 +1145,9 @@ let () =
       else final_files
     in
     (* MCAML_NESTED_FILES=1: per-function folders (identity otherwise). *)
-    let final_files = Layout.finalize final_files in
+    let final_files =
+      List.map (fun (f, cmds) -> (f, Codegen_helpers.lower_apply_jump cmds))
+        (Layout.finalize final_files) in
     write_files out_dir final_files;
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)

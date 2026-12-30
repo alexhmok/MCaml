@@ -81,6 +81,11 @@ def normalize(src: str, dst: str) -> list:
         with open(os.path.join(src, rel + ".mcfunction")) as f:
             text = f.read()
         for m in _REF.finditer(text):
+            if text.startswith("$(", m.end()):
+                # A name completed at run time (apply_dispatch_$(code)):
+                # some file must start with it.
+                if any(r.startswith(m.group(2)) for r in rels):
+                    continue
             if m.group(2) not in rels:
                 dangling.append(f"{rel}: {m.group(0)}")
         with open(os.path.join(dst, flat + ".mcfunction"), "w") as f:

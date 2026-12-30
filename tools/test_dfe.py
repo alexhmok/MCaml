@@ -49,6 +49,7 @@ from verify_canary import SUITES  # noqa: E402
 
 MCAML = os.path.join(REPO, "mcaml")
 REF = re.compile(rb"function mcaml:([A-Za-z0-9_/]+)")
+CODE = re.compile(rb"\{tag:-2,code:(\d+)")
 # `let f a (b : int) =` at the start of a line, `let rec`/`and` included.
 FUN = re.compile(r"^(?:pub\s+)?(?:let(?:\s+rec)?|and)\s+([a-z_][A-Za-z0-9_]*)"
                  r"((?:\s+[a-z_][A-Za-z0-9_]*|\s*\([^)]*\))+)[^=\n]*=", re.M)
@@ -87,9 +88,19 @@ def read_files(outdir: str) -> dict:
 
 
 def dangling(files: dict) -> list:
-    return sorted({(f, m.group(1).decode()) for f, body in files.items()
-                   for m in REF.finditer(body)
-                   if m.group(1).decode() not in files})
+    """References to missing files. The closure dispatcher's
+    `function mcaml:apply_dispatch_$(code)` needs the file of every code
+    a kept file can put into a closure cell."""
+    bad = {(f, m.group(1).decode()) for f, body in files.items()
+           for m in REF.finditer(body)
+           if m.group(1).decode() not in files}
+    jumps = {(f, n) for f, n in bad if n.endswith("apply_dispatch_")}
+    for f, base in jumps:
+        bad.discard((f, base))
+        bad |= {(g, base + m.group(1).decode()) for g, body in files.items()
+                for m in CODE.finditer(body)
+                if base + m.group(1).decode() not in files}
+    return sorted(bad)
 
 
 def user_funs(src: str):

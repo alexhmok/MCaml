@@ -832,6 +832,8 @@ for ADTs/tuples/records); constructor tags are decl-order indices.
   the heap pools (`darr` contents live in `scratch`).
 - `mcaml:stk frames` — call frames (§19.4).
 - `mcaml:tmp args` — macro arguments (`args.idx`) for dynamic indexing.
+- `mcaml:tmp cell` — a copy of the heap cell being read; valid only until
+  the next call or cell copy: `U:test_cell_share`.
 - `mcaml:region_tmp objpool|scratch` — region copy-out staging.
 
 19.4. **Calls.** A call is `function mcaml:<f>` after setting
@@ -870,7 +872,8 @@ reset. The `$objpool_next = 0` post-run assertion in
   with `$`), but `cmd!` text can. `$ref_` slots are touched only by the
   user's own ref operations (§9.4).
 - Storage namespace `mcaml:` and every runtime helper file name
-  (`cons_head`, `obj_tag`, `obj_f<k>`, `apply`, `apply_dispatch_<k>`,
+  (`cons_head`, `obj_tag`, `obj_f<k>`, `obj_cell`, `apply`,
+  `apply_jump`, `apply_dispatch_<k>`,
   `<aid>_get`/`_set`, `__globals_init`, `region_*`, `<f>_call<N>`,
   `<f>__body`, `<f>__cont<N>`, `<f>__arm<N>`, `<f>__for<N>`,
   `<f>__lam<N>`) are effectively reserved but **not enforced** (D9).

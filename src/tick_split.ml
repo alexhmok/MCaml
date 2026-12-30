@@ -45,7 +45,8 @@ let budget () : int =
                                               pool name, not just per-aid)
      - [cons_head] / [cons_tail]             cons-cell macro getters
      - [obj_tag] / [obj_f<k>]                ADT/tuple/record macro getters
-     - [apply] / [apply_dispatch_<code>]     F5 closure apply-dispatch chain
+     - [obj_cell]                           copy of a heap cell
+     - [apply] / [apply_jump] / [apply_dispatch_<code>]     F5 closure apply-dispatch chain
      - [region_truncate_<k>_scratch]
        / [region_truncate_<k>_objpool]       region-exit bump-counter restore
      - [region_walker_list_stash]
@@ -104,7 +105,7 @@ let is_helper_file (name : string) : bool =
   || is_prefix_then_digits name "apply_dispatch_"
   || has_prefix name "region_truncate_"
   || (match name with
-      | "apply" | "cons_head" | "cons_tail" | "obj_tag"
+      | "apply" | "apply_jump" | "obj_cell" | "cons_head" | "cons_tail" | "obj_tag"
       | "region_walker_list_stash" | "region_walker_list_rebuild" -> true
       | _ -> false)
 

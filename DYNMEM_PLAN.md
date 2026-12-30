@@ -4047,7 +4047,7 @@ One language surface, one lambda form, two lowering strategies picked by the com
 - **Known lambdas** (never stored, never returned to an escaping context, never passed to an HOF parameter that escapes) get whole-program defunctionalization. Each HOF clones per unique closure that flows in. This is what MLton does and it gets ~95% of real HOF use at zero runtime cost.
 - **Escaping lambdas** fall through to the apply-dispatch runtime: closure pool cell, macro dispatch to `mcaml:apply`, env-unpack prelude. Cost is ~4 cmds fixed + 2 cmds per captured variable, per call, plus a hidden ~2× wall-clock multiplier from macro substitution.
 
-  *Corrected 2026-12-28 (measured in sim.py's chain model):* the estimate counted lines, not chain cost. A dispatched call costs 7 + arguments + captures + the number of shapes tested before it more than a direct call (`Closure_layout.extra_per_call`, which the report prints); the wall-clock multiplier was never measured.
+  *Corrected 2026-12-28 (measured in sim.py's chain model):* the estimate counted lines, not chain cost. A dispatched call costs 7 + arguments + captures + the number of shapes tested before it more than a direct call (`Closure_layout.extra_per_call`, which the report prints); the wall-clock multiplier was never measured. *Since 2026-12-29* the dispatcher copies the closure cell once and jumps by a macro line: 6 + arguments + captures, whatever the number of shapes.
 
 **Specialization budget**: `MCAML_SPECIALIZE_LIMIT=K` (default 8). Stop cloning after K specializations of a single source function and fall back to apply-dispatch beyond that. Prevents code size blowup in worst-case programs.
 

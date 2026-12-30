@@ -99,29 +99,23 @@ let code_of (t : t) (fname : string) : int =
             the whole-program table should be a superset of every \
             surviving IClosureMake" fname)
 
-(* Chain cost of dispatching a call to [s] when [ahead] shapes are tested
-   before it, argument copies aside: stage the handle 2, call `apply` 1,
-   read the code 2, one failed guard per shape ahead, the taken branch 2,
-   2 per capture read back, call the lambda 1. Equal to the emitted files'
-   cost (test/test_cost.ml). *)
-let overhead ~ahead s = 8 + ahead + 2 * s.n_captured
+(* Chain cost of dispatching a call to [s], argument copies aside: stage
+   the handle 2, call `apply` 1, copy the cell 1, jump 1 if there is a
+   choice, run the trampoline 1, 2 per capture read back, call the lambda
+   1. Equal to the emitted files' cost (test/test_cost.ml). *)
+let overhead ~shapes s = (if shapes > 1 then 7 else 6) + 2 * s.n_captured
 
 let max_overhead (t : t) : int =
-  let m = ref 0 in
-  Array.iteri (fun ahead s -> m := max !m (overhead ~ahead s)) t.by_code;
-  !m
+  let shapes = Array.length t.by_code in
+  Array.fold_left (fun m s -> max m (overhead ~shapes s)) 0 t.by_code
 
 (* How much more a dispatched call of [fname] costs than a direct one,
    which copies each capture and argument once and makes one call.
    [live]: the shapes the dispatcher keeps. *)
 let extra_per_call ?(live = fun _ -> true) (t : t) (fname : string)
   : int option =
-  let kept =
-    List.filter (fun s -> live s.fname) (Array.to_list t.by_code) in
-  let rec go ahead = function
-    | [] -> None
-    | s :: _ when s.fname = fname ->
-        Some (overhead ~ahead s + 2 * s.n_args - (s.n_captured + s.n_args + 1))
-    | _ :: rest -> go (ahead + 1) rest
-  in
-  go 0 kept
+  let kept = List.filter (fun s -> live s.fname) (Array.to_list t.by_code) in
+  Option.map (fun s ->
+    overhead ~shapes:(List.length kept) s + 2 * s.n_args
+    - (s.n_captured + s.n_args + 1))
+    (List.find_opt (fun s -> s.fname = fname) kept)
