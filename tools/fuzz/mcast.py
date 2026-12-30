@@ -3,8 +3,9 @@ evaluator (oracle.py) and the shrinker (shrink.py).
 
 Types are plain values:
   'int' 'bool' 'float' 'unit' 'list'         (list = int list; float = Q16.16)
-  ('arr', n)   ('mat', r, c)                 (int elements)
-  ('ref', 'int'|'bool')
+  ('arr', n)   ('mat', r, c)                 (int elements; arr[..], mat[..])
+  ('array', n)                               (`int array` of length n)
+  ('ref', t)
   ('adt', name)                              (monomorphic, declared per program)
   ('opt',)                                   (`int op`, the polymorphic decl at int)
   ('rec', name)  ('tup', (t1, t2, ...))      (int/bool/fn components)
@@ -53,6 +54,7 @@ class Program:
     def __init__(self):
         self.adts = []      # (name, [(ctor, [field types])])
         self.recs = []      # (name, [(field, type)])
+        self.muts = set()   # names of the mutable fields
         self.use_opt = False
         self.globals = []   # (name, [ints])
         self.funcs = []     # [Func], definition order
@@ -62,6 +64,7 @@ class Program:
         p = Program()
         p.adts = [(n, [(c, list(ts)) for c, ts in cs]) for n, cs in self.adts]
         p.recs = [(n, list(fs)) for n, fs in self.recs]
+        p.muts = set(self.muts)
         p.use_opt = self.use_opt
         p.globals = [(n, list(v)) for n, v in self.globals]
         p.funcs = [f.copy() for f in self.funcs]
@@ -100,8 +103,10 @@ def type_str(t):
         return f"arr[int, {t[1]}]"
     if tag == "mat":
         return f"mat[int, {t[1]}, {t[2]}]"
+    if tag == "array":
+        return "int array"
     if tag == "ref":
-        return f"{t[1]} ref"
+        return f"int list ref" if t[1] == "list" else f"{type_str(t[1])} ref"
     if tag == "adt":
         return t[1]
     if tag == "rec":   # name, type of the first field
@@ -270,6 +275,16 @@ def print_expr(n):
         return print_call(a[0], c)
     if k == "deref":
         return f"(!{a[0]})"
+    if k == "newref":                    # c = [init]
+        return f"(ref {as_arg(P(c[0]))})"
+    if k == "arrlit":                    # c = elems
+        return "[| " + "; ".join(P(x) for x in c) + " |]"
+    if k == "mrow":                      # a = (matrix,), c = [idx]
+        return f"{a[0]}.({P(c[0])})"
+    if k == "mrset":                     # a = (matrix,), c = [idx, row]
+        return f"({a[0]}.({P(c[0])}) <- {P(c[1])})"
+    if k == "fset":                      # a = (var, field), c = [e]
+        return f"({a[0]}.{a[1]} <- {P(c[0])})"
     if k == "assign":                    # a = (refname,), c = [e]
         return f"({a[0]} := {P(c[0])})"
     if k == "letheap":                   # a = (name,), c = [length, init, body]
@@ -334,7 +349,8 @@ def print_program(p):
         ts = ["'a" if generic and i == 0 else type_str(t)
               for i, (_, t) in enumerate(fields)]
         out.append(f"type {chr(39) + 'a ' if generic else ''}{name} = {{ " +
-                   "; ".join(f"{f} : {t}" for (f, _), t in zip(fields, ts)) + " }")
+                   "; ".join(f"{'mutable ' if f in p.muts else ''}{f} : {t}"
+                             for (f, _), t in zip(fields, ts)) + " }")
     for name, vals in p.globals:
         out.append(f"let {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
     for f in p.funcs:

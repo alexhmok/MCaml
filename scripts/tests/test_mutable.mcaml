@@ -1,0 +1,190 @@
+(* Refs, mutable fields and array literals as ordinary values. Checked by
+   tools/sim_check_mutable.py, also with every ref and array literal on the
+   heap and with a tiny tick budget. The results are OCaml's; a loop bound
+   is one more than OCaml's, since `to` stops before it. *)
+
+type 'a cell = { mutable v : 'a; name : int }
+type point = { mutable x : int; y : int }
+type 'a stack = { mutable items : 'a list; mutable size : int }
+type node = { id : int; mutable next : node list }
+
+let rec iter f l = match l with [] -> () | h :: t -> (f h; iter f t)
+let rec fold f acc l = match l with [] -> acc | h :: t -> fold f (f acc h) t
+let sum a =
+  let s = ref 0 in
+  for i = 0 to Array.length a do s := !s + a.(i) done;
+  !s
+
+(* ---- refs ---- *)
+let bump r = r := !r + 1
+let t_param () = let r = ref 5 in bump r; bump r; !r
+let t_alias () = let r = ref 1 in let s = r in s := 7; !r
+let mk n = ref n
+let t_result () = let a = mk 1 and b = mk 2 in a := 10; !a + !b
+let counter () = let r = ref 0 in fun () -> (r := !r + 1; !r)
+let t_factory () =
+  let c = counter () and d = counter () in
+  let a = c () in let b = c () in let e = d () in a * 100 + b * 10 + e
+let accumulator () = let total = ref 0 in fun n -> (total := !total + n; !total)
+let t_factory_arg () =
+  let f = accumulator () in let g = accumulator () in
+  let a = f 10 in let b = g 1 in let c = f 5 in a + b + c
+let rec down n =
+  if n = 0 then 0 else (let r = ref n in let k = down (n - 1) in !r + k)
+let t_recursion () = down 5
+let rec even_sum n = if n = 0 then 0 else (let r = ref n in let k = odd_sum (n - 1) in !r + k)
+and odd_sum n = if n = 0 then 0 else (let r = ref (n * 10) in let k = even_sum (n - 1) in !r + k)
+let t_mutual () = even_sum 4
+let t_down () = let r = ref 0 in iter (fun x -> r := !r + x) [1; 2; 3]; !r
+let t_list () =
+  let l = [ref 1; ref 2] in
+  let rec go l = match l with [] -> 0 | r :: t -> (r := !r * 3; let k = !r in k + go t) in
+  go l + go l
+let swap (a : int ref) (b : int ref) = let t = !a in a := !b; b := t
+let t_swap () = let a = ref 1 and b = ref 2 in swap a b; !a * 10 + !b
+let t_swap_self () = let a = ref 4 in swap a a; !a
+let t_nested () = let r = ref 0 in let c = ref r in !c := 4; !r
+let t_repoint () =
+  let a = ref 1 and b = ref 2 in
+  let c = ref a in c := b; !c := 9; !a * 10 + !b
+let t_poly () =
+  let r = ref [] in r := 1 :: !r; r := 2 :: !r; fold (fun a b -> a * 10 + b) 0 !r
+let t_incr () = let r = ref 3 in incr r; incr r; decr r; !r
+let t_incr_value () =
+  let a = ref 1 and b = ref 5 in iter incr [a; b; a]; !a * 10 + !b
+let t_incr_element () =
+  let rs = [| ref 1; ref 2 |] in incr rs.(1); !(rs.(1)) + !(rs.(0))
+let t_choose () =
+  let a = ref 1 and b = ref 2 in
+  let pick n = if n > 0 then a else b in
+  pick 1 := 5; pick 0 := 6; !a * 10 + !b
+let t_ref_of_fun () =
+  let f = ref (fun x -> x + 1) in
+  let a = !f 1 in f := (fun x -> x * 10); a + !f 5
+(* The same place makes a new ref each time round. *)
+let t_loop_refs () =
+  let l = ref [] in
+  for i = 0 to 3 do let r = ref i in l := r :: !l done;
+  iter (fun r -> r := !r + 1) !l;
+  fold (fun a r -> a * 10 + !r) 0 !l
+let rec reenter f n = let r = ref n in (if n > 0 then f (n - 1) else ()); !r
+let t_reenter_closure () =
+  let out = ref 0 in
+  let a = reenter (fun k -> let b = reenter (fun _ -> ()) k in out := b) 2 in
+  a * 10 + !out
+
+(* ---- mutable fields ---- *)
+let t_field () = let c = { v = 3; name = 4 } in c.v <- 9; c.v * 10 + c.name
+let t_field_alias () = let c = { v = 3; name = 4 } in let d = c in d.v <- 9; c.v
+let set c n = c.v <- n
+(* A read before a store, or a call that stores, keeps the old value. *)
+let t_read_store_read () =
+  let c = { v = 1; name = 7 } in
+  let n = c.name in let a = c.v in c.v <- 2; let b = c.v in
+  set c 3; let d = c.v in
+  let e = c in e.v <- 4;
+  n * 10000 + a * 1000 + b * 100 + d * 10 + c.v
+let t_generic () = let c = { v = [1]; name = 0 } in c.v <- 5 :: c.v; fold (fun a b -> a * 10 + b) 0 c.v
+let t_copy () =
+  let p = { x = 1; y = 2 } in let q = { p with y = 5 } in
+  q.x <- 9; p.x * 100 + q.x * 10 + q.y
+(* Two equal constructions are two records. *)
+let t_twins () =
+  let a = { x = 1; y = 1 } in let b = { x = 1; y = 1 } in a.x <- 5; a.x * 10 + b.x
+let push s x = s.items <- x :: s.items; s.size <- s.size + 1
+let pop s = match s.items with
+  | [] -> 0
+  | h :: rest -> (s.items <- rest; s.size <- s.size - 1; h)
+let t_stack () =
+  let s = { items = []; size = 0 } in
+  push s 1; push s 2; push s 3; let a = pop s in a * 10 + s.size
+let t_captured_field () =
+  let p = { x = 1; y = 1 } in let get () = p.x in
+  let a = get () in p.x <- 5; let b = get () in a * 10 + b
+let t_cycle () =
+  let n = { id = 1; next = [] } in n.next <- [n];
+  match n.next with
+  | m :: _ -> (match m.next with k :: _ -> k.id | [] -> 0)
+  | [] -> 9
+let t_field_in_loop () =
+  let p = { x = 0; y = 3 } in
+  for i = 0 to 10 do p.x <- p.x + p.y + i done; p.x
+let t_field_in_branch () =
+  let p = { x = 1; y = 3 } in
+  (if p.y > 2 then p.x <- p.x + 10 else p.x <- 0);
+  (if p.x > 100 then p.x <- 0); p.x
+let t_match_then_store () =
+  let p = { x = 4; y = 6 } in
+  match p with { x = a; y = b } -> (p.x <- 100; a * 10 + b + p.x)
+
+(* ---- array literals ---- *)
+let t_lit_arg () = sum [| 1; 2; 3 |] + sum [| 4 |]
+let lit () = [| 1; 2; 3 |]
+let t_lit_result () = let a = lit () and b = lit () in a.(0) <- 100; sum a + sum b
+let t_row () =
+  let m = [| [| 1; 2 |]; [| 3; 4 |] |] in
+  let row = m.(1) in row.(0) <- 30;
+  sum m.(1) + m.(1).(0) + Array.length m.(0)
+let rec levels n =
+  let a = [| n; n + 1 |] in
+  if n = 0 then a.(1) else (let k = levels (n - 1) in a.(0) + k)
+let t_lit_recursion () = levels 4
+let rec tree n =
+  let acc = [| 0 |] in
+  for i = 0 to n do
+    acc.(0) <- acc.(0) + (if i > 0 then tree (i - 1) else 0) + 1
+  done;
+  acc.(0)
+let t_lit_tree () = tree 4
+let t_empty () = Array.length [||] + sum [||]
+let t_jagged () = let j = [| [| 1 |]; [| 2; 3 |] |] in sum j.(1) + j.(0).(0)
+let t_lit_alias () = let a = [| 1; 2 |] in let b = a in b.(0) <- 5; a.(0)
+let t_lit_closure () =
+  let a = [| 1; 2 |] in
+  let get = fun i -> a.(i) in a.(1) <- 8; get 0 + get 1
+let two (a : arr[int, 2]) = a.(0) * 10 + a.(1)
+let t_specialized () = let a = [| 1; 2 |] in two a + two [| 3; 4 |] + sum a
+let t_fun_elements () =
+  let fs = [| (fun x -> x + 1); (fun x -> x * 2) |] in fs.(1) 5 + fs.(0) 1
+let make_grid w h = Array.init h (fun _ -> Array.make w 0)
+let t_grid () =
+  let g = make_grid 3 2 in
+  g.(1).(2) <- 5; g.(0).(2) <- 1;
+  g.(1).(2) * 10 + g.(0).(2) + Array.length g.(0)
+let t_library () =
+  let a = Array.init 4 (fun i -> i * i) in
+  let b = Array.copy a in
+  b.(3) <- 100; Array.fill b 0 2 7;
+  let s = ref 0 in Array.iter (fun x -> s := !s + x) b; !s + a.(3)
+let t_library_empty () =
+  Array.length (Array.init 0 (fun i -> i)) + Array.length (Array.copy [||])
+
+(* ---- top-level arrays as values: contents stay between runs ---- *)
+let table = [| 10; 20; 30 |]
+let weights = [| 1.5; 2.0 |]
+let memo = [| 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0 |]
+let t_table () = let t = table in t.(1) <- t.(1) + 1; sum table
+let t_table_again () = let t = table in t.(1) <- t.(1) + 1; sum table
+let t_weights () = let a = weights in to_int (a.(0) +. a.(1) *. 2.0)
+let rec fib n =
+  if n < 2 then n
+  else if memo.(n) > 0 then memo.(n)
+  else (let r = fib (n - 1) + fib (n - 2) in memo.(n) <- r; r)
+let t_memo () = fib 11
+
+(* ---- values across pauses, and regions ---- *)
+let rec spin n = if n = 0 then 0 else spin (n - 1)
+let t_pause () =
+  let r = ref 1 in let q = r in let p = { x = 2; y = 0 } in let a = [| 3; 4 |] in
+  let b = a in
+  let _ = spin 300 in
+  q := !q + 10; p.x <- p.x + 20; b.(1) <- 40;
+  let _ = spin 300 in
+  !r * 10000 + p.x * 100 + a.(1)
+let t_region () =
+  let out = ref 0 in let o = out in let p = { x = 0; y = 0 } in
+  let k = region (fun () ->
+    let r = ref [] in let s = { items = []; size = 0 } in
+    r := [1; 2]; s.items <- [7]; s.size <- 1; o := s.size; p.x <- 3;
+    fold (fun a b -> a + b) 0 !r) in
+  k * 100 + !out * 10 + p.x

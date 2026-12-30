@@ -486,8 +486,10 @@ let check_reentry p fl enters (x : string) (s : site) : unit =
 let decide (p : prog) : unit =
   let globals = Hashtbl.fold (fun g _ l -> g :: l) Typing_core.global_vals [] in
   let note x why = if not (on_heap x) then Hashtbl.replace heap x why in
-  if no_fixed then
+  if no_fixed then begin
     Hashtbl.iter (fun x _ -> note x "MCAML_NO_FIXED_REFS") p.sites;
+    List.iter (fun g -> note g "MCAML_NO_FIXED_REFS") globals
+  end;
   let links = ref [] and written = ref S.empty in
   direct_uses p ~globals ~note
     ~link:(fun a f q -> links := (a, f, q) :: !links)
