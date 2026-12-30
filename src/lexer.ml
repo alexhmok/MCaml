@@ -2700,18 +2700,18 @@ let __ocaml_lex_tables = {
    "";
 }
 
-let rec read lexbuf =
-   __ocaml_lex_read_rec lexbuf 0
-and __ocaml_lex_read_rec lexbuf __ocaml_lex_state =
+let rec token lexbuf =
+   __ocaml_lex_token_rec lexbuf 0
+and __ocaml_lex_token_rec lexbuf __ocaml_lex_state =
   match Lexing.engine __ocaml_lex_tables __ocaml_lex_state lexbuf with
       | 0 ->
 # 40 "lexer.mll"
-             ( read lexbuf )
+             ( token lexbuf )
 # 2711 "lexer.ml"
 
   | 1 ->
 # 41 "lexer.mll"
-             ( next_line lexbuf; read lexbuf )
+             ( next_line lexbuf; token lexbuf )
 # 2716 "lexer.ml"
 
   | 2 ->
@@ -3200,7 +3200,7 @@ and __ocaml_lex_read_rec lexbuf __ocaml_lex_state =
 # 3201 "lexer.ml"
 
   | __ocaml_lex_state -> lexbuf.Lexing.refill_buff lexbuf;
-      __ocaml_lex_read_rec lexbuf __ocaml_lex_state
+      __ocaml_lex_token_rec lexbuf __ocaml_lex_state
 
 and read_string buf lexbuf =
    __ocaml_lex_read_string_rec buf lexbuf 184
@@ -3280,7 +3280,7 @@ and __ocaml_lex_read_comment_rec start buf lexbuf __ocaml_lex_state =
                  comments := (start, Lexing.lexeme_end lexbuf,
                               Buffer.contents buf) :: !comments
                end;
-               read lexbuf )
+               token lexbuf )
 # 3285 "lexer.ml"
 
   | 1 ->
@@ -3305,3 +3305,26 @@ and __ocaml_lex_read_comment_rec start buf lexbuf __ocaml_lex_state =
 
 ;;
 
+# 190 "lexer.mll"
+ 
+  (* A `[` that touches the token before it is an index, `xs[0]`; with a
+     space it starts a list, `f [1; 2]`. *)
+  let last : (Lexing.lexbuf * token * int) option ref = ref None
+
+  let read (lexbuf : Lexing.lexbuf) : token =
+    let t = token lexbuf in
+    let glued ok =
+      match !last with
+      | Some (b, prev, stop) ->
+          b == lexbuf && stop = lexbuf.lex_start_p.pos_cnum && ok prev
+      | None -> false in
+    let t =
+      match t with
+      | LBRACK when glued (function ID _ | RPAREN | RBRACK | RBAR | RBRACE | END -> true
+                               | _ -> false) ->
+          LBRACK_INDEX
+      | t -> t in
+    last := Some (lexbuf, t, lexbuf.lex_curr_p.pos_cnum);
+    t
+
+# 3331 "lexer.ml"

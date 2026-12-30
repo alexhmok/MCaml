@@ -1,0 +1,183 @@
+(* test_ocaml_functions.mcaml — OCaml's way to write functions: `let f x y`
+   definitions, `f x y` calls, currying. Every `t_*` function is an entry
+   point whose result tools/sim_check_ocaml_functions.py compares with the
+   value written there. *)
+
+type tree = Leaf | Node of tree * int * tree
+type ops = { step : int -> int; join : int -> int -> int }
+type binary = int -> int -> int
+
+let add x y = x + y
+let sub (x : int) (y : int) : int = x - y
+let inc x = x + 1
+let double x = x * 2
+let seven () = 7
+
+let rec map f l = match l with [] -> [] | h :: t -> f h :: map f t
+let rec fold f acc l = match l with
+  | [] -> acc
+  | h :: t -> fold f (f acc h) t
+let sum l = fold add 0 l
+
+let rec even n = if n = 0 then true else odd (n - 1)
+and odd n = if n = 0 then false else even (n - 1)
+
+(* --- calls --- *)
+let t_call () = sub 10 3                                              (* 7 *)
+let t_nested () = sub (add 10 5) (sub 9 4)                            (* 10 *)
+let t_binds_tightest () = add 1 2 * add 3 4 - inc 5                   (* 15 *)
+let t_minus () = add 5 3 - 2                                          (* 6 *)
+let t_negative () = add 5 (-3)                                        (* 2 *)
+let t_unit () = seven () + seven()                                    (* 14 *)
+let t_glued () = inc(1) + add(1)(2) + (add 3)4                        (* 12 *)
+let t_rec_and () = if even 10 && odd 7 then 1 else 0                  (* 1 *)
+let t_annotated () : int = sub 1 2                                    (* -1 *)
+let t_later_def () = later 6 7                                        (* 42 *)
+let later (a : int) (b : int) : int = a * b
+
+(* --- spaces decide between an index and a list, --- *)
+let t_index () =                                                      (* 32 *)
+  let xs = [| 10; 20; 30 |] in
+  inc xs[0] + inc xs[1]
+let t_list_arg () = sum [1; 2; 3] + sum [4]                           (* 10 *)
+
+(* --- currying --- *)
+let adder (x : int) = fun (y : int) -> x + y
+let three (x : int) = fun (y : int) -> fun (z : int) -> x * 100 + y * 10 + z
+let t_returned () = adder 3 4                                         (* 7 *)
+let t_paren_chain () = adder(3)(4)                                    (* 7 *)
+let t_three () = three 1 2 3 + three(1) 2 3                           (* 246 *)
+let t_partial () = let f = sub 10 in f 1 * 10 + f 2                   (* 98 *)
+let t_partial_local () =                                              (* 11 *)
+  let f = fun x y z -> x * y + z in
+  let g = f 2 in
+  let h = g 3 in
+  h 5
+let t_partial_param () =                                              (* 12 *)
+  let use (f : int -> int -> int) = let g = f 3 in g 4 in
+  use (fun a b -> a * b)
+let t_local_chain () =                                                (* 9 *)
+  let f = fun (x : int) -> fun (y : int) -> x - y in
+  f 10 1
+let t_param_chain () =                                                (* 12 *)
+  let use (f : int -> (int -> int)) = f 5 7 in
+  use adder
+let scale k () = k * 3
+let t_unit_last () = let f = scale 5 in f () + scale 1 ()             (* 18 *)
+
+(* every argument is evaluated, once and in order, before the call *)
+let t_arg_order () =                                                  (* 123 *)
+  let log = ref 0 in
+  let note n = (log := !log * 10 + n; n) in
+  let f = fun (x : int) -> (log := !log * 10 + 3; fun (y : int) -> x + y) in
+  let r = f (note 1) (note 2) in
+  if r = 3 then !log else -1
+let t_partial_once () =                                               (* 1 *)
+  let n = ref 0 in
+  let f = add (n := !n + 1; !n) in
+  f 1 + f 1 - 3
+
+(* --- functions as values --- *)
+let t_named_value () = sum (map double [1; 2; 3])                     (* 12 *)
+let t_named_nary () = fold sub 0 [1; 2; 3]                            (* -6 *)
+let call f = f ()
+let t_named_nullary () = call seven                                   (* 7 *)
+let t_lambda () = sum (map (fun x -> x + 1) [1; 2; 3])                (* 9 *)
+let t_lambda2 () = fold (fun acc x -> acc * 10 + x) 0 [1; 2; 3]       (* 123 *)
+let compose f g x = g (f x)
+let t_compose () = compose double inc 4                               (* 9 *)
+let t_compose_partial () = let f = compose double inc in f 4          (* 9 *)
+let apply2 (f : binary) x = f x 1
+let t_arrow_type () = apply2 sub 5                                    (* 4 *)
+let t_field () =                                                      (* 38 *)
+  let o = { step = inc; join = fun a b -> a * b } in
+  o.join (o.step 4) 6 + o.step 7
+let t_deref () = let r = ref (fun (x : int) -> x * 3) in !r 4         (* 12 *)
+let t_paren_head () = (fun (x : int) (y : int) -> x - y) 9 4          (* 5 *)
+
+(* --- pipes: `x |> f a` is `f a x` --- *)
+let t_pipe_last () = 3 |> sub 10                                      (* 7 *)
+let t_pipe_paren_last () = 3 |> sub (10)                              (* 7 *)
+let t_pipe_prec () =                                                  (* 113 *)
+  let r = ref 0 in
+  r := 2 |> add 1;
+  (if true && 3 |> even then 1 else 10) + 100 + !r
+let t_pipe_if () = if true then 3 |> inc else 0                       (* 4 *)
+let t_pipeline () =                                                   (* 9 *)
+  [1; 2; 3] |> map (fun x -> x + 1) |> fold add 0
+
+(* --- constructors and patterns --- *)
+let rec total t = match t with
+  | Leaf -> 0
+  | Node (l, v, r) -> total l + v + total r
+let t_ctor () = total (Node (Node (Leaf, 1, Leaf), 2, Leaf))          (* 3 *)
+let t_some () = match Some 3 with Some n -> n | None -> 0             (* 3 *)
+let t_nested_pattern () = match [Some 5; None] with                   (* 5 *)
+  | Some 0 :: _ -> 1
+  | Some n :: None :: _ -> n
+  | _ -> 0
+let bind m f = match m with None -> None | Some x -> f x
+let safe_div a b = if b = 0 then None else Some (a / b)
+let t_monad () =                                                      (* 25 *)
+  let r = bind (safe_div 100 5) (fun x ->
+          bind (safe_div x 4) (fun y -> Some (x + y))) in
+  match r with Some n -> n | None -> -1
+
+(* --- local functions, loops, recursion --- *)
+let t_local () = let f x y = x * y in f 2 3                           (* 6 *)
+let t_local_rec () =                                                  (* 5050 *)
+  let rec go n acc = if n = 0 then acc else go (n - 1) (acc + n) in
+  go 100 0
+let t_loop () =                                                       (* 20 *)
+  let r = ref 0 in
+  for i = 0 to 5 do r := add !r (double i) done;
+  !r
+let dot (a : arr[int, 3]) (b : arr[int, 3]) =
+  a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+let t_array_params () =                                               (* 32 *)
+  let u = [| 1; 2; 3 |] in
+  let v = [| 4; 5; 6 |] in
+  dot u v
+
+(* --- `(a, b)` is always one tuple --- *)
+let plus (a, b) = a + b
+let swap ((a, b) : int * int) = (b, a)
+let t_tuple_arg () = plus (1, 2) + plus(3, 4)                         (* 10 *)
+let t_tuple_value () = let p = (5, 6) in plus p + plus (swap p)       (* 22 *)
+let t_tuple_among () =                                                (* 123 *)
+  let f x (a, b) = x * 100 + a * 10 + b in
+  f 1 (2, 3)
+let t_tuple_lambda () =                                               (* 14 *)
+  sum (map (fun (a, b) -> a * b) [(1, 2); (3, 4)])
+let t_tuple_nested () =                                               (* 6 *)
+  let f ((a, b), c) = a + b + c in f ((1, 2), 3)
+let t_tuple_partial () = let f = fold (fun (n, s) x -> (n + 1, s + x)) in  (* 36 *)
+  let (n, s) = f (0, 0) [1; 2; 3] in n * 10 + s
+let t_tuple_pipe () = (3, 4) |> plus                                  (* 7 *)
+let t_some_pair () = match Some (1, 2) with                           (* 12 *)
+  | Some (a, b) -> a * 10 + b
+  | None -> 0
+let t_ctor_wild () = match Node (Leaf, 4, Leaf) with                  (* 1 *)
+  | Node _ -> 1
+  | Leaf -> 0
+type cell = { row : int; col : int }
+let at { row = r; col = c } = r * 10 + c
+let t_record_param () = at { row = 4; col = 2 }                       (* 42 *)
+let ignore_it _ = 5
+let t_wild_param () = ignore_it 3 + (fun (_, b) -> b) (1, 2)          (* 7 *)
+
+(* --- unit --- *)
+let nine (u : unit) = 9
+let t_unit_param () = nine () + call nine                             (* 18 *)
+let run (f : unit -> int) : int = f () + 1
+let t_unit_type () = run seven + run (fun () -> 2) + run nine         (* 21 *)
+
+(* --- prefix operators take the nearest operand --- *)
+let t_deref_field () =                                                (* 14 *)
+  let r = ref { step = double; join = add } in
+  !r.step 7
+let t_ref_arg () = let r = ref 3 in add !r 1                          (* 4 *)
+let t_neg_call () = - inc 4 + 1                                       (* -4 *)
+let mark n = if n > 0 then cmd! "say marked"
+let t_unit_result () = mark 1; mark 0; 8                              (* 8 *)
+let t_float_neg () = to_int (~-. 2.5 *. 2.0)                          (* -5 *)

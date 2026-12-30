@@ -29,8 +29,8 @@ LEGACY = os.environ.get("MCAML_YIELD_UNWIND") == "0"
 REPL = os.path.join(REPO, "tools", "repl.py")
 
 LIB = """\
-fun triple(x: int): int = 3 * x
-val base = [| 100 |]
+let triple (x : int) : int = 3 * x
+let base = [| 100 |]
 """
 
 # (name, extra argv, stdin, expected stdout lines)
@@ -52,77 +52,77 @@ SESSIONS = [
         "- : (int * bool) = <not shown: heap value>",
     ]),
     ("definitions", [], """\
-fun sq(x: int): int =
+let sq (x : int) : int =
   x * x
-sq(7)
-val k = [| 5; 6 |]
-sq(k[0]) + k[1]
+sq 7
+let k = [| 5; 6 |]
+sq k[0] + k[1]
 type shape = Point
   | Circle of int
-match Circle(3) with
+match Circle 3 with
 | Point -> 0
-| Circle(r) -> r * 10
-fun sq(x: int): int = x * x * x
-sq(2)
-:type sq(2) > 1
-:type (1, sq(2))
+| Circle r -> r * 10
+let sq (x : int) : int = x * x * x
+sq 2
+:type sq 2 > 1
+:type (1, sq 2)
 :defs
 """, [
-        "defined fun sq",
+        "defined sq",
         "- : int = 49",
-        "defined val k",
+        "defined k",
         "- : int = 31",
-        "defined type shape",
+        "defined shape",
         "- : int = 30",
-        "defined fun sq",              # replaces the first sq in place
+        "defined sq",              # replaces the first sq in place
         "- : int = 8",
         "- : bool",
         "- : (int * int)",
-        "fun sq(x: int): int = x * x * x",
-        "val k = [| 5; 6 |]",
+        "let sq (x : int) : int = x * x * x",
+        "let k = [| 5; 6 |]",
         "type shape = Point",
         "  | Circle of int",
     ]),
     ("output", [], """\
 cmd! "say hello"
 cmd! "tellraw @a {{\\"text\\":\\"hi there\\"}}"; 42
-fun sum_to(n: int, acc: int): int = if n <= 0 then acc else sum_to(n - 1, acc + n)
-sum_to(1000, 0)
-fun count(n: int, acc: int): int = if n = 0 then acc else count(n - 1, acc + 1)
-count(30000, 0)
+let rec sum_to (n : int) (acc : int) : int = if n <= 0 then acc else sum_to (n - 1) (acc + n)
+sum_to 1000 0
+let rec count (n : int) (acc : int) : int = if n = 0 then acc else count (n - 1) (acc + 1)
+count 30000 0
 """, [
         "[say] hello",
         ("[tellraw] hi there", None),
         (None, "(note: tellraw output goes to players only; ..."),
         "- : int = 42",
-        "defined fun sum_to",
+        "defined sum_to",
         "- : int = 500500",
-        "defined fun count",
+        "defined count",
         "(note: yielded across ...",
         "- : int = 30000",
     ]),
     # Errors are located in the REPL input that holds them; a failed
     # definition is not added, and the session goes on.
     ("errors", [], """\
-fun good(x: int): int = x + 1
-fun bad(x: int): int =
+let good (x : int) : int = x + 1
+let rec bad (x : int) : int =
   let y = x in
   y + true
-bad(1)
+bad 1
 let x = 1 in
 x + true
-good(undefined_fn(1))
-good(1)
+good (undefined_fn 1)
+good 1
 :reset
-good(1)
+good 1
 """, [
-        "defined fun good",
+        "defined good",
         "<input 2>:3:5: Type Error: Type mismatch in binary operation "
         "(left operand: int, right operand: bool)",
         "<input 3>:1:1: Type Error: unbound function 'bad'",
         "<input 4>:2:3: Type Error: Type mismatch in binary operation "
         "(left operand: int, right operand: bool)",
-        "<input 5>:1:6: Type Error: unbound function 'undefined_fn'",
+        "<input 5>:1:7: Type Error: unbound function 'undefined_fn'",
         "- : int = 2",
         "definitions cleared",
         "<input 7>:1:1: Type Error: unbound function 'good'",
@@ -147,55 +147,55 @@ quad(1)
     ]),
     # Runaway expressions stop: chain limit, tick limit, deep recursion.
     ("limits", ["--chain-limit", "500", "--max-ticks", "3"], """\
-fun f(n: int): int = if n = 0 then 0 else 1 + f(n - 1)
-f(10)
-f(1000)
-fun loop(n: int): int = loop(n + 1)
-loop(0)
+let rec f (n : int) : int = if n = 0 then 0 else 1 + f (n - 1)
+f 10
+f 1000
+let rec loop (n : int) : int = loop (n + 1)
+loop 0
 1 + 1
 """, [
-        "defined fun f",
+        "defined f",
         "- : int = 10",
         ("error: maxCommandChainLength 500 exceeded in ...",
          "error: maxCommandChainLength 500 exceeded; evaluation stopped"),
-        "defined fun loop",
+        "defined loop",
         ("error: maxCommandChainLength 500 exceeded in ...",
          "error: maxCommandChainLength 500 exceeded; evaluation stopped"),
         "- : int = 2",
     ]),
     ("ticks", ["--max-ticks", "3"], """\
-fun loop(n: int): int = loop(n + 1)
-loop(0)
+let rec loop (n : int) : int = loop (n + 1)
+loop 0
 """, [
-        "defined fun loop",
+        "defined loop",
         "error: still running after 3 ticks (--max-ticks); evaluation stopped",
     ]),
     # Every input starts from the same state, also after one that was
     # stopped while paused; a pause inside a caller resumes the caller.
     ("state", ["--max-ticks", "40"], """\
-val g = [| 1; 2 |]
-fun bump(): int = g[0] := g[0] + 10; g[0]
-bump()
-bump()
-fun count(n: int, acc: int): int = if n = 0 then acc else count(n - 1, acc + 1)
-count(1000000, 0)
-let a = count(30000, 0) in cmd! "say between"; let b = count(30000, 5) in a + b
-bump()
-fun later(): unit = cmd! "say later"
+let g = [| 1; 2 |]
+let rec bump () : int = g[0] := g[0] + 10; g[0]
+bump ()
+bump ()
+let rec count (n : int) (acc : int) : int = if n = 0 then acc else count (n - 1) (acc + 1)
+count 1000000 0
+let a = count 30000 0 in cmd! "say between"; let b = count 30000 5 in a + b
+bump ()
+let later () : unit = cmd! "say later"
 cmd! "schedule function mcaml:later 1t"; 7
 """, [
-        "defined val g",
-        "defined fun bump",
+        "defined g",
+        "defined bump",
         "- : int = 11",
         "- : int = 11",
-        "defined fun count",
+        "defined count",
         "error: still running after 40 ticks (--max-ticks); evaluation stopped",
         "[say] between",
         "(note: yielded across ...",
         # The legacy scheduler's yield returns to the caller early.
         "- : int = " + ("30005" if LEGACY else "60005"),
         "- : int = 11",
-        "defined fun later",
+        "defined later",
         "[say] later",
         "(note: yielded across 1 tick(s); ...",
         "- : int = 7",
@@ -206,14 +206,14 @@ cmd! "schedule function mcaml:later 1t"; 7
 SERVER_SESSIONS = [
     ("vanilla", [], """\
 cmd! "bogus command"; 3
-fun tick(): unit = cmd! "say t"; cmd! "execute unless score $n vars matches 2.. run schedule function mcaml:tick 3t"; cmd! "scoreboard players add $n vars 1"
-tick()
+let rec tick () : unit = cmd! "say t"; cmd! "execute unless score $n vars matches 2.. run schedule function mcaml:tick 3t"; cmd! "scoreboard players add $n vars 1"
+tick ()
 cmd! "data modify storage other:id k set value {{a:1}}"; cmd! "summon marker"
 cmd! "execute if data storage other:id k run say stale storage"; cmd! "execute if entity @e[type=marker] run say stale entity"; 1
 """, [
         "error: Minecraft {mc} rejects mcaml:__repl_eval, line 1 "
         "`bogus command`: ...",
-        "defined fun tick",
+        "defined tick",
         "[say] t", "[say] t", "[say] t",
         "(note: yielded across 6 tick(s); ...",
         "- : int = 1",
@@ -378,7 +378,7 @@ def main() -> int:
     with open(lib, "w") as f:
         f.write(LIB)
     with open(lib2, "w") as f:
-        f.write("fun quad(x: int): int = 4 * x\n")
+        f.write("let quad (x : int) : int = 4 * x\n")
     subst = {"lib": lib, "lib2": lib2, "mc": a.mc_version}
     server = (["--server", "--mc-version", a.mc_version] if a.server else ())
     sessions = (SERVER_SESSIONS if server else []) + SESSIONS

@@ -36,9 +36,9 @@ let id = ['a'-'z' 'A'-'Z' '_'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
 let selector = '@' ['a' 'e' 'p' 'r' 's'] ('[' [^ ']']* ']')?
 let tyvar = '\'' ['a'-'z' 'A'-'Z' '0'-'9' '_']*  (* G4: decl-side type variable, e.g. 'a — §13.11 decision 3 *)
 
-rule read = parse
-  | white    { read lexbuf }
-  | newline  { next_line lexbuf; read lexbuf }
+rule token = parse
+  | white    { token lexbuf }
+  | newline  { next_line lexbuf; token lexbuf }
   
   (* FIX: Ignore comments *)
   | "(*"     { let start = Lexing.lexeme_start lexbuf in
@@ -180,9 +180,31 @@ and read_comment start buf = parse
                  comments := (start, Lexing.lexeme_end lexbuf,
                               Buffer.contents buf) :: !comments
                end;
-               read lexbuf }
+               token lexbuf }
   | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
                next_line lexbuf; read_comment start buf lexbuf }
   | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
                read_comment start buf lexbuf }
   | eof      { raise (SyntaxError ("Comment not terminated")) }
+
+{
+  (* A `[` that touches the token before it is an index, `xs[0]`; with a
+     space it starts a list, `f [1; 2]`. *)
+  let last : (Lexing.lexbuf * token * int) option ref = ref None
+
+  let read (lexbuf : Lexing.lexbuf) : token =
+    let t = token lexbuf in
+    let glued ok =
+      match !last with
+      | Some (b, prev, stop) ->
+          b == lexbuf && stop = lexbuf.lex_start_p.pos_cnum && ok prev
+      | None -> false in
+    let t =
+      match t with
+      | LBRACK when glued (function ID _ | RPAREN | RBRACK | RBAR | RBRACE | END -> true
+                               | _ -> false) ->
+          LBRACK_INDEX
+      | t -> t in
+    last := Some (lexbuf, t, lexbuf.lex_curr_p.pos_cnum);
+    t
+}

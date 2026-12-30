@@ -2,7 +2,7 @@
 """Check for scripts/tests/test_closures_in_data.mcaml: functions stored in
 records, tuples, constructors and lists.
 
-Every `fun t_NAME(): .. (* N *)` in the source must return N, after any
+Every `let t_NAME () : .. (* N *)` in the source must return N, after any
 paused run has been resumed. Also checks the compiler's closure report on
 small programs: a stored lambda is reported as dispatched, and
 MCAML_STRICT_HOT=1 rejects such a call in a hot loop.
@@ -23,10 +23,10 @@ import sim  # noqa: E402
 SOURCE = os.path.join(REPO, "scripts", "tests", "test_closures_in_data.mcaml")
 
 HOT = """type b = { act : int -> int }
-fun f(): int =
+let f () : int =
   let s = ref 0 in
-  let b = { act = fun (x: int) -> x * x } in
-  for i = 0 to 40 do s := !s + b.act(i) done;
+  let b = { act = fun (x : int) -> x * x } in
+  for i = 0 to 40 do s := !s + b.act i done;
   !s
 """
 
@@ -59,16 +59,16 @@ def compile_hot(**env: str):
 def dispatch_case(calls: int, stored: bool) -> str:
     """`calls` calls of x + k + 1, direct or through a ref; the lambdas of
     a0..a2 come first in the dispatcher."""
-    src = "fun g(x: int, k: int): int = x + k + 1\n"
+    src = "let g (x : int) (k : int) : int = x + k + 1\n"
     for i in range(3 if stored else 0):
-        src += (f"fun a{i}(z: int): (int -> int) list = "
-                f"[fun (x: int) -> x + z + {i}]\n")
+        src += (f"let a{i} (z : int) : (int -> int) list = "
+                f"[fun (x : int) -> x + z + {i}]\n")
     body = "let v0 = n in "
     if stored:
-        body += "let r = ref (fun (x: int) -> x + k + 1) in let h = !r in "
+        body += "let r = ref (fun (x : int) -> x + k + 1) in let h = !r in "
     for i in range(calls):
-        body += f"let v{i + 1} = {f'h(v{i})' if stored else f'g(v{i}, k)'} in "
-    return src + f"fun f(n: int, k: int): int = {body}v{calls}\n"
+        body += f"let v{i + 1} = {f'h v{i}' if stored else f'g v{i} k'} in "
+    return src + f"let f (n : int) (k : int) : int = {body}v{calls}\n"
 
 
 def one_call_cost(stored: bool):
@@ -108,8 +108,8 @@ def main() -> int:
 
     with open(SOURCE, encoding="utf-8") as f:
         text = f.read()
-    wanted = re.findall(r"^fun (t_\w+)\(\)[^\n]*?\(\* (-?\d+) \*\)$", text, re.M)
-    declared = re.findall(r"^fun (t_\w+)\(", text, re.M)
+    wanted = re.findall(r"^let (t_\w+) \(\)[^\n]*?\(\* (-?\d+) \*\)$", text, re.M)
+    declared = re.findall(r"^let (t_\w+)", text, re.M)
     assert [n for n, _ in wanted] == declared, "an entry has no expected value"
     # The old tick guard does not promise $ret after a pause.
     legacy = os.environ.get("MCAML_YIELD_UNWIND") == "0"

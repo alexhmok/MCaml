@@ -201,8 +201,8 @@ EXP_FIXED_BODY = """\
    *. plus LUT frac truncation (drops bottom 8 bits of the
    fractional raw). Callers needing <0.01% should linear-interpolate
    between adjacent frac_exp_lut entries (~+8 cmds). *)
-fun exp_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let exp_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   let n = x_raw / 65536 in
   let k = (x_raw % 65536) / 256 in
   let ei = int_exp_lut[n] in
@@ -232,29 +232,29 @@ LOG_FIXED_BODY = """\
    cost ranges from ~35 cmds (x near 1) to ~120 cmds (x near the
    saturation extremes). For a typical workload expect ~50-60 cmds. *)
 
-fun log_reduce_up (x_raw: int, n: int) : int =
+let rec log_reduce_up (x_raw : int) (n : int) : int =
   if x_raw >= 131072 then
-    log_reduce_up(x_raw / 2, n + 1)
+    log_reduce_up (x_raw / 2) (n + 1)
   else
     let offset = (x_raw - 65536) / 256 in
-    let lv = raw_of_float(log_frac_lut[offset]) in
+    let lv = raw_of_float log_frac_lut[offset] in
     n * 45426 + lv
 
-fun log_reduce_down (x_raw: int, n: int) : int =
+let rec log_reduce_down (x_raw : int) (n : int) : int =
   if x_raw < 65536 then
-    log_reduce_down(x_raw * 2, n - 1)
+    log_reduce_down (x_raw * 2) (n - 1)
   else
     let offset = (x_raw - 65536) / 256 in
-    let lv = raw_of_float(log_frac_lut[offset]) in
+    let lv = raw_of_float log_frac_lut[offset] in
     n * 45426 + lv
 
-fun log_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let log_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   let r =
-    if x_raw >= 65536 then log_reduce_up(x_raw, 0)
-    else log_reduce_down(x_raw, 0)
+    if x_raw >= 65536 then log_reduce_up x_raw 0
+    else log_reduce_down x_raw 0
   in
-  float_of_raw(r)
+  float_of_raw r
 """
 
 ACTIVATIONS_BODY = """\
@@ -273,8 +273,8 @@ ACTIVATIONS_BODY = """\
    divide we use /2048. Similarly tanh /1024 over [0, 4), and gelu
    /2048 over [-4, 4). *)
 
-fun sigmoid_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let sigmoid_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 524288 then
     1.0                                  (* x >= 8, saturate to 1.0 *)
   else if x_raw >= 0 then
@@ -288,8 +288,8 @@ fun sigmoid_fixed (x: float) : float =
       let s = sigmoid_lut[abs_raw / 2048] in
       1.0 -. s
 
-fun tanh_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let tanh_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 262144 then
     1.0                                  (* x >= 4, saturate *)
   else if x_raw >= 0 then
@@ -303,8 +303,8 @@ fun tanh_fixed (x: float) : float =
       let t = tanh_lut[abs_raw / 1024] in
       ~-. t
 
-fun gelu_fixed (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let gelu_fixed (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 262144 then
     x                                    (* x >= 4: gelu(x) ~ x *)
   else if x_raw < 0 - 262144 then
@@ -330,23 +330,23 @@ TENSOR_BODY = """\
    hand-written tensor ops can copy the N=4 templates and substitute
    their shape. *)
 
-fun relu_f (x: float) : float =
-  let x_raw = raw_of_float(x) in
+let relu_f (x : float) : float =
+  let x_raw = raw_of_float x in
   if x_raw >= 0 then x else 0.0
 
-fun vec_add4_f (a: arr[float, 4], b: arr[float, 4], out: arr[float, 4]) : int =
+let vec_add4_f (a : arr[float, 4]) (b : arr[float, 4]) (out : arr[float, 4]) : int =
   for i = 0 to 4 do
     out[i] := a[i] +. b[i]
   done;
   0
 
-fun dot4_f (a: arr[float, 4], b: arr[float, 4]) : float =
+let dot4_f (a : arr[float, 4]) (b : arr[float, 4]) : float =
   let acc = ref 0 in
   for i = 0 to 4 do
     let prod = a[i] *. b[i] in
-    acc := !acc + raw_of_float(prod)
+    acc := !acc + raw_of_float prod
   done;
-  float_of_raw(!acc)
+  float_of_raw !acc
 """
 
 
@@ -357,15 +357,15 @@ def to_float_literal(encoded: int) -> str:
     exact in IEEE-754 doubles for |encoded| < 2^47, and multiplying
     the quotient back by 65536 returns the original int exactly, so
     re-encoding via round() never shifts. This is what lets us declare
-    the LUTs as `val foo = [| ... |]` with float literals — MCaml's
+    the LUTs as `let foo = [| ... |]` with float literals — MCaml's
     typer infers TArrStatic(TFloat, N), subscripts return TFloat, and
     `*.` accepts the result without a cast. """
     return repr(encoded / Q16_SCALE)
 
 
 def emit_wrapped_lut(buf: list[str], name: str, values: list[int]) -> None:
-    """Write `val name = [| ... |]` with float literals, 6 per line."""
-    buf.append(f"val {name} = [|\n")
+    """Write `let name = [| ... |]` with float literals, 6 per line."""
+    buf.append(f"let {name} = [|\n")
     line: list[str] = []
     for i, v in enumerate(values):
         line.append(to_float_literal(v))
@@ -386,7 +386,7 @@ def emit(output_path: Path | None) -> None:
     buf: list[str] = [PREAMBLE]
 
     # int_exp is short enough to stay on one line.
-    buf.append("val int_exp_lut = [|\n")
+    buf.append("let int_exp_lut = [|\n")
     buf.append("  " + "; ".join(to_float_literal(v) for v in int_exp) + "\n")
     buf.append("|]\n\n")
 

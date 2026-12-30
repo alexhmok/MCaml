@@ -175,7 +175,7 @@ let arr_env : (string, string) Hashtbl.t = Hashtbl.create 16
    The column count is needed by Index2 to compute the flat index. *)
 let arr_dims : (string, int * int option) Hashtbl.t = Hashtbl.create 16
 
-(* Phase G: globals (top-level `val name = [| ... |]` array literals).
+(* Phase G: globals (top-level `let name = [| ... |]` array literals).
    Distinct from [arr_env] because globals persist across functions:
    they're populated once by the synthesized __globals_init.mcfunction
    at datapack load time, and every function that references a global
@@ -249,7 +249,7 @@ let rec seed_refs_expr (e : expr) : unit =
       List.iter (fun (_, body) -> seed_refs_expr body) arms
   | Record fields ->
       List.iter (fun (_, fe) -> seed_refs_expr fe) fields
-  | LetFun _ | Sugar _ -> ()   (* gone since for_lift / desugar *)
+  | LetFun _ | Sugar _ | Apply _ -> ()   (* gone since for_lift / desugar *)
 
 let seed_ref_env (program : Ast.program) : unit =
   List.iter (function
@@ -820,7 +820,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
      defensive correctness; a loud failure here means for_lift missed
      a case, which is itself a bug worth surfacing loudly. *)
   | When _ -> failwith "internal error: `when` outside a match arm"
-  | LetFun _ | Sugar _ ->
+  | LetFun _ | Sugar _ | Apply _ ->
       failwith "internal error: local function or surface syntax reached knormal"
   | Lambda (_, _) ->
       failwith "internal error: raw Lambda reached knormal — for_lift \
@@ -1560,7 +1560,7 @@ let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
   Hashtbl.clear arr_dims;
   Hashtbl.clear dyn_env;
   Hashtbl.clear closure_env;
-  (* Phase G: seed globals so `fun f () = global_lut[i]` resolves. *)
+  (* Phase G: seed globals so `let f () = global_lut[i]` resolves. *)
   reseed_globals ();
   List.iteri (fun i (name, ty) ->
     match ty with

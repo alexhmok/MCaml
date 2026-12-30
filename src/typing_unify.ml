@@ -84,13 +84,13 @@ let rec string_of_typ (t : typ) : string =
   | TVar r -> tvar_name r
   | TParam p -> "'" ^ p
   | TFun (ps, ret) ->
-      let params_str =
-        match ps with
-        | [] -> "()"
-        | [t] -> string_of_typ t
-        | ts -> "(" ^ String.concat ", " (List.map string_of_typ ts) ^ ")"
-      in
-      params_str ^ " -> " ^ string_of_typ ret
+      (* Written as in an annotation: `a -> b -> c` takes two arguments,
+         and a function that returns one is `a -> (b -> c)`. *)
+      let side t =
+        let s = string_of_typ t in
+        match resolve t with TFun _ -> "(" ^ s ^ ")" | _ -> s in
+      let params = match ps with [] -> [ "unit" ] | ps -> List.map side ps in
+      String.concat " -> " (params @ [ side ret ])
 
 let rec occurs (r : typ option ref) (t : typ) : bool =
   match resolve t with
@@ -110,7 +110,7 @@ exception Unify_fail of typ * typ
    (a base+len vreg PAIR), TArrStatic/TMat (compile-time storage, and
    the monomorphize template trigger), TRef (global slot, second-class),
    or TUnit/TSelector/TPos would let a polymorphic function silently
-   miscompile — e.g. a generalized `fun pair_up(x) = (x, 0)` applied to
+   miscompile — e.g. a generalized `let pair_up x = (x, 0)` applied to
    a darr would drop the length vreg. Non-uniform params keep requiring
    explicit annotations, exactly as they do today. *)
 let tvar_bindable (t : typ) : string option =

@@ -9,9 +9,9 @@ import tempfile
 
 import accept
 
-PROG = """fun relu(x: int): int = if x >= 0 then x else 0
-fun loop(i: int, acc: int): int = if i <= 0 then acc else loop(i - 1, acc + i % 7)
-fun main(n: int): int = let a = loop(n, 0) in let b = relu(n - 5) in a + b
+PROG = """let relu (x : int) : int = if x >= 0 then x else 0
+let rec loop (i : int) (acc : int) : int = if i <= 0 then acc else loop (i - 1) (acc + i % 7)
+let main (n : int) : int = let a = loop n 0 in let b = relu (n - 5) in a + b
 """
 S = "scoreboard players "
 RELU = [S + "set $ret vars 0", S + "operation $ret vars > param_0 vars"]

@@ -99,7 +99,7 @@ This is the gate that catches what `sim.py` cannot:
    /scoreboard players get $ret vars
    ```
 
-   For a function with scalar parameters (e.g. `fun add(a, b)`), set
+   For a function with scalar parameters (e.g. `let add a b`), set
    `param_N` first per the convention in `tools/README.md`:
 
    ```
