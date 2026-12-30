@@ -347,8 +347,8 @@ def scan_one(d, fn, rng, trials):
     r = diff_sim.subprocess.run([diff_sim.MCVERIFY, "scan", d, fn], capture_output=True, text=True)
     if r.returncode:
         return None
-    w, t = (set(l.split(": ", 1)[1].split()) if ": " in l and l.split(": ", 1)[1] else set()
-            for l in r.stdout.splitlines())
+    out = {k: set(v.split()) for k, _, v in (l.partition(":") for l in r.stdout.splitlines())}
+    w, t = out["writes"], out["tests"]
     names, roots = diff_sim.table(d, fn)[0]
     fields = mcequiv.list_fields([d])
     sim = diff_sim.sim
