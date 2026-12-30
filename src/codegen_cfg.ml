@@ -172,7 +172,7 @@ let push_ret_copy (st : state) (prefix : (vreg * polarity) list) (d_opt : vreg o
    reserved slots: $ret carries the return value (and is overwritten by
    the call anyway), $arr_result is a transient scratch slot used by macro
    helpers, and param_N is set per-call so its old value is meaningless.
-   This is [Cfg.is_reserved] ($ret, $arr_result, $tick_iters, $ref_*,
+   This is [Cfg.is_reserved] ($ret, $arr_result, $ref_*,
    strict param_N) extended with codegen-only runtime slots. *)
 let is_reserved_slot (s : string) : bool =
   Cfg.is_reserved s ||
@@ -477,10 +477,9 @@ let emit_term (st : state) (prefix : (vreg * polarity) list) (t : terminator) : 
          they write (observed: count_leaves_tco under MCAML_NO_M3A
          returned 2 instead of 5; optimized builds survived only because
          their exit arms happened to be idempotent under re-execution).
-         `return run` (MC 1.20.5+, same baseline as tick_guard's
-         `return 0`) makes the dispatch atomically terminate the caller
-         frame, which also stops mid-loop tick_guard yields from
-         replaying every ancestor's exit arm during unwind. *)
+         `return run` (MC 1.20.5+) makes the dispatch atomically
+         terminate the caller frame, which also passes a yield's return
+         value on (yield_unwind.ml). *)
       let cmds =
         let jump = match args with
           | cl :: args when f = apply_target -> cmd_apply cl args

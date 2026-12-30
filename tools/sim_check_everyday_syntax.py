@@ -130,16 +130,12 @@ def main() -> int:
         check(name, "chain limit" if w.chain_aborts else w.scores.get("$ret"), want)
 
     files = layout.files(sim.DIR)
-    # MCAML_YIELD_UNWIND=0: a failed assertion only leaves its function.
-    stops = "__fail" in files
 
     w = sim.World()
     sim.run_function(w, "__globals_init")
     n = ticks(w)
-    if stops:
-        # (without the scheduler, a loop that pauses returns to its caller)
-        check("top-level statements", w.storage["mcaml:heap"]["__g_log"][0], MAIN_LOG)
-        check("top-level statements pause", n > 0, True)
+    check("top-level statements", w.storage["mcaml:heap"]["__g_log"][0], MAIN_LOG)
+    check("top-level statements pause", n > 0, True)
 
     def line_of(needle):
         return next(i for i, l in enumerate(lines, 1) if needle in l)
@@ -150,8 +146,6 @@ def main() -> int:
         check(f"{what}: messages", w.viz,
               ['tellraw @a {"text":"[MCaml] Assertion failed: '
                f'{FILE}:{line_of(needle)}","color":"red"}}'])
-        if not stops:
-            return
         check(f"{what}: $ret", w.scores.get("$ret"), None)
         check(f"{what}: $busy", w.scores.get("$busy"), 0)
         for path in ("U", "R"):
@@ -180,9 +174,8 @@ def main() -> int:
     check("a_closure(6)", passes("a_closure", 6), 84)
     check("a_closure(2)", passes("a_closure", 2), 102)
     check("a_heap(4)", passes("a_heap", 4), 5)
-    if stops:
-        check("a_loop(30000)", passes("a_loop", 30000),
-              sum(i % 7 for i in range(30000)))
+    check("a_loop(30000)", passes("a_loop", 30000),
+          sum(i % 7 for i in range(30000)))
 
     failed("a_direct", "let checked", "a_direct", 0, then=("a_direct", (1,), 11))
     failed("a_false", "let a_false", "a_false", 3, then=("a_false", (1,), 10))
@@ -192,28 +185,27 @@ def main() -> int:
     # Fails after the loop has paused; nothing after the loop runs.
     n = failed("a_loop", "assert (i <> 40000)", "a_loop", 50000,
                then=("a_loop", (10,), sum(i % 7 for i in range(10))))
-    if stops:
-        check("a_loop pauses first", n > 2, True)
-        w = world()
-        call(w, "a_loop", 50000)
-        check("a_loop: code after the failure", w.storage["mcaml:heap"]["__g_log"][2], 0)
-        # Deep recursion, with frames on the stack and pauses on the way up.
-        w = world()
-        w.storage["mcaml:heap"]["__g_table"][0] = 1
-        call(w, "a_deep", 3000)
-        check("a_deep: messages", len(w.viz), 1)
-        check("a_deep: $ret", w.scores.get("$ret"), None)
-        w.storage["mcaml:heap"]["__g_table"][0] = 5
-        call(w, "a_deep", 3000)
-        check("a_deep: next run", w.scores.get("$ret"), 3000)
-        # Until the clean-up on the next tick, nothing else starts.
-        w = world()
-        w.scores["param_0"] = 0
-        sim.run_function(w, "a_direct")
-        w.viz.clear()
-        w.scores["param_0"] = 5
-        sim.run_function(w, "a_direct")
-        check("busy until the clean-up", "busy" in " ".join(w.viz), True)
+    check("a_loop pauses first", n > 2, True)
+    w = world()
+    call(w, "a_loop", 50000)
+    check("a_loop: code after the failure", w.storage["mcaml:heap"]["__g_log"][2], 0)
+    # Deep recursion, with frames on the stack and pauses on the way up.
+    w = world()
+    w.storage["mcaml:heap"]["__g_table"][0] = 1
+    call(w, "a_deep", 3000)
+    check("a_deep: messages", len(w.viz), 1)
+    check("a_deep: $ret", w.scores.get("$ret"), None)
+    w.storage["mcaml:heap"]["__g_table"][0] = 5
+    call(w, "a_deep", 3000)
+    check("a_deep: next run", w.scores.get("$ret"), 3000)
+    # Until the clean-up on the next tick, nothing else starts.
+    w = world()
+    w.scores["param_0"] = 0
+    sim.run_function(w, "a_direct")
+    w.viz.clear()
+    w.scores["param_0"] = 5
+    sim.run_function(w, "a_direct")
+    check("busy until the clean-up", "busy" in " ".join(w.viz), True)
 
     for old, new in SAME:
         check(f"same code: {new}", *(compiled(HEAD + s) for s in (new, old)))

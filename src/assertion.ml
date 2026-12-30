@@ -8,10 +8,7 @@
    on; here `__abort`, one tick later, throws away whatever records,
    saved frames and heap cells the run left behind. `$busy` stays 1 until
    then, so nothing starts in between, and `$ret` is unset, so a failed
-   run cannot be taken for one that returned something.
-
-   MCAML_YIELD_UNWIND=0 has no unwinding: the message is printed and only
-   the function holding the assertion returns. *)
+   run cannot be taken for one that returned something. *)
 
 let absurd = "__absurd"
 
@@ -44,13 +41,11 @@ let json_escape s =
   Buffer.contents b
 
 let files ~heap =
-  let unwinds = Yield_unwind.enabled () in
   let site n (l : Srcloc.t) =
     (Printf.sprintf "%s%d" prefix n,
      [ Printf.sprintf
          "tellraw @a {\"text\":\"[MCaml] Assertion failed: %s:%d\",\
           \"color\":\"red\"}" (json_escape (Filename.basename l.Srcloc.file)) l.Srcloc.line;
-       if unwinds then "return run function mcaml:" ^ Yield_unwind.fail_file
-       else "return 0" ]) in
+       "return run function mcaml:" ^ Yield_unwind.fail_file ]) in
   List.mapi site (List.rev !sites)
-  @ if unwinds then Yield_unwind.abort_files ~heap else []
+  @ Yield_unwind.abort_files ~heap

@@ -257,6 +257,8 @@ This is the gate that catches what `sim.py` cannot:
    | `MCAML_TICK_COMMANDS=60 MCAML_TICK_BUDGET=6` | zip | 26.3 | 90, 57 | 0 |
    | `MCAML_YIELD_UNWIND=0 MCAML_TICK_BUDGET=50 MCAML_LOOP_ITER_LIMIT=200` | zip | 26.3 | 91, 7 | 0 |
 
+   (The last row's build option was removed on 2026-12-29.)
+
    That confirms, for vanilla:
 
    - functions in subfolders load and are callable by path, up to four

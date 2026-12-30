@@ -2,8 +2,7 @@
 
    Every pass up to and including dedupe works on FLAT file names
    ([fib_call1], [fib__arm0], [main__for3__body__cont2], [cons_head],
-   …) — they double as scoreboard holder suffixes ([$tick_iters_<file>])
-   and as dedupe keys, and keeping them flat is what makes the flag-off
+   …) — they double as dedupe keys, and keeping them flat is what makes the flag-off
    build byte-identical by construction. This module runs once, between
    dedupe and write, and moves every file to a path under
    [data/mcaml/function/]:
@@ -13,7 +12,7 @@
      <fn>__body             LICM wrapper body             → <fn>/body
      <fn>__arm<N>           outlined guarded arm          → <fn>/arm<N>
      <file>__cont<N>        tick_split continuation       → <path of file>/cont<N>
-     <file>__yield          tick_guard yield path         → <path of file>/yield
+     <file>__yield          scheduler's yield path        → <path of file>/yield
      <src>__<rest>          lifted / specialized function → <src>/<rest>
                             (for_lift [__for<N>], [__lam<N>], monomorphize
                             [__<aids>]; <src> = the longest user function
@@ -31,7 +30,7 @@
    parsing names: [register_function_files] sees exactly the files one
    function's codegen produced, so anything that is not [fname] or
    [fname] + a private suffix is a shared helper; main.ml registers the
-   synthesized runtime files explicitly; conts and tick_guard's yield
+   synthesized runtime files explicitly; conts and yield
    files are the only files [finalize] meets unregistered. Every [function mcaml:NAME] reference
    (plain, [with storage …], [return run …], [schedule …]) is rewritten
    through the same table. Function names are never macro-substituted
@@ -178,7 +177,7 @@ let cont_path n =
   in
   scan (String.length n - ln)
 
-(* [<parent>__yield] (tick_guard) with a registered parent. *)
+(* [<parent>__yield] with a registered parent. *)
 let yield_path n =
   let suf = "__yield" in
   let ls = String.length suf and ln = String.length n in
@@ -197,7 +196,7 @@ let is_name_char c =
    program) are left alone. *)
 let rec rewrite_cmd cmd = rewrite_records (rewrite_fn_refs cmd)
 
-(* MCAML_YIELD_UNWIND resume records name the function to run next as
+(* The scheduler's resume records name the function to run next as
    data ([{k:"NAME"}], dispatched through a `$(k)` macro), so they need
    the nested path too. *)
 and rewrite_records cmd =
@@ -256,7 +255,7 @@ let finalize (files : (string * string list) list)
         | Some p, _ | None, Some p -> register n p
         | None, None -> ())
       files;
-    (* MCAML_YIELD_UNWIND continuations ([<parent>__s<N>], [__k<N>],
+    (* The scheduler's continuations ([<parent>__s<N>], [__k<N>],
        [__w<N>]); parents may be conts, registered just above. *)
     List.iter (fun (n, _) ->
       if not (Hashtbl.mem table n) then

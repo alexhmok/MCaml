@@ -72,18 +72,16 @@ CONFIGS = {
                            "MCAML_TICK_BUDGET": "6"},
     # The scheduler: results arrive after the scheduled resumes;
     # the tiny budget makes nearly every loop pause, at every depth.
-    # The default build uses the scheduler; "legacy" keeps tick_guard.
-    "legacy": {"MCAML_YIELD_UNWIND": "0"},
-    "unwind_tiny": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60"},
+    "unwind_tiny": {"MCAML_TICK_COMMANDS": "60"},
     # ... and tick_split cuts every few commands: cut checkpoints pause
     # mid-function, at every call depth.
-    "unwind_cuts": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "60",
+    "unwind_cuts": {"MCAML_TICK_COMMANDS": "60",
                     "MCAML_TICK_BUDGET": "6"},
     # ... and a budget where loop copies (K) and constant-trip loops
     # without checkpoints engage while pauses stay frequent.
     "split_by_lines": {"MCAML_SPLIT_BY_LINES": "1",
                        "MCAML_TICK_COMMANDS": "60", "MCAML_TICK_BUDGET": "6"},
-    "unwind_mid": {"MCAML_YIELD_UNWIND": "1", "MCAML_TICK_COMMANDS": "2000"},
+    "unwind_mid": {"MCAML_TICK_COMMANDS": "2000"},
 }
 # Byte-identity checks against the default build (compiled, not run).
 IDENTITY = {
@@ -147,7 +145,7 @@ def sim_run(outdir, entry, args):
         sim.run_function(w, entry)
         ticks = 0
         ret = w.scores.get("$ret")
-        # A MCAML_YIELD_UNWIND build finishes the call on a later tick:
+        # A paused build finishes the call on a later tick:
         # read $ret once every scheduled resume has run.
         unwind = os.path.exists(os.path.join(outdir, "__resume.mcfunction"))
         limit = 1_000_000 if unwind else MAX_TICKS

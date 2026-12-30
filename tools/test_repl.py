@@ -25,7 +25,6 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LEGACY = os.environ.get("MCAML_YIELD_UNWIND") == "0"
 REPL = os.path.join(REPO, "tools", "repl.py")
 
 LIB = """\
@@ -192,8 +191,7 @@ cmd! "schedule function mcaml:later 1t"; 7
         "error: still running after 40 ticks (--max-ticks); evaluation stopped",
         "[say] between",
         "(note: yielded across ...",
-        # The legacy scheduler's yield returns to the caller early.
-        "- : int = " + ("30005" if LEGACY else "60005"),
+        "- : int = 60005",
         "- : int = 11",
         "defined later",
         "[say] later",
@@ -223,10 +221,9 @@ not (1 <> 2)
       (None, "(note: tellraw output goes to players only; ..."),
       "- : int = 8",
       ("[tellraw] [MCaml] Assertion failed: <input 1>:2", None),
-      # The legacy scheduler only leaves the function that asserts.
-      "- : int = 0" if LEGACY else STOPPED,
+      STOPPED,
       ("[tellraw] [MCaml] Assertion failed: <input 6>:1", None),
-      None if LEGACY else STOPPED,
+      STOPPED,
       "<input 7>:1:1: Type Error: this must be of type unit (got int, expected unit)",
       "- : bool = false"]))
 

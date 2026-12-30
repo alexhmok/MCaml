@@ -63,17 +63,16 @@ def run(outdir: str, label: str, names: list, permanent: int) -> int:
                   f"{len(w.chain_aborts)} aborts, {len(cells)} cells left "
                   f"(want {permanent})")
             bad += 1
-    if os.environ.get("MCAML_YIELD_UNWIND") != "0":
-        # An assertion that fails drops the run's cells, not the arrays.
-        sim.run_function(w, "failed_run")
-        while w.scheduled:
-            todo, w.scheduled = w.scheduled, []
-            for t in dict.fromkeys(todo):
-                sim.run_function(w, t)
-        cells = w.storage["mcaml:objpool"]["cells"]
-        if len(cells) != permanent or cells[0]["a"] != [10, 22, 31]:
-            print(f"FAIL [{label}]: cells after a failed run: {cells}")
-            bad += 1
+    # An assertion that fails drops the run's cells, not the arrays.
+    sim.run_function(w, "failed_run")
+    while w.scheduled:
+        todo, w.scheduled = w.scheduled, []
+        for t in dict.fromkeys(todo):
+            sim.run_function(w, t)
+    cells = w.storage["mcaml:objpool"]["cells"]
+    if len(cells) != permanent or cells[0]["a"] != [10, 22, 31]:
+        print(f"FAIL [{label}]: cells after a failed run: {cells}")
+        bad += 1
     return bad
 
 
@@ -88,11 +87,9 @@ def main() -> int:
     # `table` and `weights` are used as values; `memo` only by index.
     bad = run(given, "given", names, 3 if all_heap else 2)
     builds = {"all on the heap": {"MCAML_NO_FIXED_REFS": "1"}}
-    if os.environ.get("MCAML_YIELD_UNWIND") != "0":
-        tiny = {"MCAML_TICK_COMMANDS": "60", "MCAML_TICK_BUDGET": "20"}
-        builds["pausing"] = tiny
-        builds["pausing, all on the heap"] = dict(
-            tiny, MCAML_NO_FIXED_REFS="1")
+    tiny = {"MCAML_TICK_COMMANDS": "60", "MCAML_TICK_BUDGET": "20"}
+    builds["pausing"] = tiny
+    builds["pausing, all on the heap"] = dict(tiny, MCAML_NO_FIXED_REFS="1")
     for label, env in builds.items():
         with tempfile.TemporaryDirectory(prefix="mcaml_mutable_") as d:
             subprocess.run([os.path.join(REPO, "mcaml"), SOURCE, "-o", d],

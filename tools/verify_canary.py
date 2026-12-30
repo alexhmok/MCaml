@@ -709,11 +709,7 @@ WARNINGS = [
 def check_warnings() -> bool:
     outdir = os.path.join(ROOT, "warnings")
     ok = True
-    legacy = os.environ.get("MCAML_YIELD_UNWIND") == "0"
     for label, src, args, want in WARNINGS:
-        if legacy and any("this command" in w or w.endswith(": this")
-                          for w in want):
-            continue    # follows the scheduler's checkpoints
         for fatal in (False, True):
             wipe(outdir)
             r = subprocess.run(
@@ -904,7 +900,7 @@ def run_all() -> bool:
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
     ok = ok and d.returncode == 0
-    # The scheduler (MCAML_YIELD_UNWIND, default): pauses at every call
+    # The scheduler (yield_unwind.ml): pauses at every call
     # depth resume to the right result (its own builds, tiny budgets).
     # Every tick of a tick-spreading program fits vanilla's stock chain
     # limit, with the right result.
