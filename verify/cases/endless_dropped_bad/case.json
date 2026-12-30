@@ -1,0 +1,5 @@
+{
+  "fn": "m",
+  "expect": "not_proved",
+  "note": "endless loop: an output of each iteration is missing"
+}

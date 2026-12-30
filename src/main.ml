@@ -1083,15 +1083,17 @@ let () =
     Layout.register_shared dispatch_files;
     let all_files = all_files @ globals_files @ dispatch_files in
     (* MCAML_REWRITES: before the scheduling passes, which must see them. *)
-    let all_files =
+    let all_files, guarded_funs =
       match Rewrites.from_env () with
-      | [] -> all_files
+      | [] -> (all_files, guarded_funs)
       | rs ->
           (* A static trip count describes the original loop file. *)
           static_trips := List.filter (fun (f, _) ->
             not (List.mem_assoc f rs || List.mem_assoc (f ^ "__body") rs))
             !static_trips;
-          Rewrites.apply rs all_files
+          let files, loops =
+            Rewrites.apply ~guarded:(List.map fst guarded_funs) rs all_files in
+          (files, guarded_funs @ loops)
     in
 
     let final_files = split_and_guard all_files guarded_funs in

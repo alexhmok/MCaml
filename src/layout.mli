@@ -10,6 +10,9 @@ val set_user_functions : string list -> unit
 (* The files one function's codegen produced (pre-tick_split). *)
 val register_function_files : string -> (string * string list) list -> unit
 
+(* A private file <base>__<rest> that MCAML_REWRITES adds. *)
+val register_rewrite : base:string -> string -> unit
+
 (* The function whose codegen produced flat file [n] as its main file or
    a private helper (a continuation inherits its parent's owner); None
    for shared helpers and synthesized files. Recorded with or without

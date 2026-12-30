@@ -1,0 +1,5 @@
+{
+  "fn": "m",
+  "expect": "not_proved",
+  "note": "endless loop: the loop runs once"
+}

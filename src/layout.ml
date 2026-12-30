@@ -138,6 +138,24 @@ let register_function_files fname (files : (string * string list) list) =
         | None -> register n (rt_dir ^ "/" ^ n)) files
   end
 
+let register_rewrite ~base n =
+  let rest =
+    let lb = String.length base + 2 in
+    String.sub n lb (String.length n - lb) in
+  (match Hashtbl.find_opt owners base with
+   | Some f when not (Hashtbl.mem owners n) -> Hashtbl.add owners n f
+   | _ -> ());
+  if enabled () then begin
+    let path =
+      (match Hashtbl.find_opt table base with Some p -> p | None -> base)
+      ^ "/" ^ rest in
+    Hashtbl.iter (fun f p ->
+      if p = path && f <> n then
+        failwith (Printf.sprintf
+          "MCAML_REWRITES: '%s' and '%s' would both be the file %s" n f p)) table;
+    register n path
+  end
+
 let register_shared files =
   if enabled () then
     List.iter (fun (n, _) -> register n (rt_dir ^ "/" ^ n)) files

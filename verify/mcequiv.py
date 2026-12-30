@@ -33,7 +33,8 @@
 
   mcequiv.py cases [NAME ...]
       Run verify/cases/*: each has ref/, cand/, and `case.json` with
-      {"fn": ..., "expect": <verdict>, "budget": optional, "cost": false
+      {"fn": ..., "expect": <verdict, or "not_proved" for any failed
+      proof>, "budget": optional, "cost": false
       to skip the cost check}. Exit 1 on any
       mismatch.
 
@@ -271,9 +272,10 @@ def _checker_version() -> str:
     return h.hexdigest()
 
 
-def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60) -> dict:
+def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60, extra: int = 0) -> dict:
     """Turn a `proved` verdict into `costlier` if the candidate charges more
-    commands than the reference on some sampled input."""
+    commands than the reference on some sampled input (more than `extra` more:
+    the price of a test in front of a shortcut), or in all."""
     if r["verdict"] != "proved" or r.get("identical"):
         return r
     tmp = overlay_dir(refdir, canddir)
@@ -307,8 +309,9 @@ def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60) -> 
         shutil.rmtree(tmp, ignore_errors=True)
     r = dict(r, cost={"trials": n, "ref_total": total[0], "cand_total": total[1]})
     if worst:
-        r["verdict"] = "costlier"
         r["cost"]["worst"] = worst
+        if worst["cand"] - worst["ref"] > extra or total[1] > total[0]:
+            r["verdict"] = "costlier"
     return r
 
 
@@ -498,7 +501,10 @@ def run_cases(names: list[str]) -> int:
                   spec.get("budget", 10))
         if spec.get("cost", True):
             r = cost_gate(os.path.join(d, "ref"), os.path.join(d, "cand"), spec["fn"], r)
-        ok = r["verdict"] == spec["expect"]
+        # `not_proved`: Lean must reject it, whatever is known beyond that (a
+        # wrong rewrite of an endless loop has no run to refute it with).
+        ok = (r["verdict"] in ("refuted", "unconfirmed", "timeout")
+              if spec["expect"] == "not_proved" else r["verdict"] == spec["expect"])
         bad += not ok
         extra = ""
         if r["verdict"] in ("refuted", "unconfirmed"):

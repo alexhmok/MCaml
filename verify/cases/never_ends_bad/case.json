@@ -1,0 +1,5 @@
+{
+  "fn": "q",
+  "expect": "not_proved",
+  "note": "the candidate loops forever where the reference ends"
+}

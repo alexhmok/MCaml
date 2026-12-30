@@ -43,10 +43,36 @@ python3 verify/accept.py PROG.mcaml REWRITES_DIR -o OUT
 It proves every replaced file, recompiles the program with
 `MCAML_REWRITES=REWRITES_DIR` (the compiler swaps the files in BEFORE tick
 splitting and the scheduler, so checkpoints and prices are computed from the
-new code; a rewrite may not call a function the original does not), and then
+new code; a loop the rewrites add gets a checkpoint of its own), and then
 compares that build with the ordinary one in sim.py, resumed ticks included.
 The last step is a test on random arguments, not a proof: the scheduler is
-outside the model.
+outside the model. A rewrite may cost up to `--extra` (default 4) commands
+more on some input, the price of a test in front of a shortcut, if it costs
+less in all.
+
+REWRITES_DIR may also hold NEW private files, named
+`<generated file>__<name>`, that the replacements call. Example with
+measurements: `scripts/demos/superopt/`.
+
+### Hints: facts about callers, unrolling, closed forms
+
+A rewrite of one file on its own must be right for every entry state. Bigger
+rewrites need more, and say so in `#!` lines (comments to the game) at the
+top of a new private file. Hints are NOT trusted: a wrong one makes the proof
+fail.
+
+| Line | Meaning |
+|---|---|
+| `#! like G` | this file stands for the reference's recursive function `G` |
+| `#! given if score … matches …` | it relies on this when it is entered; proved at every call, its own recursive ones included |
+| `#! unroll G K` | one call of it does what `G` does in 1 + K iterations |
+| `#! decreases SCORE` | (closed forms) why `G` ends: `SCORE` gets smaller, as an unsigned number, at each of its calls |
+
+`G.sum` is a closed form of the reference's loop `G`: `given` and
+`decreases` lines and call-free commands with the same result as running
+`G` to its end from a state where `given` holds. It is proved by induction
+over the iterations, and lets the rewrite of a CALLER of `G` compute the
+result without the loop. `G` itself stays as it is, for other callers.
 
 `check` skips Lean when it can: if no file FN reaches differs between the two
 sides, the verdict is `proved` with `"identical": true`; `proved`/`refuted`
@@ -109,21 +135,39 @@ every recursive function either side reaches, such that
    arbitrary values, chosen separately for the two sides (`Junk`). With
    both sets empty this is plain equality of final states.
 
-`EquivSpec` reads the recursive calls the same way, so a program that looks
-at a slot its callee left dead is not provable. The sets are a guess of the
-generator (`Scan.guessDead`) and are NOT trusted: `Verified` holds for
-whatever sets make the proofs go through, and its conclusion does not
-mention them.
+3. with hints, for each closed form: `SumRel` (one iteration of the
+   reference, its recursive call replaced by the closed form, equals the
+   closed form) and `TermRel` (it calls only itself, and `decreases` holds);
+4. `SelfRel`: the reference body on its own respects the dead sets.
 
-`Verified.sound` turns this into a statement about the real programs:
-`oracleN E d` runs a recursive function's body with recursion depth at most
-`d` (a deeper call only logs the marker effect
-`<recursion depth exhausted>`; a call the program has returned before
-reaching does nothing), and for every `d` the reference (its recursive functions running their
-reference bodies) and the candidate (running theirs) agree observably. The
-induction on `d` (`oracleN_agree`, regression verification) is proved once in
-Mcf/Dead.lean. Every terminating execution is the depth-`d` one for all
-large `d`; the command-chain limit makes every real execution terminate.
+`EquivSpec` reads the recursive calls the same way, so a program that looks
+at a slot its callee left dead is not provable. The dead sets (a guess of
+`Scan.guessDead`) and the hints are NOT trusted: `Verified` holds for
+whatever makes the proofs go through, and `Verified.sound` does not mention
+them.
+
+`Verified.sound` turns this into a statement about the real programs, also
+those that never end (a game's main loop). `runTo d` runs a program with its
+recursive functions running their own bodies, cut at recursion depth `d`. The
+log of a run holds its effects and, at each recursive call, a snapshot of
+every score and list the call starts from (scratch registers masked). Then,
+for every initial state satisfying the precondition:
+
+* **everything the candidate does, the reference does**: for every `d'` and
+  every large enough `d`, the candidate's log at `d'` is the beginning of the
+  reference's at `d`, except that it may lack some of the snapshots (an
+  unrolled or replaced loop makes fewer calls);
+* **everything the reference does, the candidate does**: for every `d` and
+  every large enough `d'`, the reference's effects at `d` are the beginning
+  of the candidate's at `d'`;
+* **one ends exactly when the other does**, and then all observable slots,
+  lists and effects are equal.
+
+So for an endless loop the statement covers its scores and storage at every
+call the candidate makes, not only its output. A candidate that stops, or
+that spins without doing what the original does, is not provable
+(`endless_*` cases). It says nothing about how LONG a run takes: where the
+command limit or the scheduler cuts a run is not part of the model.
 
 Observable = every slot either side mentions except the scratch set
 `$r<N>`, `$arr_result`, `$arr_set_val`, `$fmul_t`, `$code`, `$apply_arg_*`,
@@ -159,13 +203,15 @@ The scan is trusted: it is a definition, not a theorem. `fuzz.py scan`
 checks its claims against sim.py with scores really unset.
 
 Limits of the recursive rule: the oracle is uninterpreted, so two calls
-agree only when their entry states are provably equal outside `I`. `BodyRel`
-assumes nothing about the entry state, not even `$c256`, and in particular
-no fact a wrapper establishes: a loop body that replaces `$ref_licm_0` by
-the constant its wrapper stored there is refuted (`dead_loop_const_bad`).
-That is deliberate. The body is also entered by the scheduler on a later
-tick, and by anyone who calls it, and no proof about these files can say
-what the slot holds then.
+agree only when their entry states are provably equal outside `I`. An
+existing file is proved for every entry state: a loop body that replaces
+`$ref_licm_0` by the constant its wrapper stored there is refuted
+(`dead_loop_const_bad`), because others may call that file. A new private
+copy may rely on such a fact, with a `given` line, since every call to it is
+in the proof (`entry_fact_ok`). Typing `/function mcaml:<private file>` by
+hand is not covered. A paused loop resumes with its `param_N` restored and
+all other scores as it left them; that nothing changes those in between is
+the scheduler's rule (one program at a time), not proved here.
 
 `mcequiv.py` tries up to four modes and reports the one that worked:
 `modular`, `modular+dead`, `inline`, `inline+dead`. The `dead` modes

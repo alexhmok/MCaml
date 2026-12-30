@@ -1,0 +1,6 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "a loop replaced by its closed form where that holds",
+  "cost": false
+}

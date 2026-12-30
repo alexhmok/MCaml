@@ -1,0 +1,5 @@
+{
+  "fn": "q",
+  "expect": "not_proved",
+  "note": "an endless loop without output: only its scores tell the difference"
+}

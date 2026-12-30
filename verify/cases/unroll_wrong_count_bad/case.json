@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "not_proved",
+  "note": "two iterations claimed to be three"
+}

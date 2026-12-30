@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "proved",
+  "note": "a private copy of a loop that relies on a constant its caller set"
+}

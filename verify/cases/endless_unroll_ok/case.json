@@ -1,0 +1,5 @@
+{
+  "fn": "m",
+  "expect": "proved",
+  "note": "a main loop that never ends, two iterations per call"
+}

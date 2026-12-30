@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "not_proved",
+  "note": "the closed form is right where it says, but used outside of that"
+}

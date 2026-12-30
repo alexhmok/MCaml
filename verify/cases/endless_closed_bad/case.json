@@ -1,0 +1,5 @@
+{
+  "fn": "q",
+  "expect": "not_proved",
+  "note": "a loop that never ends replaced by a `closed form`"
+}

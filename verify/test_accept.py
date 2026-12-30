@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """accept.py end to end: a good rewrite is accepted and lands in the final
-build; a wrong one, one that calls something new, and one for a file the
-program does not have are refused and write nothing."""
+build, also one that adds a private loop (which must get a checkpoint); a
+wrong one, a private loop with a wrong assumption, and files that belong to
+nothing are refused and write nothing."""
 import os
 import shutil
 import sys
@@ -15,8 +16,28 @@ fun main(n: int): int = let a = loop(n, 0) in let b = relu(n - 5) in a + b
 """
 S = "scoreboard players "
 RELU = [S + "set $ret vars 0", S + "operation $ret vars > param_0 vars"]
+# loop with one loop of its own that relies on the constants loop() sets.
+LOOP = [S + "set $ref_licm_0 vars 0", S + "set $ref_licm_1 vars 1", S + "set $ref_licm_2 vars 7",
+        "function mcaml:loop__fast"]
+
+
+def fast(seven):
+    return ["#! like loop__body",
+            "#! given if score $ref_licm_0 vars matches 0 if score $ref_licm_1 vars matches 1 "
+            f"if score $ref_licm_2 vars matches {seven}",
+            f"execute if score param_0 vars matches ..0 run return run {S}operation $ret vars = param_1 vars",
+            S + "operation $r4 vars = param_0 vars",
+            S + "operation $r4 vars %= $ref_licm_2 vars",
+            S + "operation param_1 vars += $r4 vars",
+            S + "remove param_0 vars 1",
+            "return run function mcaml:loop__fast"]
+
+
 CASES = [
     ("good", {"relu": RELU}, True),
+    ("private loop", {"loop": LOOP, "loop__fast": fast(7)}, True),
+    ("false assumption", {"loop": LOOP, "loop__fast": fast(8)}, False),
+    ("uncalled file", {"relu": RELU, "relu__x": RELU}, False),
     ("wrong", {"relu": [S + "set $ret vars 1", RELU[1]]}, False),
     ("new call", {"relu": ["function mcaml:loop"] + RELU}, False),
     ("no such file", {"nope": RELU}, False),
@@ -38,8 +59,13 @@ def main():
         r = accept.accept(prog, rw, out)
         ok = r["accepted"] == want and os.path.exists(out) == want
         if ok and want:
-            with open(os.path.join(out, "relu.mcfunction")) as f:
-                ok = f.read().splitlines()[-2:] == RELU and r["final_runs"] > 0
+            ok = r["final_runs"] > 0
+            if "loop__fast" in files:
+                with open(os.path.join(out, "loop__fast.mcfunction")) as f:
+                    ok = ok and "$budget" in f.readline()
+            else:
+                with open(os.path.join(out, "relu.mcfunction")) as f:
+                    ok = ok and f.read().splitlines()[-2:] == RELU
         print("PASS" if ok else "FAIL", name, r.get("reason", ""))
         bad += not ok
     shutil.rmtree(tmp, ignore_errors=True)

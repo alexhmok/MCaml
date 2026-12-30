@@ -1,0 +1,2 @@
+#! decreases param_1
+scoreboard players set param_1 vars 7

@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "not_proved",
+  "note": "an entry condition true at the first call only"
+}

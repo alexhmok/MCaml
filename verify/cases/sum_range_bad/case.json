@@ -1,0 +1,5 @@
+{
+  "fn": "f",
+  "expect": "not_proved",
+  "note": "closed form claimed one below the range where it holds"
+}
