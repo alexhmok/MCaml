@@ -569,7 +569,8 @@ After score and list creation became visible (2026-12-30, 6-core VM):
 
 Earlier versions, including the one described next, did give wrong `proved`
 verdicts for programs whose `cmd!` creates scores or lists. The self-check
-below has not been repeated since.
+was repeated for every build but `graph`: 429 of 429 supported functions
+proved (214 unsupported). `test_accept.py` 11/11.
 
 Checker with the two-way theorem, entry conditions, unrolling and closed
 forms (2026-12-30, on a 6-core VM; compiled programs from the compiler as of
