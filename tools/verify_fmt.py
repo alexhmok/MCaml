@@ -123,9 +123,10 @@ def tree(d: str) -> dict:
         for name in names:
             p = os.path.join(root, name)
             with open(p, "rb") as f:
-                # formatting moves code, so the line an `assert` names may change
+                # formatting moves code, so the line that an `assert` or a
+                # bad string position names may change
                 files[os.path.relpath(p, d)] = re.sub(
-                    rb'(Assertion failed: [^"]*):\d+', rb"\1", f.read())
+                    rb'(\[MCaml\] [^"]*?)(?::|\\u003a)\d+', rb"\1", f.read())
     return files
 
 
