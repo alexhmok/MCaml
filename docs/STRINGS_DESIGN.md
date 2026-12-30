@@ -1,7 +1,7 @@
 # Strings and output for MCaml
 
-Status: decided 2026-12-29. Built and tested: the simulator's text model and the runtime (`src/string_rt.ml`: every command and
-helper file below). Not started: the language side, section 10, which waits for the everyday-syntax branch (`feat/wave1`).
+Status: implemented 2026-12-29, runtime (`src/string_rt.ml`) and language side (section 10). The rules a program can rely on are in
+`docs/SPEC.md` §16a; this file has the reasons, the costs and the runtime.
 
 Tags: **[M]** measured on vanilla servers, **[S]** chain cost counted by `sim.py`, whose cost model was measured on a server,
 **[A]** assumed, not tested. No client was connected: printing was read back with `bossbar set … name <component>` +
@@ -11,6 +11,8 @@ Test: `verify/strings/fuzz.py` runs the runtime's own output (`verify/strings/ge
 and with `--server --mc-version V` on a server, comparing results with Python and the sim's state with the server's.
 Seeds 5, 6 and 7 on 26.3 and on 1.21.11: 8285 operations on each, none wrong, no difference between sim and server (in 689 of
 them the scratch storage was too long to read back, so only results, scores and chat were compared).
+Compiled programs: `scripts/tests/test_strings.mcaml`, whose expected output is OCaml's, and the programs of
+`tools/test_strings.py`, under 16 builds in the sim (canary) and four on a server (`verify/strings/suite_server.py`).
 
 ## 1. Decisions
 
@@ -64,7 +66,9 @@ the "nothing happened" value must be set first); `String.make` and `Char.chr` te
 checks and took 19 for `s.[i]` and 14 for `String.sub`; the rewrite takes 15 and 16, or 14 and 12 with constant positions.
 
 **Joins are priced for the slow path**, so a `^` of plain text is charged about 8 times what it uses. That only makes a pause
-come earlier. If it shows in practice, leave the slow path out of the price and let it charge itself.
+come earlier. Leaving the slow path out of the price and letting it charge itself is not safe: `tick_split` cuts a straight run of
+code by prices, so it could put thousands of joins between two checkpoints, and if all their texts hold quotes the run would pass
+the chain limit before any of the charges is looked at.
 
 **Slow join** (a text holds `"` or `\`): about 40 commands for each such character, plus about 60. 20 quotes + 300
 backslashes: 13416. The prototype split every character: 677 for two 20-character texts with one quote, now about 75-120.
@@ -86,7 +90,7 @@ $execute if score $sk vars matches 0 run data modify storage mcaml:objpool cells
 If the comparison finds them equal, every text went in as it is. In a text with `"` or `\` the quoted value is cut short or
 shortened by an escape, so it is wrong, and only a second entry for the same key could repair it. With two texts there is no room
 for one: the line is only as long as the compound itself needs, or 2 characters longer if the other text could stand without quotes.
-For more texts this is an argument, not a proof: the fuzz has such attempts (`",h0:"",h1:"` and others), and 7 million
+For more texts this is accepted as fuzzed, not proved: the fuzz has such attempts (`",h0:"",h1:"` and others), and 7 million
 random lines of up to 5 texts made of quotes, backslashes and keys, tried on the sim's parser, gave none. A miss would store a
 wrong text; it could not run a command, because the command and its target come before the first text. Numbers go in unquoted.
 Texts that fail the comparison take `__str_slow`.
@@ -119,13 +123,15 @@ Strings over 65535 bytes work in memory, but the world save logs `Failed to writ
 
 ## 6. Language semantics; differences from OCaml
 
-- `string`, `char`. `=`, `<>`, `<`…, `compare` on int, float, char and string. Operands whose type is still unknown are taken to be
-  int, as today, so a parameter compared with another needs an annotation. `^` is right associative, at the level of `@`.
+- `string`, `char`. `=`, `<>`, `<`…, `compare` on int, float, bool, char and string. Operands whose type is still unknown are taken to
+  be int, as before, so a parameter compared with another needs an annotation; the type error at the call says so.
+- `a && s.[i] = c`: a right side that may stop or print runs only if it decides (`src/short_circuit.ml`). Other `&&`/`||` stay strict.
+- `^` is right associative, at the level of `@`.
 - `String.length`, `s.[i]`, `String.sub`, `String.make`, `String.concat`, `string_of_int`, `string_of_bool`, `int_of_string_opt`,
   `Char.code`, `Char.chr`. Strings are immutable.
 - **Units**: `String.length "é"` is 1 (OCaml: 2), an emoji 2 (OCaml: 4). Half an emoji shows as `?`.
 - **Stops** where OCaml raises: position < 0 or >= length in `s.[i]`; `String.sub` outside the string or with a negative length;
-  `String.make` with a negative count or more than 1,000,000; `Char.chr` outside 0..255.
+  `String.make` with a negative count or more than 1,000,000 (a limit of ours, so that a wrong count cannot fill the memory); `Char.chr` outside 0..255.
 - `int_of_string_opt` [M]: `5 -5 007 -0` and exactly the 32-bit range. `None` for `+5`, `0x10`, `1_0` (OCaml takes these), `" 5"`, `""`.
 - **Codes**: 0-255 are Latin-1. Any other unit met by `s.[i]` or `compare` gets the next number from 256 up, until the next
   `/reload`. `=`, storing and printing such a char are exact, but `Char.code` is not its Unicode number and `compare` orders these
@@ -171,55 +177,29 @@ needs, and `files ~budget` returns those (named `__str_*`, shared; `~budget:(Som
 numbers has one shape file per sequence of constants, shared by all sites. Scratch: `mcaml:tmp args`, `mcaml:tmp j`, `$arr_result`,
 `$ok`, `$sl $sm $sn $sh $sk`; none survives an operation. Helpers must not be cut by `tick_split`: they are not checkpoints.
 
-## 10. Plan for the language side (after `feat/wave1` is merged)
+## 10. The language side
 
-File by file, against `feat/wave1` a224881. Each step ends with the canary green and string-free programs byte-identical.
-
-**A. Syntax and types**
-
-| File | Change |
+| Step | Where |
 |---|---|
-| `lexer.mll` | `'a'`, `'\n'`, `'\''`, `'\\'`, `'\xHH'`, `'\ddd'` → `CHAR of int`, before `tyvar` (`'a'` is longer than `'a`, so the longest match decides). `String.` and `Char.` names as one `ID`, like `Array.`. `.[` → `DOTLBRACK`. `Printf.printf`, `Printf.sprintf`. `read_string`: `\xHH`, `\ddd`, `\'`, `\` + newline. `CARET` exists. |
-| `parser.mly` | `string`, `char` types (as identifiers in `typ`, not keywords, so old programs may still use the names). `simple DOTLBRACK seq_expr RBRACK` → `App ("String.get", …)` at the bracket. `CARET` joins `AT` in `%right AT ATAT`. `CHAR` in `simple` and in patterns; `STRING` in patterns. `( ^ )` in the operator section. |
-| `ast.ml` | `TString`, `TChar`; `Char of int`; `PChar`, `PStr`; `Cat of expr * expr`; `Format of fmt * piece list * expr list`. `Str` exists. |
-| `desugar.ml` | Reads a format literal into pieces; too few arguments become a lambda. `print_string`, `print_endline`, `print_int`, `print_newline`, `flush` become `Format`. Marks `option` as used for `int_of_string_opt`. |
-| `alpha`, `partial_app`, `for_lift`, `closure_spec`, `erase` | Pass the new nodes through. |
-| `typing_infer.ml` | `Str` → `TString` (drop the error). The functions of section 6 next to `Array.make` (type, arity table, "not a value"). `Eq`…`Geq` accept `TString`, `TChar`; the operand type of each such node goes in a side table keyed by the node (typing can run twice: reset it where `bind_types` is reset). |
-| `typing_patterns.ml` | `PChar` like `PInt`; `PStr` as an infinite signature. |
-| `erase.ml` | Reads that table: comparisons of strings become `App ("__str_eq" / "__str_compare", …)`; `Char` → `Int`, `Char.code` → its argument. |
-| `region_check.ml` | Nothing for the store rule: a string is not a plain value there, so it is a heap value. |
-| `mcfmt.ml`, `lsp/`, `tools/vscode-mcaml` | Print chars, `.[ ]`, `^`; types in hover; grammar. |
+| Lexer | `'a'` and its escapes → `CHAR`; `.[` is one token; `String.length`, `Printf.printf`, `Stdlib.compare` … are one `ID` each, like `Array.make`. Modules will replace that. |
+| Parser | `s.[i]` → `App ("String.get", …)`, a written-out call stays `Apply`, so the formatter can tell them apart. `string` and `char` are not keywords. |
+| `builtins.ml`, `desugar.ml` | Names, arities, formats. `print_int` → `Stdlib.print_int` unless the program has its own; functions that can stop get `@<N>`, the number of their failure file. `String.concat` is a prelude function. |
+| `partial_app.ml` | Missing arguments, a function as a value and formats become lambdas or direct calls; then `short_circuit.ml`. |
+| Typing | The operand type of a comparison is written into the node itself (`Annot (a, TVar r)`), which survives typing twice; `erase.ml` reads it. Chars become ints there. |
+| `str_op.ml` | The one operation type of kexpr and CFG (`KString`, `IString`), constant folding, joining neighbours (`"a" ^ s ^ "b"` is one join), the literal table. |
+| `string_gen.ml` | Operation → commands of `String_rt`, after register allocation; the price through `Cost.string_cost`. |
+| `assertion.ml` | `__assert<N>` for failures, only those used. With `MCAML_YIELD_UNWIND=0` a failure leaves the function it is in, as `assert` does there. |
+| Regions | A string result is copied (`__str_keep`); `region_check.ml` rejects stores into outer refs and arrays. |
+| End of a public entry | The flush, if any text in the program may wait for its newline, and `__str_reset`. |
+| Load | `__globals_init` begins with `__strings_init`, so the packager and every tool load a string program like any other. |
 
-**B. Lowering**
-
-| File | Change |
-|---|---|
-| `knormal.ml` | `Str s` → `KStrLit`, flattening `Cat` chains and `Format` into one `KStrJoin` / `KPrint` with constant pieces merged; the rest one `KStrOp`. String patterns → `=` tests. |
-| `cfg.ml` | Five instructions: `IStrLit of vreg * string`; `IStrOp of vreg * strop * vreg list * int option` (`strop` = length, eq, ne, compare, nth, sub, of_char, make, chr, of_int, to_int; the int is the failure site); `IStrJoin of vreg * piece list`; `IPrint of piece list`; `IFlush`. Extend `def`, `uses`, `map`, `show`. |
-| `cfg_build.ml`, `codegen_cfg.ml` | One arm each; codegen calls `String_rt` with the slots. Literal numbers are given at emission, so only used literals are stored. `Slot` → `Const` where the operand is an `IConst` in the block. |
-| `codegen_cfg.ml` | `IRegionExit` with `TString` (copy, section 5) and `TChar` (primitive). |
-| `dce.ml` | Removable when unused: `IStrLit`, and `IStrOp` without a failure site. Kept: ops that can stop, `IStrJoin` (like `ICons`), prints. |
-| `local_cse`, `licm`, `sroa`, `unroll`, `inline` | No merging or hoisting at first. The inliner's size of a join is its staging. |
-| `cell_share.ml` | `=` with a literal reads the shared copy (`equal_text`). The other operations write `args` and `j`, not `cell`, so they keep it; an op that allocates does not change existing cells. |
-| `cost.ml` | `String_rt` uses `Cost`, so the CFG estimate gets its prices for the new instructions through a hook that `codegen_cfg.ml` sets (`String_rt.price` of their commands). |
-| `assertion.ml` | `sites` holds a kind besides the position: `Assert` or a `String_rt.failure`; `files` uses `failure_body` for the latter. |
-| `tick_split.ml` | Never cut a `__str_*` file; keep `mcaml:tmp args` staging with its call (it does already). |
-| `main.ml` | `compute_entry_info`: string instructions use the heap. `reset_cmds` = `String_rt.reset_pool k`. End of a public entry: `flush` if a line may be open. Add `String_rt.files` as shared files and `__strings_init` as a root; `Dfe.sweep_files` roots. Mirror in `dev_trace/tracer.ml`. |
-| `yield_unwind.ml` | Leave `__str_*` files out of the call sites it rewrites: they never pause. |
-| `tools/pack_datapack.py` | `__strings_init` in the load tag after `init`. |
-
-**C. Tools**: `debug.py`/`dap.py` show text (type in `debuginfo.json`); `repl.py` prints string and char results; fuzzer and oracle
-get strings with UTF-16 semantics and compare the chat; SPEC section with pins.
-
-Order: A with literals and prints; then B for literals, `IPrint`, reset, packer; then equality, length, conversions, patterns; then
-joins and `sprintf`; then positions, `compare`, region results; then C.
-
-Check first: that expression nodes keep their identity from typing to `erase` (the side table of A needs it), and how the
-`MCAML_YIELD_UNWIND=0` build should stop (`assert` only leaves the function there).
+Unused operations that cannot stop are removed; nothing is hoisted out of loops or merged yet.
 
 ## 11. Open risks
 
 - `tellraw` to a real player is untested, and how chat shows `\n` and an empty line is [A].
-- In an unpacked world with the 65536 limit a slow join of about 1600 quotes or backslashes exceeds the chain by itself. Packed
-  worlds use 10,000,000.
+- One operation cannot pause. A slow join takes about 40-60 commands for each `"` and `\`, so in a world with the 65536 limit one
+  join of about a thousand such characters passes the limit by itself, and one of about a hundred can pass it when the tick's budget
+  is nearly used up. Packed worlds use 10,000,000.
+- Not there: `string_of_float`, `print_float`, widths in formats, top-level string values.
 - A later game version could change `interpret`; the server run of the fuzz would show it.

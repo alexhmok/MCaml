@@ -18,8 +18,10 @@ tick and one that freezes the server.
 ### Language features
 
 - Hindley–Milner type inference with `int`, `bool`, `unit`, `float`
-  (Q16.16 fixed-point, backed by scoreboard ints), `sel` (entity
-  selector), `pos` (position)
+  (Q16.16 fixed-point, backed by scoreboard ints), `string`, `char`,
+  `sel` (entity selector), `pos` (position)
+- Strings and printing: `^`, `s.[i]`, `String.sub`, `Printf.printf`,
+  string patterns; printed text goes to chat
 - Algebraic data types (also mutually recursive), `match` with guards,
   or-patterns and exhaustiveness/usefulness checking, tuples, records,
   cons lists, `option`, type aliases
@@ -61,11 +63,9 @@ let rec fib (n : int) (a : int) (b : int) : int =
   else fib (n - 1) b (a + b)
 
 let main () : int =
-  let result = fib 10 0 1 in (
-    if result = 55 then cmd! "say fib(10) = 55"
-    else cmd! "say something is wrong";
-    result
-  )
+  let result = fib 10 0 1 in
+  Printf.printf "fib(10) = %d\n" result;
+  result
 ```
 
 In-game, after loading the compiled datapack: run `/function mcaml:init` 
@@ -321,6 +321,41 @@ is a value (`map add5 xs`), and `f 1 2` also works when `f 1` returns a
 function. Functions taking static array/matrix/`ref` parameters can't be
 partially applied or used as values (those arguments aren't first-class
 values).
+
+### Strings, chars and printing
+
+```ocaml
+let greet name n =
+  let line = "Hello, " ^ name ^ String.make n '!' in
+  print_endline line;                                (* one chat message *)
+  Printf.printf "%d characters, first %c\n" (String.length line) line.[0]
+
+let is_digit c = c >= '0' && c <= '9'
+let rec digits s i =
+  if i < String.length s && is_digit s.[i] then digits s (i + 1) else i
+
+let answer s =
+  match s with
+  | "yes" | "y" -> 1
+  | _ -> match int_of_string_opt s with Some n -> n | None -> 0
+```
+
+There are `^`, `s.[i]`, `String.length`, `sub`, `make` and `concat`,
+`Char.code` and `Char.chr`, `string_of_int`, `string_of_bool`,
+`int_of_string_opt`, `compare` and `= < …` on strings,
+`print_string/endline/int/char/newline`, and `Printf.printf`/`sprintf` with
+`%d %s %c %b`. They work as in OCaml, except:
+
+- **Printing goes to every player's chat, a line at a time.** Text waits
+  for its newline, for `flush stdout` (which ends the line) or for the end
+  of the run.
+- **A position outside the string stops the program** and prints where, as
+  a failed `assert` does; there are no exceptions.
+- **Lengths count UTF-16 units**, not bytes: `String.length "é"` is 1.
+- A function that compares parameters of unknown type compares ints:
+  write `let same (a : string) b = a = b`.
+- There is no `string_of_float` and no `%5d`; format strings must be
+  literals.
 
 ### Regions
 
@@ -721,12 +756,13 @@ Module map (`src/`):
 
 | Area | Modules |
 | --- | --- |
-| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
+| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `builtins`, `alpha`, `short_circuit`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
 | Middle end | `knormal` (A-normal form), `tco`, `cfg` / `cfg_build` (the CFG IR every later pass runs on) |
 | Whole-program | `inline`, `closure_spec` + `closure_layout`, `monomorphize` |
 | Loop analysis | `dominators`, `loop_detect`, `liveness` |
 | Optimizations | `optimize` (driver), `const_fold`, `copy_prop`, `local_cse`, `dce`, `licm`, `unroll`, `sroa`, `strength_reduce` |
 | Backend | `regalloc_cfg` (linear scan), `codegen_cfg`, `codegen_helpers`, `codegen` |
+| Strings | `str_op` (operations, literals, folding), `string_gen` (their commands), `string_rt` (the runtime's helper files) |
 | Tick safety | `cost` (per-command cost model), `tick_split`, `tick_guard` |
 | Driver | `main` |
 

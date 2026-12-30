@@ -35,6 +35,8 @@ If you change a rule, change its test in the same commit.
 | `EV:name` | function `t_name` of `scripts/tests/test_everyday_syntax.mcaml`, or `assertions`, `top-level statements`, `same code` (`SAME`) | `tools/sim_check_everyday_syntax.py` |
 | `GT:name` | `scripts/tests/test_generic_types.mcaml` | `tools/sim_check_generic_types.py` |
 | `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
+| `STR:name` | function `name` in `scripts/tests/test_strings.mcaml` | `tools/sim_check_strings.py`; under 16 builds, `tools/test_strings.py` |
+| `SP:name` | entry `name` of `PROGRAMS` in `tools/test_strings.py` | same |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
 | `GR` | `scripts/demos/graph_*.mcaml` | `tools/sim_check_graph.py` |
@@ -106,7 +108,7 @@ Diagnostics inside included text name the included file and line:
 1.4. **Errors.** Every compile error exits nonzero and writes no
 `.mcfunction` file; type and parse errors are prefixed with
 `file:line:col:`. `C:type error`, `C:parse error`, `C:unbound function`,
-`C:string literal`, `C:reserved name`, `C:bad val RHS`;
+`C:string plus`, `C:reserved name`, `C:bad val RHS`;
 `U:test_srcloc/"binop at operator"`, `"innermost location wins"`,
 `"recovered error does not leak"`.
 
@@ -179,9 +181,15 @@ predefined function, not a keyword: a program may define its own
 its parameters (§4.5), in an annotation unknown types (§5.8).
 
 2.7. **String literals** are `"…"` with escapes `\" \\ \/ \b \f \n \r
-\t`; they may span lines. They are only legal after `cmd!`
-(§17). `P:sp24_cmd_verbatim` (escape decoding),
-`U:test_srcloc/"multi-line string"`, `C:string literal`.
+\t \' \ ` (a space), `\ddd` (decimal) and `\xHH` (a code up to 255:
+`C:char escape`), `\u{…}`, and `\` at the end of a line, which skips the
+line break and the next line's indentation. They may span lines.
+`STR:t_literals`, `P:sp24_cmd_verbatim`,
+`U:test_srcloc/"multi-line string"`.
+
+2.7a. **Char literals** are `'a'`, `'\n'`, `'\''`, `'\065'`, `'\x41'`: one
+character with a code of at most 255 (`C:char literal`). `STR:t_chars`,
+`STR:t_get`.
 
 2.8. **Selector literals** `@a @e @p @r @s`, optionally followed by one
 `[…]` with no `]` inside. **Position literals** `<x, y, z>` whose parts
@@ -193,7 +201,7 @@ selector: write `xs @ a`. `SX:t_append`.
 
 2.9. **Operators and punctuation**: `+ - * / % mod` (int), `+. -. *. /.`
 (float), `~-.`, `= <> != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
-`@` (list append), `<-` (array store), `land lor lxor lsl lsr asr lnot`
+`@` (list append), `^` (string join), `.[ ]` (character of a string), `<-` (array store), `land lor lxor lsl lsr asr lnot`
 (bitwise, §7.5),
 `|>`, `@@`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. Equality
 is `=`, there is no `==`. `<>` and `!=` mean the same (`EV:neq`,
@@ -240,7 +248,7 @@ expr       ::= simple | simple simple simple*             (call, `f x y`)
              | "<" coord "," coord "," coord ">"
              | "cmd!" STRING
              | expr binop expr | expr bitop expr | "lnot" simple
-             | expr "@" expr | expr "::" expr | "-" expr
+             | expr ("@" | "^") expr | expr "::" expr | "-" expr
              | "let" binding ("and" binding)* "in" seq_expr
              | "let" "rec" fundef ("and" fundef)* "in" seq_expr
              | "if" expr "then" expr ("else" expr)?
@@ -253,7 +261,7 @@ expr       ::= simple | simple simple simple*             (call, `f x y`)
              | "fun" params "->" expr
              | "match" (seq_expr | expr "," {expr ","}) "with" "|"? arm ("|" arm)*
              | "function" "|"? arm ("|" arm)*
-simple     ::= INT | FLOAT | "true" | "false" | STRING | ID
+simple     ::= INT | FLOAT | "true" | "false" | STRING | CHAR | ID
              | "(" operator ")"                           (§14.7)
              | "(" ")" | "(" seq_expr (":" typ)? ")" | "begin" seq_expr? "end"
              | "(" expr "," {expr ","} (":" typ)? ")"     (tuple)
@@ -261,13 +269,14 @@ simple     ::= INT | FLOAT | "true" | "false" | STRING | ID
              | "[" "]" | "[" {expr ";"} ";"? "]" | "[|" ({expr ";"} ";"?)? "|]"
              | "!" simple | "~-." simple | simple "." ID
              | simple "." "(" seq_expr ")"             (array element)
+             | simple "." "[" seq_expr "]"             (character of a string)
 field      ::= ID ("=" expr)?
 arm        ::= tpattern ("when" expr)? "->" expr
 tpattern   ::= pattern | pattern "," {pattern ","} ("as" ID)?
 pattern    ::= cpat ("|" cpat)* | pattern "as" ID
 cpat       ::= bpat ("::" cpat)?
 bpat       ::= apat | CTOR apat
-apat       ::= INT | "-" INT | ID | "[" "]"
+apat       ::= INT | "-" INT | STRING | CHAR | ID | "[" "]"
              | "[" pattern (";" pattern)* ";"? "]"
              | "(" tpattern (":" typ)? ")" | precord
 precord    ::= "{" pfield (";" pfield)* (";" "_")? ";"? "}"
@@ -280,7 +289,7 @@ Elsewhere it does; OCaml asks for them nowhere.
 
 3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
 < `|` < `let`/`if` bodies < `:= <-` (right) < `||` < `&&` <
-`= <> != < > <= >= |>` (left) < `@ @@` (right) < `::` (right) < `+ - +. -.`
+`= <> != < > <= >= |>` (left) < `@ @@ ^` (right) < `::` (right) < `+ - +. -.`
 (left) < `* / % mod *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
 prefix `-` < calls `f x`, `ref x`, `lnot x`, `assert x` < postfix `.( )` and `.` <
 prefix `!` and `~-.`. These are OCaml's levels, so `!r.x` is `(!r).x`
@@ -363,7 +372,9 @@ record or sequence: `EV:trailing`.
 
 ## 4. Types
 
-4.1. **Base types**: `int`, `bool`, `unit`, `float` (§16), `sel`, `pos`.
+4.1. **Base types**: `int`, `bool`, `unit`, `float` (§16), `string` and
+`char` (§16a), `sel`, `pos`. `string` and `char` are not keywords: a
+program that declares a type of that name gets its own.
 
 4.2. **Static arrays and matrices**: `arr[int, N]`, `arr[float, N]`,
 `mat[int, M, N]`, `mat[float, M, N]`. Length is part of the type. §10.
@@ -444,10 +455,15 @@ per-type clones (every value is one int, §19.2). `NO_CLONES` in
 5.4. **Operators are monomorphic per family.** `+ - * / %` are
 int-only and `+. -. *. /.` float-only; mixing is an error, not a
 coercion: `E-rej:float_star_rejected`, `E-rej:int_star_dot_rejected`.
-Comparisons `= != < > <= >=` accept `int` or `float` operands of the
-same type only — **not** `bool`, ADTs, lists, tuples or records (there
-is no structural equality): `E-rej:bool_comparison_rejected`,
-`P-rej:eq_on_bool_rejected`, `P-rej:eq_on_adt_rejected`. `&&`/`||`
+Comparisons `= != < > <= >=` and `compare` accept two operands of one
+type: `int`, `float`, `bool`, `char` or `string` (`STR:t_compare_others`,
+`STR:t_equal`, `STR:t_compare`, `P-rej:compare_bool_with_int`,
+`C:compare two types`) — **not** ADTs, lists, tuples or records (there is
+no structural equality): `P-rej:eq_on_adt_rejected`,
+`E-rej:list_comparison_rejected`, `C:compare lists`. Operands whose type
+is not known where the function is typed are `int` (§5.7): a function
+that compares its own parameters works for one type, and one used with
+strings needs `(x : string)`: `C:comparison of unknown type`. `&&`/`||`
 take `bool`. `if` conditions must be `bool`: `P-rej:if_cond_must_be_bool`.
 
 5.5. **Types that cannot be inferred**: static arrays, matrices and
@@ -540,7 +556,8 @@ mutual recursion) are ordinary calls and use stack depth. *Unpinned
 
 6.7. **No exceptions, no runtime errors.** No MCaml operation traps:
 division by zero has a defined result (§7.3), and out-of-range array
-indices read 0 / write nothing (§10.5). Only `assert` stops a program.
+indices read 0 / write nothing (§10.5). Only `assert` and a string
+operation with a bad position (§16a.5) stop a program.
 
 6.8. **`assert e`** does nothing if `e` is true. If it is false, the
 position is shown in the chat of every player,
@@ -604,13 +621,18 @@ or 1 in `$ret`: `P:sp21_bool_true`. `if` tests `matches 1`.
 `S:t10_cmp_all_ops`, `S:t11_and_or`, `D:d10_bool_field`.
 
 8.2. **`&&` and `||` are strict** — both operands are always evaluated
-(they lower to scoreboard min/max). This differs from OCaml: write
+(they lower to scoreboard min/max) — with one exception: a right side that
+may stop the program on a bad string position (§16a.5) or print is
+evaluated only when it decides the result, as in OCaml. That includes a
+call to a function that may do so, and to an unknown function value in a
+program that does so anywhere. So `i < String.length s && s.[i] = c` is
+safe. In all other cases this differs from OCaml: write
 `if a then b else false` when the right side has effects or is
-expensive. `P:sp03_and_strict`, `P:sp04_or_strict`.
+expensive. `P:sp03_and_strict`, `P:sp04_or_strict`, `SP:short circuit`,
+`U:test_str_op/"&& and ||"`.
 
 8.3. There are no boolean patterns (`match b with true -> …` is a
-parse error) and no `=` on booleans (§5.4); use `if`.
-`P-rej:bool_literal_pattern`.
+parse error); use `if`. `P-rej:bool_literal_pattern`.
 
 8.4. **`not b`** negates. It is a function (`EV:not_value` passes it as
 one), but calling it costs no more than writing the opposite test: `if not
@@ -755,6 +777,7 @@ floats and bools: `D:d10_bool_field` … `D:d13_adt_in_adt`,
 stored in them too (§14.6).
 
 12.2. Patterns: constructor (nested), int literal (including negative),
+string and char literals (`STR:t_patterns`, `C:string pattern on a char`),
 variable, wildcard `_`, `[]`, `h :: t`, `[p; q]` (a list of exactly two,
 the same as `p :: q :: []`: `EV:list_pat`, `EV:list_pat_values`,
 `EV:list_pat_nested`, `EV:same code`, `C:list pattern, not exhaustive`,
@@ -777,7 +800,9 @@ an example of an unmatched value: `P-rej:adt_match_inexhaustive`,
 `P-rej:adt_match_redundant`, `E-rej:inexhaustive_inferred_scrutinee`,
 `E-rej:inexhaustive_witness_cons`, `E-rej:redundant_arm_inferred`. A
 match on `int` therefore needs a variable or `_` arm
-(`D:d06_int_literal_arms`). Destructuring `let` uses the same check.
+(`D:d06_int_literal_arms`), and so does one on `string` or `char`
+(`C:string patterns not exhaustive`, `C:char patterns not exhaustive`,
+`C:string pattern twice`). Destructuring `let` uses the same check.
 
 12.5. **Guards.** `p when g -> e` is taken when `p` matches and `g`,
 which sees `p`'s variables, is true; otherwise matching goes on with
@@ -918,7 +943,7 @@ any other data (§15.2): `C:function in data leaves a region`.
 
 14.7. **Operators as functions.** `( + )` is the function
 `fun a b -> a + b`, and likewise for `+ - * / % mod`, `+. -. *. /.`,
-`= <> != < > <= >=`, `&& ||`, `@`, `|>`, `@@`, `land lor lxor lsl lsr asr`,
+`= <> != < > <= >=`, `&& ||`, `@`, `^` (`STR:t_functions`), `|>`, `@@`, `land lor lxor lsl lsr asr`,
 and with one argument `lnot`, `~-` and `~-.`. Write `( * )` with spaces:
 `(*` opens a comment. `EV:op_fold`, `EV:op_float`, `EV:op_compare`,
 `EV:op_bool`, `EV:op_bits`, `EV:op_append`, `EV:op_apply`. Given all its
@@ -934,8 +959,9 @@ a program cannot define operators. *Unpinned.*
 
 15.1. `region (fun () -> e)` evaluates `e` in an arena: list, tuple,
 record, ADT and closure cells allocated inside are reclaimed when the
-region exits. An `int`, `bool`, `float` or `unit` result passes
-through; an `int list` result is deep-copied into the enclosing arena.
+region exits. An `int`, `bool`, `float`, `char` or `unit` result passes
+through; an `int list` result is deep-copied into the enclosing arena, and
+so is a `string` (`SP:region`).
 `S:run_all` checks r01–r04 (primitive result, list copy-out, nesting,
 sequential regions), `ST:S1`, `ST:S2`, `ST2:U5` (three nested levels).
 
@@ -947,11 +973,11 @@ sequential regions), `ST:S1`, `ST:S2`, `ST2:U5` (three nested levels).
 - at most 4 nested levels: `P-rej:region_nesting_limit`;
 - the result may not be an ADT, tuple, record, closure or a list of
   anything but `int`: `P-rej:region_adt_return`,
-  `P-rej:region_list_walker_int_only`;
+  `P-rej:region_list_walker_int_only`, `C:string list leaves a region`;
 - code run inside a region, in its body or in a function it calls, may not
-  store a heap value (list, array, tuple, record, ADT, closure) into a ref
+  store a heap value (string, list, array, tuple, record, ADT, closure) into a ref
   or an array element that may outlive the region, since the cell is freed
-  when the region ends. Refs and arrays made inside the region are fine:
+  when the region ends (`C:string left in an outside ref`). Refs and arrays made inside the region are fine:
   `AR:t_region`, `C:list kept past its region by a ref`,
   `C:list kept past its region by a callee`, `GT:t_array_region`. Loops,
   local functions, annotations and generic records make no difference:
@@ -993,6 +1019,72 @@ and at runtime: `S:t61_fmul_neg_parity`, `S:t62_fdiv_neg_parity`.
 `exp_fixed`, `log_fixed`, `sigmoid_fixed`, `tanh_fixed`, `gelu_fixed`
 and friends: `S:t54_relu` … `S:t59_log`, `ST:S5`.
 
+## 16a. Strings, chars and printing
+
+`docs/STRINGS_DESIGN.md` has the reasons, the costs and the runtime.
+
+16a.1. A `string` is an immutable sequence of UTF-16 units, a `char` one of
+them. `String.length "é"` is 1 and of an emoji 2 (OCaml counts bytes: 2 and
+4): `SP:other units`, `STR:t_length`. A string may be stored, captured,
+passed and returned like any other value: in lists, options, records,
+arrays, refs and closures (`STR:t_data`, `STR:t_sort`, `STR:t_generic`,
+`STR:t_tokens`). `C:string store`.
+
+16a.2. **Functions.** The names are single words; there are no modules.
+`a ^ b` (`STR:t_concat`, `C:join an int`), `String.length`, `s.[i]` =
+`String.get s i` (`STR:t_get`, `C:string subscript of an array`),
+`String.sub s start length` (`STR:t_sub`), `String.make n c`
+(`STR:t_make`), `String.concat sep l`, `Char.code`, `Char.chr`
+(`STR:t_chars`), `string_of_int`, `string_of_bool` (`STR:t_of_values`),
+`int_of_string_opt` (`STR:t_parse`), `compare`, which gives -1, 0 or 1 on
+every type of §5.4 (`STR:t_compare`, `STR:t_compare_others`). They are
+functions like any other: passed as values and applied in part
+(`STR:t_functions`), and a program may define its own `print_int`.
+Wrong arguments: `C:builtin argument`. There is no `string_of_float`, and
+a top-level value cannot be a string (§13.4).
+
+16a.3. **Codes.** `Char.code` of the characters 0–255 (Latin-1) is their
+Unicode number. Any other unit that `s.[i]` or `compare` meets gets the
+next number from 256 up, until the datapack is loaded again: such chars
+print, store and compare for equality exactly (`SP:other units`), but
+`Char.code` and `<` on them follow the order of first use.
+`compare` and `<` on strings go unit by unit, a prefix first, which for
+text of codes 0–255 is OCaml's order.
+
+16a.4. **`int_of_string_opt`** accepts an optional `-` and decimal digits
+with a value of 32 bits, and gives `None` for anything else. OCaml also
+takes `+5`, `0x10` and `1_0`.
+
+16a.5. **Bad positions stop the program**, as a failed `assert` does
+(§6.8), with a message that says where and what:
+`[MCaml] f.ml:12: position 7 is outside the string (length 3)`. OCaml
+raises an exception, which MCaml does not have. `s.[i]` needs
+0 ≤ i < length (`SP:get`, `SP:get negative`, `SP:get constant`,
+`SP:fail deep`); `String.sub` start ≥ 0, length ≥ 0 and the end inside the
+string (`SP:sub`, `SP:sub negative`); `String.make` a count of 0 to
+1,000,000 (`SP:make`); `Char.chr` 0 to 255 (`SP:chr`).
+
+16a.6. **Printing.** `print_string`, `print_endline`, `print_int`,
+`print_char`, `print_newline`, `Printf.printf`: every player sees the text
+in chat. A chat message is a whole line, so text is held until a newline
+in the program's own text (`STR:t_hello`, `STR:t_effects`), until
+`flush stdout` or `%!` (which therefore end the line, unlike in OCaml:
+`SP:flush`, `C:flush`), until the run ends (`SP:open line at the end`) or
+until it stops (`SP:assert after output`). A pause (§20.1) does not show
+it. A newline inside a value (`print_string s`) stays part of the message.
+Printed text is never run or interpreted: `STR:t_like_commands`. Printing
+in a top-level `let () = …` happens at load (`SP:load`).
+
+16a.7. **Formats.** `Printf.printf` and `Printf.sprintf` take a literal
+format (`C:printf format`) with `%d` = `%i`, `%s`, `%c`, `%b`, `%%`, `%!`,
+and no widths (`C:printf width`). `STR:t_printf`, `C:printf argument`,
+`C:printf arguments`. With arguments missing it is a function of the rest
+(`STR:t_functions`).
+
+16a.8. Any program that uses strings gives the output OCaml gives, apart
+from the differences named here: `STR:*` is a valid OCaml program and
+its expected output is OCaml's.
+
 ## 17. `cmd!`
 
 17.1. `cmd! "text"` is a `unit` expression that emits `text` (escapes
@@ -1029,15 +1121,18 @@ text. Under `MCAML_NESTED_FILES=1` helper files move into folders
 | `$tick_iters_<f>` | per-loop tick budget counter (§20.1) | `MR` |
 | `$arr_result`, `$arr_set_val` | scratch for macro array getters/setters | `S:t24_arr_dyn_get`, `S:t26_arr_dyn_set` |
 | `$objpool_next` | heap bump pointer | `tools/sim_check_phase_d.py`/`_e.py` (`$objpool_next = 0` after a run) |
+| `$ok`, `$sl`, `$sm`, `$sn`, `$sh`, `$sk`, `$str2` | string runtime scratch (`$str2` is the constant 2) | `verify/strings/fuzz.py` |
 | `$c256`, `$c65536`, `$fmul_t` | float-lowering constants/scratch | `U:test_codegen_helpers/"FMult pre-shift sequence"` |
 | `$region_save_<k>_*`, `$apply_arg_<i>` | region snapshots, closure-dispatch arguments | `S:run_all` r01–r04, `ST:S3` |
 
 19.2. **Values.** Every value is one int: `int`/`bool`/`float` as
-above, `unit` as 0, and every heap value (list, tuple, record, ADT,
+above, `char` as its code, `unit` as 0, and every heap value (string, list,
+tuple, record, ADT,
 closure, `t array`) as a **handle** — an index into a storage list. `[]`
 is the handle −1: `P:sp20_nil_handle`. Heap cells are compounds in
 `mcaml:objpool cells` (`{tag:…, h:…, t:…}` for cons, `{tag:…, f0:…, …}`
-for ADTs/tuples/records, `{a:[…]}` for an array); constructor tags are decl-order indices.
+for ADTs/tuples/records, `{a:[…]}` for an array, `{s:"…"}` for a string; the
+literals of the program are the first cells and stay); constructor tags are decl-order indices.
 *Cell layout unpinned beyond the nil sentinel.*
 
 19.3. **Storage.**
@@ -1050,6 +1145,9 @@ for ADTs/tuples/records, `{a:[…]}` for an array); constructor tags are decl-or
 - `mcaml:tmp cell` — a copy of the heap cell being read; valid only until
   the next call or cell copy: `U:test_cell_share`.
 - `mcaml:region_tmp objpool` — region copy-out staging.
+- `mcaml:rt` — written at load: string literals (`lits`), the characters
+  (`tab`, `codes`), `bool`. `mcaml:out line` — text waiting for its
+  newline. `mcaml:tmp j` — scratch of joins.
 
 19.4. **Calls.** A call is `function mcaml:<f>` after setting
 `param_N`. Physical `$rN` slots are shared, so a non-tail call whose
@@ -1066,14 +1164,15 @@ itself, to another function or through a closure, push no frame: they are
 19.5. **Public entries and the heap reset.** A *public entry* is a
 top-level function that no other function calls (after inlining).
 When the program uses the dynamic heap anywhere, every public entry
-empties `mcaml:objpool` (and zeroes its bump
+empties `mcaml:objpool` (down to the string literals; and resets its bump
 pointer) before returning, so a heap handle returned to chat is
 dangling: entry points should return primitives. The `$objpool_next = 0` post-run assertion in
 `tools/sim_check_phase_d.py` and `tools/sim_check_phase_e.py`.
 
 19.6. **Loading.** `tools/pack_datapack.py` writes `init.mcfunction`
 (objective, storage roots, `$c256`) and wires `init`, then
-`__globals_init` (the initializer of global values, which ends by running
+`__globals_init` (the initializer of string literals, `__strings_init`, and
+of global values, which ends by running
 the top-level statements, §1.6; when present), to
 `#minecraft:load`. *Packager output unpinned by the canary;
 `tools/MANUAL_TEST.md` is the in-game check.*
@@ -1089,7 +1188,7 @@ the top-level statements, §1.6; when present), to
   user's own ref operations (§9.4).
 - Storage namespace `mcaml:` and every runtime helper file name
   (`cons_head`, `obj_tag`, `obj_f<k>`, `obj_cell`, `apply`,
-  `apply_jump`, `apply_dispatch_<k>`,
+  `apply_jump`, `apply_dispatch_<k>`, `__str_*`, `__strings_init`,
   `<aid>_get`/`_set`, `__globals_init`, `__fail`, `__abort`, `__assert<N>`,
   `region_*`, `<f>_call<N>`,
   `<f>__body`, `<f>__cont<N>`, `<f>__arm<N>`, `<f>__for<N>`,
