@@ -535,7 +535,9 @@ def attack(ref, cand, fn, seed, trials=150):
             ls = {r: diff_sim.sim_list(w, r) for r in roots}
             # (`execute if function` treats nothing, 0 and a failure alike.)
             ret = w.fn_result[1] if w.fn_result and w.fn_result[0] else 0
-            return sc, ls, list(w.say), ret
+            # Whether a score exists shows in later conditions on it.
+            have = {n for n in names if n in w.scores and not scratch(n) and not COMPILER_SET.match(n)}
+            return sc, ls, list(w.say), ret, have
         ro = obs(rw)
         if any(COMPILER_SET.match(n) for n in gone):
             # Only states the reference handles without noticing the unset
@@ -551,7 +553,7 @@ def attack(ref, cand, fn, seed, trials=150):
                     break
                 o2 = obs(w2)
                 same = {k for k in o2[0] if k not in gone or k in may}
-                if o2[1:] != ro[1:] or any(o2[0][k] != ro[0][k] for k in same):
+                if o2[1:4] != ro[1:4] or any(o2[0][k] != ro[0][k] for k in same):
                     fine = False
                     break
             if not fine:
@@ -564,7 +566,7 @@ def attack(ref, cand, fn, seed, trials=150):
         if co != ro:
             d = {k: (ro[0][k], co[0][k]) for k in ro[0] if ro[0][k] != co[0][k]}
             return {"inputs": t, "unset": sorted(gone), "scores": d, "lists": (ro[1], co[1]),
-                    "say": (ro[2], co[2]), "ret": (ro[3], co[3])}
+                    "say": (ro[2], co[2]), "ret": (ro[3], co[3]), "set": sorted(ro[4] ^ co[4])}
     return None
 
 

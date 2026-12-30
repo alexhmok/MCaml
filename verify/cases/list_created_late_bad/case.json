@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "not_proved",
+ "cost": false,
+ "note": "same final state, but the test runs before the list exists"
+}

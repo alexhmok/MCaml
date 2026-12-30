@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "proved",
+ "cost": false,
+ "note": "after the creation the test always passes"
+}

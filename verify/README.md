@@ -98,6 +98,7 @@ Verdicts:
 | `proved` | the theorem below was checked by Lean and rests only on the expected axioms |
 | `refuted` | a concrete state on which the two sides differ, confirmed by running both |
 | `unsafe` | a side condition of `Mcf/Scan.lean` fails (below) |
+| `unmeasured` | proved, but no sampled run gave a cost to compare |
 | `costlier` | proved, but the candidate used more commands in 60 sampled runs (`--no-cost` or `"cost": false` skips this) |
 | `unconfirmed` | the solver found a counterexample that no concrete run reproduces; not accepted |
 | `effects_mismatch`, `unsupported`, `timeout`, `error` | not accepted |
@@ -198,6 +199,19 @@ more than the reference does:
   as set where the reference reads it);
 * **lists**: it reads or writes no list the reference never touches, and
   drops no test that a list exists.
+
+**Creating a score or a list is an effect.** `scoreboard players add X vars 0`
+changes no value, but an unset `X` now exists and later conditions on it can
+pass; `append` then `remove` leaves an empty list where there was none. So
+`Parse.addGhosts` gives each such score and list a hidden slot
+(`@set/isset.X`, `@set/islist.L`) that is set wherever it is created and must
+match at the end and at every call; `if data storage <list>` reads it
+(`created_*` and `list_*` cases). Names the compiler uses for itself
+(`$r<N>`, `$ref_*`, `param_*`, `$ret`, the `mcaml:stk` and `mcaml:tmp` lists)
+have none: compiled code sets them before it reads them. That is a
+convention, not a check: a hand-written `cmd!` that CREATES a score with such
+a name (`add $ref_x_1 vars 0`) can get a wrong `proved`. Reading `$ref_*` in
+a `cmd!` is fine.
 
 The scan is trusted: it is a definition, not a theorem. `fuzz.py scan`
 checks its claims against sim.py with scores really unset.
@@ -371,7 +385,7 @@ Minecraft's EULA forbids redistributing them; see "Reproducing" below).
 | A failing INTERMEDIATE `if/unless` yields no sources: nothing runs and **no store fires** (target keeps its value) | `commands.execution.tasks.BuildContexts.execute` | `fired` flag |
 | A final command that throws reports `(false, 0)` to the callback; a terminal `if score` passes with result 1, else throws | Brigadier `ContextChain.runExecutable`; `ExecuteCommand.addConditional` | `.exec subs none` |
 | `return run X`, once reached, discards the frame BEFORE `X` runs (the function returns even if `X` fails); a skipped `return run` (earlier condition false) does nothing | `server.commands.ReturnCommand$ReturnFromCommandCustomModifier` | `.retRun` |
-| `execute if/unless score` on an UNSET score is false (so `unless` passes); `operation`/`add` create unset scores as 0; `scoreboard players get` on unset throws | `ExecuteCommand.checkScore`, `ScoreboardCommand.getScore`, `Scoreboard.getOrCreatePlayerScore` | precondition "every slot set on entry", with the unset-score side condition |
+| `execute if/unless score` on an UNSET score is false (so `unless` passes); `operation`/`add` create unset scores as 0; `scoreboard players get` on unset throws | `ExecuteCommand.checkScore`, `ScoreboardCommand.getScore`, `Scoreboard.getOrCreatePlayerScore` | the unset-score side condition, and a hidden slot per score that may be created (`Parse.addGhosts`) |
 | `execute store … storage <path> int 1` swallows a failing store (missing parent, index out of range, field on a non-compound): the command still succeeds | `ExecuteCommand.storeData` (catches `CommandSyntaxException`) | `swrite` gate |
 | `data get storage <path> 1` on a missing path or a non-numeric tag throws: `store result` sees 0, `store success` 0 | `DataCommands.getData`, `NbtPathArgument.NbtPath.get` | `sread` |
 | List index `[i]`: negative counts from the end (`size + i`); out of range = no match | `NbtPathArgument.IndexedElementNode` | `nidx`, `Idx.fromEnd`, `inRange` |
@@ -537,18 +551,31 @@ python3 verify/fuzz.py mutants [--builds ROOT]      # try to get a wrong `proved
 `mutants` changes a random or compiled program, asks for a verdict, and
 attacks every `proved` with sim.py; a difference is a soundness bug.
 
-Known limits: a candidate may create an unset score as 0 where the reference
-leaves it unset; the cost check is a sample; `store … run function` is
+Known limits: a `cmd!` that creates a score under a compiler name is not
+seen (above); the cost check is a sample; `store … run function` is
 unsupported; a rewrite whose register use differs across a recursive call
 usually ends `unconfirmed`.
 
 ## Results so far
 
+After score and list creation became visible (2026-12-30, 6-core VM):
+
+* `mcequiv.py cases`: 131/131 as expected; `test_mcequiv.py` passes.
+* `fuzz.py mutants`, which now also compares which scores exist: 300 random
+  programs (144 proved) and 200 rewrites with hints (10 proved), 0 wrong.
+  `scan` 1000 and `model` 500 programs: 0 bad.
+* 34 hand-written attacks by a second reviewer: 33 stopped; the other is the
+  compiler-name limit above.
+
+Earlier versions, including the one described next, did give wrong `proved`
+verdicts for programs whose `cmd!` creates scores or lists. The self-check
+below has not been repeated since.
+
 Checker with the two-way theorem, entry conditions, unrolling and closed
 forms (2026-12-30, on a 6-core VM; compiled programs from the compiler as of
 `d93ff01`):
 
-* `mcequiv.py cases`: 113/113 as expected.
+* `mcequiv.py cases`: 113/113 as expected at the time.
 * `scripts/demos/superopt/`: 4 rewrites proved and accepted, 5.8 to 200,000
   times fewer commands (its README has the table).
 * `fuzz.py mutants`, each `proved` one attacked in sim.py, **0 wrong**, 0

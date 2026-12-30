@@ -45,6 +45,9 @@ let test_reject () =
   fails "unknown file" (fun () -> apply [ ("nope", []) ] files);
   fails "unknown call" (fun () -> apply [ ("g", [ "function mcaml:h" ]) ] files);
   fails "reserved name" (fun () -> apply [ ("f__s1", []) ] files);
+  fails "a wrapper may not become the loop" (fun () ->
+    apply [ ("w", [ "return run function mcaml:w" ]) ]
+      [ ("w", [ "function mcaml:w__body" ]); ("w__body", [ "say x" ]) ]);
   fails "a loop must mention the parameters its exits use" (fun () ->
     apply [ ("f__l", [ "execute if score param_0 vars matches 1 run return run function mcaml:f__e";
                        "return run function mcaml:f__l" ]);

@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "not_proved",
+ "cost": false,
+ "note": "append and remove leave an empty list that exists"
+}

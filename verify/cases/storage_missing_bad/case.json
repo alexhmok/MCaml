@@ -1,5 +1,5 @@
 {
-  "fn": "f",
-  "expect": "unsafe",
-  "note": "reads a list the reference never touches: it may not exist"
+ "fn": "f",
+ "expect": "not_proved",
+ "note": "reads a list the reference never touches: it may not exist"
 }

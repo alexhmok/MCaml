@@ -12,6 +12,7 @@ import accept
 
 PROG = """let relu (x : int) : int = if x >= 0 then x else 0
 let rec loop (i : int) (acc : int) : int = if i <= 0 then acc else loop (i - 1) (acc + i % 7)
+let rec tick (t : int) (score : int) : unit = cmd! "say tick"; cmd! "scoreboard players add ticks vars 1"; tick (t + 1) (score + 3)
 let main (n : int) : int = let a = loop n 0 in let b = relu (n - 5) in a + b
 """
 S = "scoreboard players "
@@ -35,10 +36,21 @@ def fast(seven):
             "return run function mcaml:loop__fast"]
 
 
+def tick(*lines):
+    return {"tick__body": [*lines, S + "add param_0 vars 1", S + "add param_1 vars 3",
+                           "return run function mcaml:tick__body"]}
+
+
+ADD = S + "add ticks vars 1"
 CASES = [
     ("good", {"relu": RELU}, True),
     ("private loop", {"loop": LOOP, "loop__fast": fast(7)}, True),
     ("false assumption", {"loop": LOOP, "loop__fast": fast(8)}, False),
+    ("endless", tick("say tick", ADD), True),
+    ("endless, costlier", tick("say tick", ADD, *[S + "set $r0 vars 0"] * 40), False),
+    ("endless, wrong score", tick("say tick", ADD, ADD), False),
+    ("wrapper as the loop", {"tick": ["say tick", ADD, S + "add param_0 vars 1", S + "add param_1 vars 3",
+                                      "return run function mcaml:tick"]}, False),
     ("uncalled file", {"relu": RELU, "relu__x": RELU}, False),
     ("wrong", {"relu": [S + "set $ret vars 1", RELU[1]]}, False),
     ("new call", {"relu": ["function mcaml:loop"] + RELU}, False),
@@ -62,7 +74,9 @@ def main():
         ok = r["accepted"] == want and os.path.exists(out) == want
         if ok and want:
             ok = r["final_runs"] > 0
-            if "loop__fast" in files:
+            if "tick__body" in files:
+                ok = r["endless_runs"] > 0
+            elif "loop__fast" in files:
                 with open(os.path.join(out, "loop__fast.mcfunction")) as f:
                     ok = ok and "$budget" in f.readline()
             else:

@@ -689,6 +689,216 @@ def isHelper (g : String) : Bool :=
   | _ :: tl@(_ :: _) => let d := tl.getLast!; !d.isEmpty && d.all Char.isDigit
   | _ => false
 
+/-! ### Which scores are set
+
+The semantics gives every slot a value, so `scoreboard players add X vars 0`
+would be a no-op. In the game it creates an unset `X` as 0, and a later
+`execute if score X vars …` then no longer fails. For each score a program
+may leave set or unset, the resolved programs therefore carry a ghost slot
+`@set/isset.<X>` that is set to 1 wherever `X` is written or created. It is an
+ordinary slot that both sides must leave equal, at the end and at every
+oracle call, for every entry value (0 = unset).
+
+No ghost is needed for a score nobody reads (a `set` on one side only changes
+its value, for some entry value), nor for the compiler's own slots
+(`alwaysSet`), which compiled code sets before it reads them.
+
+Lists likewise: a missing list acts like an empty one except in
+`if data storage <list>`, and `append` creates it. A list that is created or
+tested has a ghost `@set/islist.<L>`, and the test reads the ghost
+(`Cond.exists` is constantly true otherwise). A missing list is then the
+entry state "ghost 0, length 0", which the theorem covers. Only the
+compiler's own lists (`ownList`) need no ghost, unless a program tests them. -/
+
+/-- Slots compiled code never reads unset (`$r<N>` and other scratch slots
+    included). A convention, not checked: a hand-written `cmd!` that creates
+    a score with such a name (`add $ref_x_1 vars 0`) is outside the contract.
+    Without it no rewrite could drop a read of a `$ref_` constant, since
+    `operation $r0 = $ref_licm_0` would count as creating it. -/
+def alwaysSet (n : String) : Bool :=
+  n == retName || (n.startsWith "$r" && n.length > 2 && (n.drop 2).all Char.isDigit) ||
+  ["$ret", "$arr_result", "$arr_set_val", "$fmul_t", "$code", "$arr_idx", "$objpool_next",
+    "$scratch_next", "$c256"].contains n ||
+  ["param_", "$ref_", "$region_save_", "$apply_arg_", "$macro:", "@mcaml:tmp/"].any
+    fun (p : String) => n.startsWith p
+
+def ghostName (n : String) : String := "@set/isset." ++ n
+
+/-- Lists the compiler's runtime creates itself. -/
+def ownList (n : String) : Bool := n.startsWith "mcaml:stk " || n.startsWith "mcaml:tmp "
+
+def listGhostName (n : String) : String := "@set/islist." ++ n.replace " " "/"
+
+def subStores : List Sub → List Nat := List.filterMap fun
+  | .storeResult k | .storeSuccess k => some k
+  | _ => none
+
+def subConds : List Sub → List Sub := List.filter fun
+  | .cond .. => true
+  | _ => false
+
+/-- The conditions inside `c` that decide whether an enclosing `store`
+    stores (`Mcf.step`: `fired`). -/
+def fireConds : Cmd → List Sub
+  | .exec subs c => subConds subs ++ fireConds c
+  | .test subs => (subConds subs).dropLast
+  | .retRun c | .retCall c => fireConds c
+  | _ => []
+
+/-- `(conditions, slot)`: `c` writes or creates `slot` if they hold (inlined
+    callees apart). -/
+def createdBy : Cmd → List (List Sub × Nat)
+  | .set k _ | .add k _ | .remove k _ => [([], k)]
+  | .op d _ k => [([], d), ([], k)]
+  | .exec subs c =>
+      (createdBy c).map (fun x => (subConds subs ++ x.1, x.2)) ++
+      (subStores subs).map fun k => (subConds subs ++ fireConds c, k)
+  | .test subs => (subStores subs).map fun k => ((subConds subs).dropLast, k)
+  | .retRun c | .retCall c => createdBy c
+  | _ => []
+
+/-- The same for lists. -/
+def listsBy : Cmd → List (List Sub × Nat)
+  | .sset r _ | .sappend r _ => [([], r)]
+  | .exec subs c => (listsBy c).map fun x => (subConds subs ++ x.1, x.2)
+  | .retRun c | .retCall c => listsBy c
+  | _ => []
+
+/-- Lists a program creates, and lists whose existence it tests. -/
+partial def listsIn (cs : Cmds) : List Nat × List Nat :=
+  cs.toList.foldl (fun x c => let y := go c; (x.1 ++ y.1, x.2 ++ y.2)) ([], [])
+where
+  tests (subs : List Sub) : List Nat := subs.filterMap fun
+    | .cond _ (.exists r) => some r
+    | _ => none
+  go : Cmd → List Nat × List Nat
+    | .sset r _ | .sappend r _ => ([r], [])
+    | .exec subs c => let y := go c; (y.1, tests subs ++ y.2)
+    | .test subs => ([], tests subs)
+    | .retRun c | .retCall c => go c
+    | .call _ _ _ b => listsIn b
+    | _ => ([], [])
+
+partial def createdIn (cs : Cmds) : List Nat := cs.toList.flatMap fun c =>
+  (createdBy c).map (·.2) ++ inner c
+where
+  inner : Cmd → List Nat
+    | .call _ _ _ b => createdIn b
+    | .exec _ c | .retRun c | .retCall c => inner c
+    | _ => []
+
+/-- Slots a program reads in any way. -/
+partial def readIn (cs : Cmds) : List Nat := cs.toList.flatMap go
+where
+  idx : Idx → List Nat
+    | .slot k => [k]
+    | _ => []
+  sub : Sub → List Nat
+    | .cond _ (.matches k _ _) => [k]
+    | .cond _ (.cmp a _ b) => [a, b]
+    | .cond _ (.data p) | .storeElem _ p => idx p.idx
+    | .cond _ (.exists _) | .storeResult _ | .storeSuccess _ => []
+  go : Cmd → List Nat
+    | .add k _ | .remove k _ | .get k => [k]
+    | .op d _ k => [d, k]
+    | .exec subs c => subs.flatMap sub ++ go c
+    | .test subs => subs.flatMap sub
+    | .retRun c | .retCall c => go c
+    | .call _ _ binds b => binds.map (·.2) ++ readIn b
+    | .rcall _ _ binds => binds.map (·.2)
+    | .sget p => idx p.idx
+    | .sremove _ i => idx i
+    | .effect _ rs => rs
+    | .set .. | .ret _ | .sset .. | .sappend .. => []
+
+/-- The ghosts of a finished table: of scores, and of lists. -/
+def ghostIn (t : Tab) (k : Nat) : Option Nat :=
+  (t.slots[k]?).bind fun n => t.slots.findIdx? (· == ghostName n)
+
+def listGhostIn (t : Tab) (r : Nat) : Option Nat :=
+  (t.roots[r]?).bind fun n => t.slots.findIdx? (· == listGhostName n)
+
+/-- Holds a list's ghost while a command that tests the list and creates it
+    runs (`unless data storage L run data modify storage L set value []`).
+    Named like a macro argument: scratch, and nobody else's. -/
+def wasName : String := "$macro:@was"
+
+/-- `(slot, lo, hi)`: the range tests on scores in `c`'s conditions. -/
+def rangeTests : Cmd → List (Nat × Option Int × Option Int)
+  | .exec subs c => go subs ++ rangeTests c
+  | .test subs => go subs
+  | .retRun c | .retCall c => rangeTests c
+  | _ => []
+where
+  go (subs : List Sub) := subs.filterMap fun
+    | .cond _ (.matches k lo hi) => if lo.isNone && hi.isNone then none else some (k, lo, hi)
+    | _ => none
+
+/-- Set the ghosts before each command that creates their scores or lists,
+    under the command's own conditions, and let existence tests read them.
+    A score that lies in a range it is tested for is set (`Scan` accepts a
+    test of a score that may be unset only if the unset score acts like a
+    value outside every tested range), so its ghost is set there too: that
+    changes nothing in a real state, and rules out unreal ones.
+    No command reads the ghost of a score. One that tests the list it creates
+    must see the ghost from before, so it tests a copy (`wasName`). -/
+partial def markSet (t : Tab) (cs : Cmds) : Cmds :=
+  .ofList (cs.toList.flatMap fun c => mark (inner c))
+where
+  sub : Sub → Sub
+    | .cond p (.exists r) => match listGhostIn t r with
+        | some g => .cond p (.matches g (some 1) none)
+        | none => .cond p (.exists r)
+    | s => s
+  redirect (g h : Nat) : Cmd → Cmd
+    | .exec subs c => .exec (subs.map fun
+        | .cond p (.matches k lo hi) => .cond p (.matches (if k == g then h else k) lo hi)
+        | s => s) (redirect g h c)
+    | .retRun c => .retRun (redirect g h c)
+    | .retCall c => .retCall (redirect g h c)
+    | c => c
+  setIf (conds : List Sub) (g : Nat) : Cmd :=
+    if conds.isEmpty then .set g 1 else .exec conds (.set g 1)
+  tests (g : Nat) (conds : List Sub) : Bool := conds.any fun
+    | .cond _ (.matches k _ _) => k == g
+    | _ => false
+  mark (c : Cmd) : List Cmd :=
+    let scores := (((createdBy c).filterMap fun (conds, k) =>
+      (ghostIn t k).map fun g => setIf conds g) ++
+      ((rangeTests c).filterMap fun (k, lo, hi) =>
+        (ghostIn t k).map fun g => setIf [.cond true (.matches k lo hi)] g)).eraseDups
+    -- (A command creates at most one list.)
+    match (listsBy c).filterMap fun (conds, r) => (listGhostIn t r).map (conds, ·) with
+    | (conds, g) :: _ =>
+        match tests g conds, t.slots.findIdx? (· == wasName) with
+        | true, some h => scores ++ [.op h .assign g, setIf conds g, redirect g h c]
+        | _, _ => scores ++ [setIf conds g, c]
+    | [] => scores ++ [c]
+  inner : Cmd → Cmd
+    | .call g tail binds b => .call g tail binds (markSet t b)
+    | .exec subs c => .exec (subs.map sub) (inner c)
+    | .test subs => .test (subs.map sub)
+    | .retRun c => .retRun (inner c)
+    | .retCall c => .retCall (inner c)
+    | c => c
+
+/-- Give every score and list that needs one its ghost, in both programs and
+    all bodies. -/
+def addGhosts (x : Cmds × Cmds × Bodies) : P (Cmds × Cmds × Bodies) := do
+  let (r, c, bs) := x
+  let all := r :: c :: bs.flatMap fun (_, a, b) => [a, b]
+  let reads := all.flatMap readIn
+  let t ← get
+  for k in (all.flatMap createdIn).eraseDups do
+    if reads.contains k && !alwaysSet t.slots[k]! then
+      discard (intern (ghostName t.slots[k]!))
+  let made := (all.flatMap fun p => (listsIn p).1).filter fun r => !ownList t.roots[r]!
+  for r in (made ++ all.flatMap fun p => (listsIn p).2).eraseDups do
+    discard (intern (listGhostName t.roots[r]!))
+    discard (intern wasName)
+  let t ← get
+  return (markSet t r, markSet t c, bs.map fun (g, a, b) => (g, markSet t a, markSet t b))
+
 /-- Resolve the reference and the candidate entry points against one shared
     table (reference first, so its ids are stable), plus the bodies of every
     function called as an oracle: (name, reference body, candidate body).
@@ -699,8 +909,10 @@ def isHelper (g : String) : Bool :=
     every caller). With `helpers`, a save/restore helper on a cycle is inlined
     all the same (the function it calls back is the oracle call), so its
     caller's proof sees what it saves. Either way the soundness theorem is the same
-    (`Verified.sound`): an oracle call means "run the callee's body". -/
-def resolvePair (modular helpers : Bool) (refFiles candFiles : List (String × String)) (f : String) :
+    (`Verified.sound`): an oracle call means "run the callee's body".
+    `ghosts` is off only for running one side (`resolveOne`). -/
+def resolvePair (modular helpers : Bool) (refFiles candFiles : List (String × String)) (f : String)
+    (ghosts : Bool := true) :
     Except String (Cmds × Cmds × Tab × List (String × Cmds × Cmds)) :=
   let cyc := fun g => onCycle refFiles g || onCycle candFiles g
   let isRec := fun g => if helpers && isHelper g && cyc g then false else cyc g ||
@@ -717,7 +929,7 @@ def resolvePair (modular helpers : Bool) (refFiles candFiles : List (String × S
       for g in reachAll refFiles sched [] do
         if !sameFile refFiles candFiles g then
           fail s!"schedules a function that reaches mcaml:{g}, which is missing or differs between the two sides"
-      pure (r, c, bs)).run {} with
+      if ghosts then addGhosts (r, c, bs) else pure (r, c, bs)).run {} with
   | .ok ((r, c, bs), t) => .ok (r, c, t, bs)
   | .error e => .error e
 
@@ -771,7 +983,7 @@ def resolveHints (t : Tab) (files sums : List (String × String)) (fns : List St
     let ss ← sums.mapM fun (g, text) => do
       let h ← parseHint text
       let (cmds, _) ← parseFile text
-      return (g, h, Cmds.ofList cmds)
+      return (g, h, markSet t (Cmds.ofList cmds))
     return (hs, ss)
   let (r, t') ← act.run t
   if t' != t then
@@ -782,7 +994,7 @@ def resolveHints (t : Tab) (files sums : List (String × String)) (fns : List St
     the recursive functions' bodies. -/
 def resolveOne (files : List (String × String)) (f : String) :
     Except String (Cmds × Tab × List (String × Cmds)) :=
-  match resolvePair false false files files f with
+  match resolvePair false false files files f (ghosts := false) with
   | .ok (r, _, t, bs) => .ok (r, t, bs.map fun (g, b, _) => (g, b))
   | .error e => .error e
 

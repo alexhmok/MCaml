@@ -1,5 +1,5 @@
 {
-  "fn": "f",
-  "expect": "unsafe",
-  "note": "the reference creates the list when it does not exist yet"
+ "fn": "f",
+ "expect": "not_proved",
+ "note": "the reference creates the list when it does not exist yet"
 }

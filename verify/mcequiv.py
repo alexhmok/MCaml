@@ -24,6 +24,8 @@
                       more against vanilla's command-chain limit than the
                       reference (sim.py's calibrated count); --no-cost
                       skips this.
+        unmeasured    proved equivalent, but no sampled run gave a cost to
+                      compare; --no-cost skips this.
         timeout       the SAT budget ran out (escalate, do not reject).
         unsupported   a command outside the stage-1 subset (see README).
         effects_mismatch  the two sides' effect sequences (say / storage
@@ -286,9 +288,12 @@ def _checker_version() -> str:
 def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60, extra: int = 0) -> dict:
     """Turn a `proved` verdict into `costlier` if the candidate charges more
     commands than the reference on some sampled input (more than `extra` more:
-    the price of a test in front of a shortcut), or in all."""
+    the price of a test in front of a shortcut), or in all. Runs that do not
+    finish (endless loops) are compared up to a call both make in the same
+    state (endless.py). `unmeasured` if no input could be compared."""
     if r["verdict"] != "proved" or r.get("identical"):
         return r
+    import endless  # (imports this module)
     tmp = overlay_dir(refdir, canddir)
     try:
         tabs = [diff_sim.table(d, fn)[0] for d in (refdir, tmp)]
@@ -297,7 +302,7 @@ def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60, ext
         fields = list_fields([refdir, tmp])
         rng = random.Random(0)
         total = [0, 0]
-        n = 0
+        n = loops = 0
         worst = None
         for i in range(trials):
             pick = [lambda: rng.randint(-3, 12), lambda: rng.choice(diff_sim.EDGE),
@@ -307,10 +312,18 @@ def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60, ext
                 fs = fields.get(root)
                 t[root] = [{f: rng.randint(-1, 4) for f in fs} if fs else rng.randint(-9, 9)
                            for _ in range(rng.randint(0, 8))]
-            ws = [diff_sim.sim_run(d, fn, names, roots, t, 100_000) for d in (refdir, tmp)]
-            if isinstance(ws[0], tuple) or ws[0] is None:
-                continue  # the reference does not finish: nothing to compare
-            c = [100_000 if w is None or isinstance(w, tuple) else w.chain_count for w in ws]
+            ref = diff_sim.sim_run(refdir, fn, names, roots, t, 100_000)
+            if isinstance(ref, tuple):
+                continue
+            if ref is None:  # the reference does not finish
+                c = endless.loop_cost(refdir, tmp, fn, names, roots, t) if loops < 10 else None
+                if c is None:
+                    continue
+                loops += 1
+            else:
+                w = diff_sim.sim_run(tmp, fn, names, roots, t, 100_000)
+                c = [ref.chain_count,
+                     100_000 if w is None or isinstance(w, tuple) else w.chain_count]
             n += 1
             total = [total[0] + c[0], total[1] + c[1]]
             if c[1] > c[0] and (worst is None or c[1] - c[0] > worst["cand"] - worst["ref"]):
@@ -319,6 +332,10 @@ def cost_gate(refdir: str, canddir: str, fn: str, r: dict, trials: int = 60, ext
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     r = dict(r, cost={"trials": n, "ref_total": total[0], "cand_total": total[1]})
+    if loops:
+        r["cost"]["endless"] = loops
+    if not n:
+        r["verdict"] = "unmeasured"
     if worst:
         r["cost"]["worst"] = worst
         if worst["cand"] - worst["ref"] > extra or total[1] > total[0]:

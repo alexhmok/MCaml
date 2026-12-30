@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "proved",
+ "cost": false,
+ "note": "the second creation never runs"
+}

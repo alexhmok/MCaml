@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "not_proved",
+ "cost": false,
+ "note": "true in the game (append creates the list); the model has a missing list with old contents"
+}

@@ -19,9 +19,11 @@ import Mcf.Parse
      is set. Any other score (named in a `cmd!`) may be tested unset on
      purpose, so there the unset score must behave like some VALUE, which
      the theorem covers (`actsLikeValue`).
-  3. Storage lists. The model assumes every list exists; the candidate may
-     only touch lists the reference touches (`rootViolations`), and keeps
-     the reference's existence tests (`existViolations`).
+  3. Storage lists. A list that is created or tested has a ghost slot that
+     says whether it exists (`Parse.addGhosts`); for the compiler's own lists
+     the model assumes they exist. The candidate may only touch lists the
+     reference touches (`rootViolations`), and keeps the reference's
+     existence tests (`existViolations`).
 
   The walk is conservative: a violation means "not shown to be safe".
 -/
@@ -321,6 +323,10 @@ def compilerSet (n : String) : Bool :=
   isScratch n || n == "$ret" || n == "$arr_idx" || n == "$objpool_next" || n == "$scratch_next" ||
   ["param_", "$ref_", "$region_save_"].any fun (p : String) => n.startsWith p
 
+/-- Slots no condition finds unset: the constant every program sets at load,
+    and ghosts, which are not scores (0 = the thing is not set). -/
+def neverUnset (n : String) : Bool := n == "$c256" || n.startsWith "@set/"
+
 /-- How a program reads slot `k`. -/
 structure Reads where
   ranges : List (Option Int × Option Int) := []
@@ -370,7 +376,7 @@ def actsLikeValue (u : Reads) : Bool :=
 /-- Unsafe tests of `cand`, given everything `ref` reads without having set. -/
 def unsafeTests (t : Parse.Tab) (ref cand : S) : List Nat :=
   (cand.tests.filter fun e =>
-    t.slots[e.slot]! != "$c256" &&
+    !neverUnset t.slots[e.slot]! &&
     compilerSet t.slots[e.slot]! &&
     -- A parameter the reference reads at all is one every caller passes.
     !ref.reads.any fun a => a.slot == e.slot &&
@@ -393,7 +399,7 @@ def unsetViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : Stri
     -- Scores a `cmd!` may test unset, on either side: dropping a test
     -- that every value passes is as wrong as adding one.
     let user := (r.tests ++ c.tests).map (·.slot) |>.eraseDups |>.filter fun k =>
-      t.slots[k]! != "$c256" && !compilerSet t.slots[k]! && !acts k
+      !neverUnset t.slots[k]! && !compilerSet t.slots[k]! && !acts k
     let bad := (unsafeTests t r c ++ user).eraseDups
     if bad.isEmpty then []
     else [s!"{fn}may test a score that is not set (a condition on an unset score is false): {quoteAll t bad}"]

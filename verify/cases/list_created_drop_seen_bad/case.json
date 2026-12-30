@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "not_proved",
+ "cost": false,
+ "note": "the list exists only after the append"
+}

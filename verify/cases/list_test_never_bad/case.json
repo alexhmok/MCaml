@@ -1,0 +1,6 @@
+{
+ "fn": "f",
+ "expect": "effects_mismatch",
+ "cost": false,
+ "note": "the list may be missing"
+}

@@ -130,6 +130,12 @@ let apply ~guarded rewrites (files : (string * string list) list) =
     rewrites;
   let stop = List.map (Tick_budget.entry_file_name files') guarded in
   let loops = unguarded_cycles ~stop ~changed:(List.map fst rewrites) files' in
+  (* The scheduler puts the checkpoint of [f] into [f__body] if there is one:
+     a loop through [f] itself would run past it. *)
+  List.iter (fun f ->
+    let e = Tick_budget.entry_file_name files' f in
+    if e <> f then fail "'%s' may not become a loop: put the loop in '%s'" f e)
+    loops;
   List.iter (check_params ~added:(List.map fst added) files') loops;
   (files', List.map (fun f -> (f, List.length (List.assoc f files'))) loops)
 
