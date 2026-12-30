@@ -41,6 +41,8 @@ type kexpr =
   (* KArraySet(a, i, x) *)
   | KArraySet of string * string * string
   | KArrayLen of string * string
+  (* --- strings: str_op.ml. No destination: run for its effect. --- *)
+  | KString of string option * Str_op.t
   (* --- Phase B cons-list primitives --- *)
   (* KCons(d, h_vreg, t_vreg) — d := cons(h, t); objpool append. *)
   | KCons of string * string * string
@@ -218,7 +220,7 @@ let rec seed_refs_expr (e : expr) : unit =
   | RefSet (Var r, v) when value_is_closure v ->
       Hashtbl.replace closure_ref_env r ();
       seed_refs_expr v
-  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> ()
   | BinOp (_, a, b) | Let (_, a, b) | Seq (a, b) | Cons (a, b)
   | RefSet (a, b) | Index1 (a, b) | When (a, b) ->
@@ -416,6 +418,12 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Int i ->
       bind_or_unit dest (KInt i)
 
+  | Char _ -> failwith "internal error: a char survived erase"
+  | Str s -> bind_or_unit dest (KInt (Str_op.literal s))
+  | App (f, args) when Builtins.(is_format f || arity f <> None
+                                 || f = "String.differ") ->
+      string_op dest f args
+
   | Bool b ->
       let i = if b then 1 else 0 in
       bind_or_unit dest (KInt i)
@@ -446,7 +454,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
   | Var x ->
       bind_or_unit dest (KVar x)
 
-  | Str s | Selector s ->
+  | Selector s ->
       bind_or_unit dest (KStr s)
 
   | Coord(x, y, z) ->
@@ -1119,9 +1127,129 @@ and group_same_rows :
     | _ -> ([k], rows) :: acc) l []
   |> List.map fst
 
-(* [body t] with [t] true when [occ] equals one of [ks]. *)
-and test_any (occ : string) (ks : int list) (body : string -> kexpr) : kexpr =
+(* A call of a function in builtins.ml. Operands go left to right. *)
+and string_op dest f args : kexpr =
+  let before = ref [] in
+  let arg e =
+    match strip_loc e with
+    | Int n -> Str_op.K n
+    | Bool b -> Str_op.K (Bool.to_int b)
+    | Str s -> Str_op.K (Str_op.literal s)
+    | _ ->
+        let t = new_temp () in
+        before := normalize_to (Some t) e :: !before;
+        Str_op.V t in
+  (* What makes up a string: joins inside a join, or in what is printed,
+     are part of it. *)
+  let rec pieces e : Str_op.piece list =
+    match e with
+    | Loc (l, e) -> Srcloc.with_loc l (fun () -> pieces e)
+    | Str s -> [ Text s ]
+    | App ("String.cat", [ a; b ]) -> let a = pieces a in a @ pieces b
+    | App ("Stdlib.string_of_int", [ a ]) -> [ Hole (Int, arg a) ]
+    | App ("Stdlib.string_of_bool", [ a ]) -> [ Hole (Bool, arg a) ]
+    | App (f, Str fmt :: args) when f = Builtins.string_format ->
+        List.concat (formatted fmt args)
+    | App (f, [ n; c ]) when Builtins.base f = "String.make"
+                             && strip_loc n = Int 1 -> [ Hole (Chr, arg c) ]
+    | e -> [ Hole (Str, arg e) ]
+  (* a list for each stretch between two `%!` *)
+  and formatted fmt args : Str_op.piece list list =
+    let args = ref args in
+    let parts = List.map (function
+      | Builtins.Text t -> Some [ Str_op.Text t ]
+      | Builtins.Flush -> None
+      | Builtins.Hole h ->
+          let e = List.hd !args in
+          args := List.tl !args;
+          Some (if h = Str then pieces e else [ Str_op.Hole (h, arg e) ]))
+      (Builtins.parse_format fmt) in
+    List.fold_right (fun p acc ->
+      match p, acc with
+      | None, _ -> [] :: acc
+      | Some ps, l :: r -> (ps @ l) :: r
+      | Some ps, [] -> [ ps ]) parts [ [] ] in
+  let after_operands k =
+    List.fold_left (fun acc k -> KSeq (k, acc)) k !before in
+  let value op =
+    let op = Str_op.fold op in
+    after_operands (match op, dest with
+      | (`Const _ | `Copy _), None -> KUnit
+      | `Op op, None when Str_op.is_pure op -> KUnit
+      | `Const k, Some d | `Copy (K k), Some d -> KLet (d, KInt k, KUnit)
+      | `Copy (V v), Some d -> KLet (d, KVar v, KUnit)
+      | `Op op, None -> KString (None, op)
+      | `Op op, Some d -> KLet (d, KUnit, KString (dest, op))) in
+  let effects ops =
+    let ops = List.map (fun op -> KString (None, op)) ops in
+    set_result dest (after_operands
+      (List.fold_right (fun k acc -> if acc = KUnit then k else KSeq (k, acc))
+         ops KUnit)) in
+  let print ps = effects [ Str_op.Print ps ] in
+  let site () = Builtins.site f in
+  match Builtins.base f, args with
+  | f, Str fmt :: args when f = Builtins.print_format ->
+      let rec go = function
+        | [] -> []
+        | [ [] ] -> []
+        | [ ps ] -> [ Str_op.Print ps ]
+        | [] :: r -> Str_op.Flush :: go r
+        | ps :: r -> Str_op.Print ps :: Str_op.Flush :: go r in
+      effects (go (formatted fmt args))
+  | ("String.cat" | "Printf.sprintf" | "Stdlib.string_of_int"
+    | "Stdlib.string_of_bool"), _ ->
+      let ps = pieces (App (f, args)) in
+      value (Join ps)
+  | "String.make", [ n; _ ] when strip_loc n = Int 1 ->
+      let ps = pieces (App (f, args)) in
+      value (Join ps)
+  | "Stdlib.print_string", [ s ] -> print (pieces s)
+  | "Stdlib.print_endline", [ s ] ->
+      let ps = pieces s in
+      print (ps @ [ Text "\n" ])
+  | "Stdlib.print_int", [ n ] -> print [ Hole (Int, arg n) ]
+  | "Stdlib.print_char", [ c ] -> print [ Hole (Chr, arg c) ]
+  | "Stdlib.print_newline", [] -> print [ Text "\n" ]
+  | "Stdlib.flush", [] -> effects [ Flush ]
+  | "String.length", [ s ] -> value (Length (arg s))
+  | "String.equal", [ a; b ] -> let a = arg a in value (Equal (a, arg b))
+  | "String.differ", [ a; b ] -> let a = arg a in value (Differ (a, arg b))
+  | "String.compare", [ a; b ] -> let a = arg a in value (Compare (a, arg b))
+  | "String.get", [ s; i ] ->
+      let s = arg s in value (Get (site (), s, arg i))
+  | "String.sub", [ s; i; n ] ->
+      let s = arg s in let i = arg i in value (Sub (site (), s, i, arg n))
+  | "String.make", [ n; c ] ->
+      let n = arg n in value (Make (site (), n, arg c))
+  | "Char.chr", [ n ] -> value (Chr (site (), arg n))
+  | "Stdlib.int_of_string_opt", [ s ] ->
+      let s = arg s in
+      (match dest with
+       | None -> after_operands KUnit
+       | Some d ->
+           let tag c = let _, _, t = Hashtbl.find Typing.ctor_info c in t in
+           let n = new_temp () in
+           let ok = new_temp () in
+           after_operands
+             (KLet (n, KUnit, KSeq (KString (Some n, To_int s),
+                KLet (ok, KUnit, KSeq (KString (Some ok, Parsed),
+                  KIf (ok,
+                       KLet (d, KUnit, KAdtAlloc (d, tag "Some", [ n ])),
+                       KLet (d, KUnit, KAdtAlloc (d, tag "None", [])))))))))
+  | f, _ -> failwith ("internal error: no lowering for " ^ f)
+
+(* [body t] with [t] true when [occ] equals one of the literals [ks]. *)
+and test_any (occ : string) (ks : Ast.pattern list) (body : string -> kexpr)
+    : kexpr =
   let eq k cont =
+    match k with
+    | Ast.PStr s ->
+        let t_b = new_temp () in
+        KLet (t_b, KUnit,
+          KSeq (KString (Some t_b, Equal (V occ, K (Str_op.literal s))),
+                cont t_b))
+    | k ->
+    let k = match k with Ast.PInt k -> k | _ -> assert false in
     let t_c = new_temp () in
     let t_b = new_temp () in
     KLet (t_c, KInt k, KLet (t_b, KBinOp (Ast.Eq, occ, t_c), cont t_b)) in
@@ -1142,9 +1270,9 @@ and compile_match (dest : string option) (occs : string list)
        the tuple ctor always matches — selecting the column unfolds the
        components (and discharges their binders) without emitting any
        test. *)
-    | Ast.PInt _ | Ast.PCtor _ | Ast.PNil | Ast.PCons _
+    | Ast.PInt _ | Ast.PStr _ | Ast.PCtor _ | Ast.PNil | Ast.PCons _
     | Ast.PTuple _ | Ast.PRecord _ -> false
-    | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false
+    | Ast.PChar _ | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false
   in
   (* `p as x` binds x to the column's occurrence and leaves p. *)
   let rows =
@@ -1228,25 +1356,27 @@ and compile_match (dest : string option) (occs : string list)
         in p
       in
       (match first_refutable with
-       | Ast.PInt _ ->
-           (* Int column: compare the occurrence against each literal.
-              Ints never complete their signature, so exhaustiveness
-              guarantees a default row exists. *)
+       | Ast.PInt _ | Ast.PStr _ ->
+           (* Int or string column: compare the occurrence against each
+              literal. These never complete their signature, so
+              exhaustiveness guarantees a default row exists. *)
            let lits =
              List.fold_left
                (fun acc row ->
                   let (p, _, _, _) = split_row row in
                   match p with
-                  | Ast.PInt k when not (List.mem k acc) -> acc @ [k]
+                  | (Ast.PInt _ | Ast.PStr _) when not (List.mem p acc) ->
+                      acc @ [p]
                   | _ -> acc)
                [] rows
            in
-           let specialize_int k =
+           let specialize_literal k =
              List.filter_map
                (fun row ->
                   let (p, rest, binds, body) = split_row row in
                   match p with
-                  | Ast.PInt i when i = k -> Some (rest, binds, body)
+                  | Ast.PInt _ | Ast.PStr _ when p = k ->
+                      Some (rest, binds, body)
                   | Ast.PWild -> Some (rest, binds, body)
                   | Ast.PVar x -> Some (rest, (x, occ) :: binds, body)
                   | _ -> None)
@@ -1263,10 +1393,10 @@ and compile_match (dest : string option) (occs : string list)
                 test_any occ group (fun t_b ->
                   KIf (t_b,
                        compile_match dest occs_rest
-                         (specialize_int (List.hd group)),
+                         (specialize_literal (List.hd group)),
                        acc)))
              (group_same_rows
-                (List.map (fun k -> (k, Some (specialize_int k))) lits))
+                (List.map (fun k -> (k, Some (specialize_literal k))) lits))
              else_k
        | Ast.PCtor (c0, _) ->
            (* ADT column: read the tag ONCE, then an Eq-chain over the
@@ -1335,7 +1465,8 @@ and compile_match (dest : string option) (occs : string list)
                  (fun group acc ->
                     let tag c =
                       let (_, _, tag) = Hashtbl.find Typing.ctor_info c in tag in
-                    test_any t_tag (List.map tag group) (fun t_b ->
+                    test_any t_tag
+                      (List.map (fun c -> Ast.PInt (tag c)) group) (fun t_b ->
                       KIf (t_b, branch_for group, acc)))
                  tests else_k
              in
@@ -1468,7 +1599,8 @@ and compile_match (dest : string option) (occs : string list)
            KLet (t_c, KInt (-1),
              KLet (t_b, KBinOp (Ast.Eq, occ, t_c),
                KIf (t_b, then_k, else_k)))
-       | Ast.PWild | Ast.PVar _ | Ast.POr _ | Ast.PAs _ | Ast.PAnnot _ -> assert false)
+       | Ast.PWild | Ast.PVar _ | Ast.PChar _ | Ast.POr _ | Ast.PAs _
+       | Ast.PAnnot _ -> assert false)
 
 (* Shared tail of the three component-unfolding columns (PCtor fields,
    PTuple, PRecord — always-complete signatures whose components unfold
@@ -1567,6 +1699,7 @@ let normalize_fun (params : (string * Ast.typ) list) (body : expr) : kexpr =
 (* Forget every table and counter above (language server re-analysis in
    one process; the compiler itself runs once per process). *)
 let reset () : unit =
+  Str_op.reset ();
   counter := 0;
   arr_counter := 0;
   Hashtbl.reset closure_env;

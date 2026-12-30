@@ -118,6 +118,13 @@ let made_files : (string * string list) list ref = ref []
 let reset () =
   Hashtbl.reset used; Hashtbl.reset made; made_files := []
 
+(* [f ()], forgetting the helpers it asks for. *)
+let quietly f =
+  let u = Hashtbl.copy used and m = Hashtbl.copy made and fs = !made_files in
+  let restore t saved = Hashtbl.reset t; Hashtbl.replace_seq t (Hashtbl.to_seq saved) in
+  Fun.protect f ~finally:(fun () ->
+    restore used u; restore made m; made_files := fs)
+
 let use f = Hashtbl.replace used f (); f
 
 (* [body name] under a name of its own; the same body gets the same one. *)
@@ -178,6 +185,7 @@ let helpers ~spend : (string * string list) list =
       (n "_dbl", [ line "u" "u" "u" ]) ] in
   List.map (fun (n, b) -> ("__str_" ^ n, b)) (
   [ ("len", [ "$" ^ len ret (pool ^ "[$(a)].s") ]);
+    ("keep", [ "$" ^ data "%s keep set from storage %s[$(a)]" rt pool ]);
     (* 1 = different *)
     ("ne",
      [ "$" ^ data "%s.a set from storage %s[$(a)].s" j pool;
@@ -594,6 +602,8 @@ let char_text i =
 
 let init_file = "__strings_init"
 
+let reset_file = "__str_reset"
+
 let init literals =
   let all f = String.concat "," (List.init 256 f) in
   [ sprintf "data modify storage %s tab set value [%s]" rt
@@ -612,6 +622,16 @@ let reset_pool n =
   [ sprintf "data modify storage %s set from storage %s lits" pool rt;
     set "$objpool_next" n ]
 
+(* The end of a region that gives a string: [truncate] drops the cells from
+   number [mark] on. A string from before the region stays where it is. *)
+let leave_region ~truncate d mark =
+  let inside cmd = sprintf "execute if score %s %s >= %s %s run %s" d v mark v cmd in
+  [ stage "a" (Slot d); inside (call (use "__str_keep")) ]
+  @ truncate
+  @ [ inside (sprintf "data modify storage %s append from storage %s keep" pool rt);
+      inside (sprintf "scoreboard players add $objpool_next %s 1" v);
+      inside (copy d mark) ]
+
 type failure = Nth | Sub | Make | Chr_range
 
 (* Runs right after the failed operation: its operands are still staged. *)
@@ -624,8 +644,8 @@ let failure_body ~held ~where ~stop kind =
         ([ size ],
          [ quote "position "; arg "i"; quote " is outside the string (length ";
            score ret; quote ")" ])
-    | Sub ->
-        ([ size ],
+    | Sub ->                             (* drop the cell for the result *)
+        ([ sprintf "data remove storage %s[{s:0}]" pool; size ],
          [ quote "String.sub: positions "; arg "i"; quote " to "; arg "j";
            quote " are not in the string (length "; score ret; quote ")" ])
     | Make -> ([], [ quote "String.make: bad length "; score "$sn" ])

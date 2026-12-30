@@ -77,6 +77,7 @@ type instr =
   | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
   | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
   | IArrayLen       of vreg * vreg                     (* d := length of a *)
+  | IString         of vreg option * Str_op.t
   (* Phase B cons-list ops. Cons cells live in the unified objpool
      (tag-discriminated compound cells {tag:1, h, t} per §13.5),
      like arrays. ICons bumps $objpool_next
@@ -231,6 +232,7 @@ let instr_def (i : instr) : vreg option =
   | IArrayConst (d, _, _) | IArrayMake (d, _, _)
   | IArrayGet (d, _, _) | IArrayLen (d, _) -> Some d
   | IArraySet _             -> None
+  | IString (d, _)          -> d
   | ICons (d, _, _)         -> Some d
   | IHead (d, _)            -> Some d
   | ITail (d, _)            -> Some d
@@ -263,6 +265,7 @@ let instr_uses (i : instr) : vreg list =
   | IArrayMake (_, x, y) | IArrayGet (_, x, y) -> [x; y]
   | IArraySet (a, i, v)     -> [a; i; v]
   | IArrayLen (_, a)        -> [a]
+  | IString (_, op)         -> Str_op.vregs op
   | ICons (_, h, t)         -> [h; t]
   | IHead (_, c)            -> [c]
   | ITail (_, c)            -> [c]
@@ -305,6 +308,7 @@ let map_instr_operands ~(def : vreg -> vreg) ~(use : vreg -> vreg)
   | IArrayGet (d, a, i)     -> IArrayGet (def d, use a, use i)
   | IArraySet (a, i, v)     -> IArraySet (use a, use i, use v)
   | IArrayLen (d, a)        -> IArrayLen (def d, use a)
+  | IString (d, op)         -> IString (Option.map def d, Str_op.map_vregs use op)
   | ICons (d, h, t)          -> ICons (def d, use h, use t)
   | IHead (d, c)             -> IHead (def d, use c)
   | ITail (d, c)             -> ITail (def d, use c)
@@ -458,6 +462,8 @@ let string_of_instr (i : instr) : string =
   | IArrayGet (d, a, i)   -> Printf.sprintf "%s := %s.(%s)" d a i
   | IArraySet (a, i, v)   -> Printf.sprintf "%s.(%s) <- %s" a i v
   | IArrayLen (d, a)      -> Printf.sprintf "%s := array_length %s" d a
+  | IString (None, op)    -> Str_op.to_string op
+  | IString (Some d, op)  -> Printf.sprintf "%s := %s" d (Str_op.to_string op)
   | ICons (d, h, t) -> Printf.sprintf "%s := cons(%s, %s)" d h t
   | IHead (d, c)    -> Printf.sprintf "%s := head(%s)" d c
   | ITail (d, c)    -> Printf.sprintf "%s := tail(%s)" d c

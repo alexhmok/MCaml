@@ -41,7 +41,8 @@ let rec check_typ_ok (allowed_params : string list) (t : typ) : unit =
   | TFun (ps, ret) ->
       List.iter (check_typ_ok allowed_params) ps;
       check_typ_ok allowed_params ret
-  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> ()
+  | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ -> ()
 
 let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
   match resolve ft with
@@ -50,7 +51,7 @@ let rec check_field_type (decl : string) (cname : string) (ft : typ) : unit =
          type (unify's tvar_bindable restriction), all of which are
          representable cell fields — so accepting it here is sound.
          Decl-time fields are always annotation-concrete anyway. *)
-  | TInt | TFloat | TBool -> ()
+  | TInt | TFloat | TBool | TChar | TString -> ()
   | TList _ | TArray _ -> ()   (* single int handle *)
   | TParam _ -> ()
       (* G4: a decl-side type var is representable by construction
@@ -140,7 +141,7 @@ let check_record_field_type (decl : string) (fname : string) (ft : typ)
     : unit =
   match resolve ft with
   | TVar _ -> ()   (* Phase E: see check_field_type's TVar note *)
-  | TInt | TFloat | TBool | TList _ | TArray _ -> ()
+  | TInt | TFloat | TBool | TChar | TString | TList _ | TArray _ -> ()
   | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter (check_field_type decl fname) ts
   | TAdt (n, args) ->
@@ -261,7 +262,8 @@ let build_sigs (prog : program) : unit =
 let register_ground_sigs (prog : program) : unit =
   let rec ground (t : typ) : bool =
     match t with
-    | TInt | TFloat | TBool | TUnit | TSelector | TPos -> true
+    | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos -> true
     | TArrStatic (e, _) | TArray e | TRef e | TList e -> ground e
     | TMat (e, _, _) -> ground e
     | TAdt (_, args) -> List.for_all ground args

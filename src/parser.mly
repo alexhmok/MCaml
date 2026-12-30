@@ -34,6 +34,11 @@ let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 let error_at (p : Lexing.position) msg =
   Srcloc.with_loc (Srcloc.of_lexpos p) (fun () -> failwith msg)
 
+(* The name `s.[i]` calls, with the position of the `.[`. *)
+let string_get p =
+  let f = Bytes.to_string (Bytes.of_string "String.get") in
+  Srcloc.note_name f (Srcloc.of_lexpos p); f
+
 let mk_or a b =
   let alts = function POr ps -> ps | p -> [p] in
   POr (alts a @ alts b)
@@ -167,6 +172,7 @@ let field_pats f rest =
 /* Tokens */
 %token <int> INT
 %token <float> FLOAT
+%token <int> CHAR
 %token <string> ID
 %token <string> STRING
 %token <string> SELECTOR
@@ -180,7 +186,7 @@ let field_pats f rest =
 
 /* Symbols */
 %token LPAREN RPAREN LBRACE RBRACE COMMA COLON SEMICOLON
-%token DOT
+%token DOT DOTBRACK
 %token EQUAL PLUS MINUS TIMES DIV PERCENT MOD LT GT LEQ GEQ NEQ LTGT AND OR
 %token PLUSDOT MINUSDOT TIMESDOT DIVDOT
 %token TILDE CARET EOF
@@ -275,12 +281,12 @@ let field_pats f rest =
 %left OR
 %left AND
 %left EQUAL NEQ LTGT LT GT LEQ GEQ PIPE
-%right AT ATAT
+%right AT ATAT CARET
 %right CONS
 %left PLUS MINUS PLUSDOT MINUSDOT
 %left TIMES DIV PERCENT MOD TIMESDOT DIVDOT BITOP
 %right SHIFTOP
-%left DOT
+%left DOT DOTBRACK
 /* `!r.x` is `(!r).x`, as in OCaml. */
 %nonassoc BANG
 
@@ -510,8 +516,9 @@ typ_atom_nonid:
   | T_LIST { TList TInt }
   | t = typ_atom REF
     { match t with
-      | TInt | TBool -> TRef t
-      | _ -> error_at $startpos "only `int ref` and `bool ref` can be written as types" }
+      | TInt | TBool | TAdt (("string" | "char"), []) -> TRef t
+      | _ -> error_at $startpos "only `int ref`, `bool ref`, `string ref` \
+                                 and `char ref` can be written as types" }
   | REF T_INT { error_at $startpos "write `int ref` instead of `ref int`" }
   | REF T_BOOL { error_at $startpos "write `bool ref` instead of `ref bool`" }
   | LPAREN t = typ RPAREN { t }   /* D7: grouping, e.g. a tuple-typed ctor field `of (int * int) * t` */
@@ -546,6 +553,7 @@ simple:
   | TRUE { Bool true }
   | FALSE { Bool false }
   | s = STRING { Str s }
+  | c = CHAR { Char c }
   | id = ID { Var id }
   | LPAREN RPAREN { Unit }
   | LPAREN op = operator RPAREN { at $startpos (Sugar (Operator op)) }
@@ -570,6 +578,8 @@ simple:
   | LBRACK elems = nonempty_expr_semi_list RBRACK
       { at $startpos (List.fold_right (fun h t -> Cons(h, t)) elems Nil) }
   | e = simple DOT LPAREN i = seq_expr RPAREN { at $startpos($2) (Index1(e, i)) }
+  | e = simple DOTBRACK i = seq_expr RBRACK
+    { at $startpos($2) (App (string_get $startpos($2), [e; i])) }
 
 args:
   | a = simple { [a] }
@@ -588,6 +598,7 @@ expr:
 
   | e1 = expr op = binop e2 = expr { at $startpos(op) (BinOp(op, e1, e2)) }
   | e1 = expr AT e2 = expr { at $startpos($2) (Sugar (Append(e1, e2))) }
+  | e1 = expr CARET e2 = expr { at $startpos($2) (Sugar (Concat(e1, e2))) }
   | e1 = expr op = BITOP e2 = expr { at $startpos(op) (Sugar (Bit(op, e1, e2))) }
   | e1 = expr op = SHIFTOP e2 = expr { at $startpos(op) (Sugar (Bit(op, e1, e2))) }
   | f = expr ATAT x = expr { at $startpos($2) (Sugar (AppRight (f, x))) }
@@ -625,6 +636,8 @@ expr:
   | e1 = expr LARROW e2 = expr
     { match strip_loc e1 with
       | Index1 (a, i) -> at $startpos($2) (IndexSet1(a, i, e2))
+      | App ("String.get", _) ->
+          error_at $startpos($2) "a string cannot be changed: build a new one"
       | _ -> error_at $startpos($2)
                "only an array element can stand left of `<-` (a.(i) <- v); \
                 a ref is written with r := v" }
@@ -723,6 +736,8 @@ atom_pattern:
 
 nonid_pattern:
   | i = INT { PInt i }
+  | c = CHAR { PChar c }
+  | s = STRING { PStr s }
   | MINUS i = INT { PInt (-i) }
   | LPAREN RPAREN { unit_pattern }
   | LPAREN p = full_pattern COLON t = typ RPAREN { PAnnot (p, t) }
@@ -798,7 +813,7 @@ operator:
   | PLUSDOT { "+." } | MINUSDOT { "-." } | TIMESDOT { "*." } | DIVDOT { "/." }
   | EQUAL { "=" } | NEQ { "!=" } | LTGT { "<>" }
   | LT { "<" } | GT { ">" } | LEQ { "<=" } | GEQ { ">=" }
-  | AND { "&&" } | OR { "||" } | AT { "@" } | PIPE { "|>" } | ATAT { "@@" }
+  | AND { "&&" } | OR { "||" } | AT { "@" } | CARET { "^" } | PIPE { "|>" } | ATAT { "@@" }
   | op = BITOP { bitop_name op } | op = SHIFTOP { bitop_name op }
   | LNOT { "lnot" } | TILDE MINUS { "~-" } | TILDE MINUSDOT { "~-." }
 

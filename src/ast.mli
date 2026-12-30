@@ -6,6 +6,8 @@ type typ =
   | TUnit
   | TSelector
   | TPos
+  | TChar
+  | TString
   | TArrStatic of typ * int
   | TArray of typ
   | TMat of typ * int * int
@@ -21,6 +23,8 @@ type pattern =
     PWild
   | PVar of string
   | PInt of int
+  | PChar of int
+  | PStr of string
   | PCtor of string * pattern list
   | PNil
   | PCons of pattern * pattern
@@ -52,6 +56,7 @@ type expr =
     Int of int
   | Float of float
   | Bool of bool
+  | Char of int
   | Str of string
   | Var of string
   | Selector of string
@@ -106,6 +111,7 @@ and sugar =
   | Update of expr * (string * expr) list
   | Function of (pattern * expr) list
   | Append of expr * expr
+  | Concat of expr * expr
   | Bit of bitop * expr * expr
   | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr

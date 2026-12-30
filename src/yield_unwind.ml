@@ -116,6 +116,11 @@ let runtime_names =
     "__resume_run"; "__resume_call0"; "__resume_call"; "__resume_later";
     busy_file ]
 
+(* Files that never pause. The string helpers' loops take their price off
+   $budget like a checkpoint, but go on whatever is left. *)
+let never_yields n =
+  List.mem n runtime_names || starts_with ~prefix:"__str_" n
+
 let yield_file t = t ^ "__yield"
 
 (* A failed assertion (assertion.ml) ends in [fail_file]. *)
@@ -770,7 +775,7 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
      rewritten. *)
   let seeds =
     List.filter_map (fun (n, c) ->
-      if not (List.mem n runtime_names)
+      if not (never_yields n)
          && List.exists (starts_with ~prefix:checkpoint_prefix) c then Some n
       else None) files
   in
@@ -793,7 +798,7 @@ let rewrite ~(public_targets : string list) ?(public_entries = [])
       while !changed do
         changed := false;
         List.iter (fun (n, xs) ->
-          if not (Hashtbl.mem set n) && not (List.mem n runtime_names)
+          if not (Hashtbl.mem set n) && not (never_yields n)
              && List.exists (Hashtbl.mem set) xs then begin
             Hashtbl.replace set n ();
             changed := true

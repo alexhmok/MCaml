@@ -73,6 +73,7 @@ type token =
   | END
   | ELSE
   | DOWNTO
+  | DOTBRACK
   | DOT
   | DONE
   | DO
@@ -83,6 +84,7 @@ type token =
   | COLON
   | COLEQ
   | CMD
+  | CHAR of (int)
   | CARET
   | BITOP of (Ast.bitop)
   | BELOW_SEMI

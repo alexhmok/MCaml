@@ -6,7 +6,7 @@
    cell. Such stores are rejected, in the region's body and in every
    function it can reach.
 
-   A store is fine if the value is a plain int / float / bool / unit, or if the ref
+   A store is fine if the value is a plain int / float / bool / char / unit, or if the ref
    or array is itself made inside (by `let x = ref ..` / `Array.make ..` in
    the body or in a reached function). A reached function may also have run
    before the region, so what it makes does not count once a closure
@@ -84,7 +84,7 @@ let plain (t : typ option) : bool =
   match t with
   | Some (TRef t | TArray t | TArrStatic (t, _) | TMat (t, _, _)) ->
       (match Typing_unify.resolve t with
-       | TInt | TFloat | TBool | TUnit -> true
+       | TInt | TFloat | TBool | TChar | TUnit -> true
        | _ -> false)
   | _ -> false
 
@@ -131,7 +131,7 @@ let check (program : program) : unit =
         (List.rev s.stores) in
     let fail loc what =
       let raise_it () = failwith (Printf.sprintf
-        "%s stores a heap value (a list, array, record, ...) in a ref or \
+        "%s stores a heap value (a string, list, array, record, ...) in a ref or \
          array made outside the region: a region frees everything allocated \
          in it when it ends, so the stored value would be gone. Do the store \
          after the region, or make the ref or array inside it" what) in

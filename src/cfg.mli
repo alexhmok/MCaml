@@ -25,6 +25,10 @@ type instr =
   | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
   | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
   | IArrayLen       of vreg * vreg                     (* d := length of a *)
+  (* A string operation (str_op.ml), with its result's vreg if it has one
+     that is read. Printing keeps the order of effects like ICommand;
+     writes scratch slots and `mcaml:tmp`, like a macro read. *)
+  | IString         of vreg option * Str_op.t
   | ICons of vreg * vreg * vreg
   | IHead of vreg * vreg
   | ITail of vreg * vreg

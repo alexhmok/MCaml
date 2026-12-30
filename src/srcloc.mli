@@ -34,7 +34,8 @@ val at_name : string -> (unit -> 'a) -> 'a
    one noted wins). *)
 val note_site : string -> t option -> unit
 val at_site : string -> (unit -> 'a) -> 'a
-val forget_names : unit -> unit
+(* Drop all positions but those of the names [keep] picks. *)
+val forget_names : keep:(string -> bool) -> unit
 
 (* Location recorded for this exact (physically equal) exception value. *)
 val loc_of_exn : exn -> t option

@@ -28,6 +28,7 @@ let banner s =
 let rec s_typ (t : typ) : string =
   match t with
   | TInt -> "TInt" | TFloat -> "TFloat" | TBool -> "TBool" | TUnit -> "TUnit"
+  | TChar -> "TChar" | TString -> "TString"
   | TSelector -> "TSelector" | TPos -> "TPos"
   | TArrStatic (t, n) -> Printf.sprintf "TArrStatic(%s, %d)" (s_typ t) n
   | TArray t -> Printf.sprintf "TArray(%s)" (s_typ t)
@@ -64,6 +65,7 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Int n -> Printf.sprintf "Int %d" n
   | Float f -> Printf.sprintf "Float %g" f
   | Bool b -> Printf.sprintf "Bool %b" b
+  | Char c -> Printf.sprintf "Char %d" c
   | Str s -> Printf.sprintf "Str %S" s
   | Var v -> Printf.sprintf "Var %S" v
   | Unit -> "Unit"
@@ -164,6 +166,10 @@ let rec s_k (ind : int) (k : Knormal.kexpr) : string =
   | KArrSetStatic (a, i, v) ->
       Printf.sprintf "KArrSetStatic(%S, %d, %S)" a i v
   | KArrSet (a, i, v) -> Printf.sprintf "KArrSet(%S, %S, %S)" a i v
+  | KString (d, op) ->
+      Printf.sprintf "KString(%s, %S)"
+        (match d with Some d -> Printf.sprintf "%S" d | None -> "-")
+        (Str_op.to_string op)
   | _ -> "<kexpr: dyn-heap/list/adt/closure node>"
 
 (* ---------------- CFG helpers ---------------- *)

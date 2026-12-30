@@ -17,8 +17,9 @@ val quote : string -> string
 val utf16_length : string -> int
 
 (* [reset] starts a program; [files] are the helpers its commands so far
-   need. [budget]: the score helper loops take their price off. *)
+   need; [quietly f] is [f ()] without counting its own. [budget]: the score helper loops take their price off. *)
 val reset : unit -> unit
+val quietly : (unit -> 'a) -> 'a
 val files : budget:string option -> (string * string list) list
 (* Chain cost of commands made here, helpers included, every guard assumed
    to pass and each loop run once: the loops charge what they take to
@@ -59,6 +60,10 @@ val init_file : string
 val init : string list -> string list
 (* Empties the heap but for that many literals. *)
 val reset_pool : int -> string list
+val reset_file : string
+(* Leave a region with the string in this slot; [truncate] empties the
+   region, whose first cell has the number in the slot [mark]. *)
+val leave_region : truncate:string list -> string -> string -> string list
 
 type failure = Nth | Sub | Make | Chr_range
 (* The file [fail] runs: says what was wrong at [where] ("file:line"),

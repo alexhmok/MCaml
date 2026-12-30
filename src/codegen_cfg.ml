@@ -268,7 +268,7 @@ let region_ret_error (st : state) (ty : string) =
   Srcloc.at_site (Printf.sprintf "region in %s: %s" st.cfg.fname ty) @@ fun () ->
   failwith @@ Printf.sprintf
     "in function '%s': a region (fun () -> ...) cannot return a value \
-     of type %s — only int, bool, unit and int list results can leave a \
+     of type %s — only int, bool, char, unit, string and int list results can leave a \
      region; reduce the result to one of those inside the region"
     (Srcloc.user_fun st.cfg.fname) ty
 
@@ -354,6 +354,7 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
   | IArrayLen (d, a) ->
       need_array st ["array_cell_len", [array_len_body]];
       push_cmds st prefix (cmd_array_len d a)
+  | IString (d, op) -> push_cmds st prefix (String_gen.commands d op)
   | IClosureMake (d, fname, caps) ->
       let code = Closure_layout.code_of st.closure_layout fname in
       push_cmds st prefix (cmd_closure_make d code caps)
@@ -414,7 +415,7 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
          truncate+rebuild Strategy-B walker from C5; other heap types
          are not supported in v1 and fail loudly. *)
       (match ret_typ with
-       | Ast.TInt | Ast.TBool | Ast.TUnit ->
+       | Ast.TInt | Ast.TBool | Ast.TChar | Ast.TUnit ->
            push_cmds st prefix (cmd_region_exit_primitive k)
        | _ when ret = None ->
            (* The region's value is discarded (`region (...); e`):
@@ -432,6 +433,11 @@ let emit_instr (st : state) (prefix : (vreg * polarity) list) (b : block) (i : i
                 st.emit_cons_head <- true;
                 st.emit_cons_tail <- true;
                 push_cmds st prefix (cmd_region_exit_list_int k r))
+       | Ast.TString ->
+           push_cmds st prefix
+             (String_rt.leave_region
+                ~truncate:(cmd_region_exit_primitive k) (Option.get ret)
+                (Printf.sprintf "$region_save_%d_objpool" k))
        | Ast.TArray _ ->
            region_ret_error st (Typing_unify.string_of_typ ret_typ)
        | Ast.TAdt _ ->
