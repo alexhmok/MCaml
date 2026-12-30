@@ -884,7 +884,7 @@ let rec normalize_to (dest : string option) (e : expr) : kexpr =
 (* The score that [e] always is, if that is plain to see. *)
 and constant (e : expr) : int option =
   match strip_loc e with
-  | (Int _ | Bool _ | Float _ | Nil | Unit) as e ->
+  | (Int _ | Bool _ | Float _ | Nil) as e ->
       (match normalize_to (Some "") e with
        | KLet (_, KInt k, KUnit) -> Some k
        | _ -> None)
