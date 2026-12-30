@@ -1,4 +1,5 @@
-(* Strings, chars and printing. This file is also an OCaml program: every
+(* Strings, chars and printing, and what is seen best by printing: the order
+   and the laziness of `&&` and `||`. This file is also an OCaml program: every
    function prints, and test_strings.expected is what OCaml prints
    (tools/sim_check_strings.py). *)
 
@@ -473,6 +474,70 @@ let t_arms () =
   (match int_of_string_opt "12" with
    | Some n when n > k -> let m = n - k in print_int m; print_string " left"
    | Some _ | None -> print_string "?"; print_string "!");
+  print_newline ()
+
+(* ---- && and ||: the right side runs only if it decides ---- *)
+
+let loud s b = print_string s; b
+
+let t_lazy () =
+  let no = loud "a" false && loud "b" true in
+  let yes = loud "c" true || loud "d" false in
+  let mix = (loud "e" false && loud "f" true) || (loud "g" true && loud "h" false)
+            || loud "i" true in
+  Printf.printf " %b %b %b\n" no yes mix
+
+let t_lazy_stores () =
+  let r = ref 0 and a = [| 0; 0 |] in
+  let acc = { owner = "x"; id = 1; notes = [] } in
+  let small n = n < 3 && (r := !r + n; a.(0) <- n; acc.owner <- acc.owner ^ "y"; true) in
+  let s1 = small 5 in
+  let s2 = small 2 in
+  let s3 = a.(0) = 2 || (incr r; false) in
+  let s4 = a.(1) = 2 || (incr r; false) in
+  Printf.printf "%b%b%b%b %d %d %s\n" s1 s2 s3 s4 !r a.(0) acc.owner
+
+let rec all_pos l = match l with [] -> true | h :: t -> h > 0 && all_pos t
+let rec any_neg l = match l with [] -> false | h :: t -> h < 0 || any_neg t
+let rec odd n = n <> 0 && even (n - 1)
+and even n = n = 0 || odd (n - 1)
+let rec down n l = if n = 0 then l else down (n - 1) (n :: l)
+
+(* Recursion on the right is a tail call. *)
+let t_lazy_recursion () =
+  let l = down 200 [] in
+  Printf.printf "%b %b %b %b %b %b\n" (all_pos l) (any_neg l) (all_pos (0 :: l))
+    (any_neg (-1 :: l)) (odd 201) (even 201)
+
+let t_lazy_conditions () =
+  let i = ref 0 in
+  while !i < 9 && loud (string_of_int !i) (!i <> 3) do incr i done;
+  if !i = 3 && loud "?" false then print_string "no" else print_string "else";
+  if !i = 3 || loud "!" true then print_string " then";
+  let kind n = match n with
+    | n when n > 5 && loud "x" (n > 7) -> "big"
+    | n when n < 0 || loud "z" (n = 0) -> "low"
+    | _ -> "mid" in
+  let a = kind 9 in let b = kind 6 in let c = kind (-1) in
+  Printf.printf " %s %s %s\n" a b c
+
+let t_lazy_values () =
+  let both = ( && ) and either = ( || ) in
+  let show b = print_string (if b then "+" else "-") in
+  let f = loud "f" false in
+  show (both f (loud "1" true));
+  show (either (not f) (loud "2" true));
+  show (( && ) false (loud "3" true));
+  show (loud "4" true |> ( && ) false);
+  let positive = fun l -> l <> 0 && loud "5" (l > 0) in
+  show (positive 0); show (positive 1);
+  let test p q x = p x && q x in
+  let odd_and_big = test (fun x -> x mod 2 = 1) (fun x -> loud "6" (x > 10)) in
+  show (odd_and_big 2); show (odd_and_big 13);
+  let r = ref 7 in
+  let skipped = f && (let c = ref !r in r := 0; !c > 0) in
+  show skipped;
+  print_int !r;
   print_newline ()
 
 let () =

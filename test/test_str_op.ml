@@ -62,33 +62,8 @@ let test_format () =
       | exception Failure _ -> ())
     [ "%"; "a%"; "%5d"; "%q"; "%f"; "%-3s"; "%.2f" ]
 
-(* Counts the `&&` / `||` left in a program after partial application. *)
-let strict src =
-  let prog = Parser.prog Lexer.read (Lexing.from_string src) in
-  let prog = List.map (Alpha.h Alpha.M.empty) (Desugar.run prog) in
-  let prog = Partial_app.run prog in
-  let n = ref 0 in
-  let rec walk e =
-    (match e with Ast.BinOp ((Ast.And | Ast.Or), _, _) -> incr n | _ -> ());
-    List.iter walk (Ast.sub_exprs e) in
-  List.iter (function Ast.Fun (_, _, _, e) -> walk e | _ -> ()) prog;
-  !n
-
-let test_short_circuit () =
-  let check what want src = Alcotest.(check int) what want (strict src) in
-  check "no strings: strict" 1 "let f (a : int) = a > 0 && 10 / a > 1\n";
-  check "a position may be wrong" 0
-    "let f (s : string) = String.length s > 0 && s.[0] = 'a'\n";
-  check "only the right side counts" 1
-    "let f (s : string) = s.[0] = 'a' || String.length s > 3\n";
-  check "through a function" 0
-    "let p (n : int) = print_int n; true\nlet f (n : int) = n > 0 && p n\n";
-  check "string operations that cannot fail" 1
-    "let f (s : string) = s ^ \"a\" = \"ba\" && s < \"c\"\n"
-
 let suite =
   [ ("strings",
      [ Alcotest.test_case "constant folding" `Quick test_fold;
        Alcotest.test_case "what a print leaves open" `Quick test_leaves_open;
-       Alcotest.test_case "formats" `Quick test_format;
-       Alcotest.test_case "&& and ||" `Quick test_short_circuit ]) ]
+       Alcotest.test_case "formats" `Quick test_format ]) ]

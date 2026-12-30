@@ -18,8 +18,8 @@ inside the language's documented limits:
     reduced with `% k` (floor mod, so 0..k-1) at every call site, data
     recursion walks finite generated values.
   * no division by zero: divisors are nonzero literals or `(e % 5 + 6)`.
-  * `&&` / `||` are strict in MCaml (scoreboard min/max) unless the right
-    side may stop the program or print; the oracle has the same rule.
+  * the right side of `&&` / `||` often stores, prints or calls, which must
+    happen only if it decides the result.
   * half the programs (by seed) also use strings and chars. Positions are
     always inside the string, and no string holds a newline: only a
     print's own text ends a line, as in the chat.
@@ -1011,8 +1011,20 @@ class Ctx:
             return Node("bin", "bool", (op,), [self.expr("int", d - 1), self.expr("int", d - 1)])
         if r < 0.75:
             op = g.pick(["&&", "||"])
-            return Node("bin", "bool", (op,), [self.expr("bool", d - 1), self.expr("bool", d - 1)])
+            return Node("bin", "bool", (op,), [self.expr("bool", d - 1), self.right_side(d - 1)])
         return self.leaf("bool")
+
+    def right_side(self, d):
+        """A bool, half the time with something a program can see."""
+        g = self.g
+        e = self.expr("bool", d)
+        if g.chance(0.5):
+            return e
+        call = self.call("bool", d) if not self.in_lambda and g.chance(0.3) else None
+        if call is not None:
+            return call
+        act = self.assign(1) if self.in_lambda else self.stmt(min(d, 1))
+        return e if act is None else Node("seq", "bool", (), [act, e])
 
     def if_(self, t, d):
         return Node("if", t, (), [self.expr("bool", d - 1), self.expr(t, d - 1), self.expr(t, d - 1)])

@@ -5,7 +5,8 @@
 
 open Ast
 
-let place (src : string) : string list * string list =
+(* The program as Short_circuit and Storage get it. *)
+let front (src : string) : program =
   Srcloc.reset (); Alpha.reset (); Partial_app.reset (); For_lift.reset ();
   Typing.reset (); Storage.reset ();
   let program =
@@ -22,13 +23,14 @@ let place (src : string) : string list * string list =
   let program = For_lift.run (Partial_app.run program) in
   Typing.build_sigs program;
   Typing_program.run ~each:List.iter ~is_loop:For_lift.is_synthetic_name program;
-  let program =
-    List.map (function
+  List.map (function
       | Fun (f, ps, t, b) ->
           Fun (f, List.map (fun (x, t) -> (x, Typing.zonk_default t)) ps,
                Typing.zonk_default t, Erase.expr b)
-      | d -> d) program in
-  let program = Storage.run program in
+      | d -> d) program
+
+let place (src : string) : string list * string list =
+  let program = Storage.run (Short_circuit.run (front src)) in
   let names = ref (List.filter_map (function Val (x, _) -> Some x | _ -> None) program) in
   let rec go e =
     (match e with
@@ -55,6 +57,11 @@ let cases = [
     "let f n = let s = ref 0 in\n\
      for i = 0 to n do let k = ref i in for j = 0 to i do k := !k + j done; s := !s + !k done; !s",
     [], [ "k"; "s" ];
+  "right of &&, before a recursive call",
+    "let rec f n = let r = ref n in n > 0 && (r := !r - 1; f !r)", [], [ "r" ];
+  "used after a call right of ||",
+    "let rec f n = let r = ref n in let b = n = 0 || f (n - 1) in b && !r > 0",
+    [ "r" ], [];
   "local function", "let f n = let r = ref n in let g x = r := !r + x in g 1; g 2; !r",
     [], [ "r" ];
   "lambda passed down", iter ^ "let f () = let r = ref 0 in iter (fun x -> r := !r + x) [1; 2]; !r",

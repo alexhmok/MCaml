@@ -764,8 +764,8 @@ Module map (`src/`):
 
 | Area | Modules |
 | --- | --- |
-| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `builtins`, `alpha`, `short_circuit`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
-| Middle end | `knormal` (A-normal form), `tco`, `cfg` / `cfg_build` (the CFG IR every later pass runs on) |
+| Frontend | `lexer.mll`, `parser.mly` (menhir), `desugar`, `assertion`, `builtins`, `alpha`, `for_lift`, `typing_*` (HM unification, declarations, patterns, inference behind the `typing` facade) |
+| Middle end | `short_circuit`, `storage` (what goes on the heap), `knormal` (A-normal form), `tco`, `cfg` / `cfg_build` (the CFG IR every later pass runs on) |
 | Whole-program | `inline`, `closure_spec` + `closure_layout`, `monomorphize` |
 | Loop analysis | `dominators`, `loop_detect`, `liveness` |
 | Optimizations | `optimize` (driver), `const_fold`, `copy_prop`, `local_cse`, `dce`, `licm`, `unroll`, `sroa`, `strength_reduce` |

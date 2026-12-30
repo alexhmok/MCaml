@@ -336,8 +336,8 @@ let () =
                Typing.zonk_default ret, Erase.expr body)
       | d -> d) program
   in
-  let program = Storage.run program in
-  dump_program "STAGE 4b: after Storage.run (refs and arrays placed)" program;
+  let program = Storage.run (Short_circuit.run program) in
+  dump_program "STAGE 4b: after Short_circuit.run and Storage.run (refs and arrays placed)" program;
   banner "STAGE 4: typing — global fun_sigs table (post-zonk)";
   List.iter (function
     | Fun (name, _, _, _) ->

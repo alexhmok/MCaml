@@ -1,79 +1,68 @@
-(* short_circuit.ml — `a && b`, where running b may stop the program or
-   print, becomes `if a then b else false`, and `||` likewise.
+(* short_circuit.ml — `a && b` becomes `if a then b else false`, and
+   `a || b` becomes `if a then true else b`, so that b runs only if it
+   decides the result, as in OCaml.
 
-   Elsewhere both sides are computed (a scoreboard minimum or maximum),
-   which nothing can tell apart but a `cmd!` or a store in b. Here it can:
-   `i < String.length s && s.[i] = 'x'` must not look at s.[i] once i is
-   at the end.
+   If nothing can tell whether b ran, both sides may be computed and
+   combined with a scoreboard minimum or maximum, which is what is left of
+   an And or Or after this pass. That needs a b that has no effect, always
+   ends and cannot stop the program: [size] knows only constants, variables,
+   arithmetic, comparisons, reads of refs, fields, arrays and strings, and
+   calls of the program's own functions made of these. Anything else, and
+   whatever this pass has made an `if`, counts as telling.
 
-   b may do so if it holds such an operation (builtins.ml) or calls a
-   function that may, by name, or any function whose name is a parameter's
-   or another value's. A program with no such operation is not changed.
-   Runs at the end of partial_app.ml: names are unique, calls are App. *)
+   Such a b is the cheaper one to compute always. Skipping its commands
+   saves little, because Minecraft charges 1 for a skipped command too, and
+   the test in front of each costs 1 more when they run. Measured with one
+   to four reads of the heap: 1 to 4 commands less when skipped, 4 to 12
+   more when not. A call is different, being one command to skip, unless the
+   function is small enough to be inlined: hence [limit].
+
+   Runs on the typed program with annotations erased, before any function is
+   inlined, so no optimization setting has a say. A call on the right of an
+   `&&` or `||` that is itself in tail position is a tail call from here on. *)
 open Ast
-module S = Set.Make (String)
 
-let acts f =
-  let b = Builtins.base f in
-  List.mem_assoc b Builtins.failing
-  || b = Builtins.print_format || b = "Stdlib.flush"
-  || String.starts_with ~prefix:"Stdlib.print_" b
+(* The largest function, in operations, that is called in any case. About
+   what fits the inliner's limit of 30 instructions. *)
+let limit = 20
 
 let run (program : program) : program =
-  (* functions by name, and every other name that can hold one *)
-  let bodies = Hashtbl.create 64 and values = Hashtbl.create 64 in
-  let value x = Hashtbl.replace values x () in
-  let rec collect e =
-    (match e with
-     | LetFun (_, fs, _) ->
-         List.iter (fun (f, ps, _, b) ->
-           Hashtbl.replace bodies f b;
-           List.iter (fun (p, _) -> value p) ps) fs
-     | Let (x, e1, _) ->
-         let rec lambda = function
-           | Loc (_, e) | Annot (e, _) -> lambda e
-           | Lambda (_, b) -> Some b
-           | _ -> None in
-         (match lambda e1 with
-          | Some b -> Hashtbl.replace bodies x b
-          | None -> value x)
-     | Lambda (ps, _) -> List.iter (fun (p, _) -> value p) ps
-     | Match (_, arms) ->
-         List.iter (fun (p, _) -> List.iter value (pattern_binders p)) arms
-     | _ -> ());
-    List.iter collect (sub_exprs e) in
+  let funs = Hashtbl.create 64 and sizes = Hashtbl.create 64 in
   List.iter (function
-    | Fun (f, ps, _, b) ->
-        Hashtbl.replace bodies f b;
-        List.iter (fun (p, _) -> value p) ps;
-        collect b
+    | Fun (f, _, _, b) -> Hashtbl.replace funs f b
     | _ -> ()) program;
-  let rec may acting e =
-    (match e with
-     | App (f, _) | Var f when acts f -> true
-     | App (f, _) | Var f when S.mem f acting -> true
-     | App (f, _) -> Hashtbl.mem values f && not (Hashtbl.mem bodies f)
-     | Apply (_, _) -> true
-     | _ -> false)
-    || List.exists (may acting) (sub_exprs e) in
-  let rec direct e =
-    (match e with App (f, _) | Var f -> acts f | _ -> false)
-    || List.exists direct (sub_exprs e) in
-  if not (Hashtbl.fold (fun _ b any -> any || direct b) bodies false)
-  then program
-  else begin
-    let rec grow acting =
-      let more = Hashtbl.fold (fun f b acc ->
-        if not (S.mem f acting) && may acting b then S.add f acc else acc)
-        bodies acting in
-      if S.equal more acting then acting else grow more in
-    let acting = grow S.empty in
-    let rec go e =
-      match map_sub go e with
-      | BinOp (And, a, b) when may acting b -> If (a, b, Bool false)
-      | BinOp (Or, a, b) when may acting b -> If (a, Bool true, b)
-      | e -> e in
-    List.map (function
-      | Fun (f, ps, t, b) -> Fun (f, ps, t, go b)
-      | d -> d) program
-  end
+  (* The number of operations in [e]; None if it may do more than read. *)
+  let rec size e : int option =
+    let all es =
+      List.fold_left (fun n e ->
+        Option.bind n (fun n -> Option.map (( + ) n) (size e))) (Some 1) es in
+    match e with
+    | Loc (_, e) -> size e
+    | Int _ | Float _ | Bool _ | Char _ | Str _ | Var _ | Unit | Nil -> Some 0
+    | BinOp _ | Let _ | Deref _ | Field _ | Index1 _ -> all (sub_exprs e)
+    | App (( "is_nil" | "to_float" | "to_int" | "raw_of_float" | "float_of_raw"
+           | "head" | "tail" | "Array.get" | "Array.length" | "String.length"
+           | "String.equal" | "String.differ" | "String.compare" ), args) ->
+        all args
+    | App (f, args) ->
+        (match fun_size f, all args with
+         | Some n, Some k when n <= limit -> Some (n + k)
+         | _ -> None)
+    | _ -> None
+  and fun_size f =
+    match Hashtbl.find_opt sizes f, Hashtbl.find_opt funs f with
+    | Some n, _ -> n
+    | None, None -> None                  (* a function value *)
+    | None, Some body ->
+        Hashtbl.replace sizes f None;     (* what a recursive call finds *)
+        let n = size body in
+        Hashtbl.replace sizes f n;
+        n in
+  let rec go e =
+    match map_sub go e with
+    | BinOp (And, a, b) when size b = None -> If (a, b, Bool false)
+    | BinOp (Or, a, b) when size b = None -> If (a, Bool true, b)
+    | e -> e in
+  List.map (function
+    | Fun (f, ps, t, b) -> Fun (f, ps, t, go b)
+    | d -> d) program

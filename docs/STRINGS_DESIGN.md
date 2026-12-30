@@ -132,7 +132,7 @@ Strings over 65535 bytes work in memory, but the world save logs `Failed to writ
 
 - `string`, `char`. `=`, `<>`, `<`…, `compare` on int, float, bool, char and string. Operands whose type is still unknown are taken to
   be int, as before, so a parameter compared with another needs an annotation; the type error at the call says so.
-- `a && s.[i] = c`: a right side that may stop or print runs only if it decides (`src/short_circuit.ml`). Other `&&`/`||` stay strict.
+- `a && s.[i] = c`: the right side runs only if it decides, as everywhere (`src/short_circuit.ml`).
 - `^` is right associative, at the level of `@`.
 - `String.length`, `s.[i]`, `String.sub`, `String.make`, `String.concat`, `string_of_int`, `string_of_bool`, `int_of_string_opt`,
   `Char.code`, `Char.chr`. Strings are immutable.
@@ -191,7 +191,7 @@ numbers has one shape file per sequence of constants, shared by all sites. Scrat
 | Lexer | `'a'` and its escapes → `CHAR`; `.[` is one token; `String.length`, `Printf.printf`, `Stdlib.compare` … are one `ID` each, like `Array.make`. Modules will replace that. |
 | Parser | `s.[i]` → `App ("String.get", …)`, a written-out call stays `Apply`, so the formatter can tell them apart. `string` and `char` are not keywords. |
 | `builtins.ml`, `desugar.ml` | Names, arities, formats. `print_int` → `Stdlib.print_int` unless the program has its own; functions that can stop get `@<N>`, the number of their failure file. `String.concat` is a prelude function. |
-| `partial_app.ml` | Missing arguments, a function as a value and formats become lambdas or direct calls; then `short_circuit.ml`. |
+| `partial_app.ml` | Missing arguments, a function as a value and formats become lambdas or direct calls. |
 | Typing | The operand type of a comparison is written into the node itself (`Annot (a, TVar r)`), which survives typing twice; `erase.ml` reads it. Chars become ints there. |
 | `str_op.ml` | The one operation type of kexpr and CFG (`KString`, `IString`), constant folding, joining neighbours (`"a" ^ s ^ "b"` is one join), the literal table. |
 | `string_gen.ml` | Operation → commands of `String_rt`, after register allocation; the price through `Cost.string_cost`. |

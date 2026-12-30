@@ -24,8 +24,8 @@ import sim  # noqa: E402
 VALUES = [
     ("sp01_eval_order_binop", 12),
     ("sp02_eval_order_args", 123),
-    ("sp03_and_strict", 1),
-    ("sp04_or_strict", 1),
+    ("sp03_and_lazy", 0),
+    ("sp04_or_lazy", 0),
     ("sp05_div_zero_runtime", 7),
     ("sp06_mod_zero_runtime", -7),
     ("sp07_div_zero_const", 8),

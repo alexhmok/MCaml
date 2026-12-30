@@ -436,6 +436,13 @@ let apply_operator op (es : expr list) : expr =
   | One (_, k), a :: rest -> app (k a) rest
   | One (t, k), [] -> Lambda ([ ("__l", operand t) ], k (Var "__l"))
 
+(* `( && ) a b` evaluates b only if it decides, but `b |> ( && ) a` has
+   b's value before. *)
+let is_logical f =
+  let op f = match strip_loc f with
+    | Sugar (Operator ("&&" | "||")) -> true | _ -> false in
+  match strip_loc f with Apply (f, [ _ ]) -> op f | _ -> op f
+
 let is_open = function TVar { contents = None } -> true | _ -> false
 
 (* `let f : t = fun ..` ([ps] is [value_param]) as parameters, return type
@@ -626,6 +633,8 @@ let rec ex env (e : expr) : expr =
        | Bit (op, a, b) -> let a = r a in bit env op a (r b)
        | Operator op -> r (apply_operator op [])
        | Lnot a -> BinOp (Sub, Int (-1), r a)
+       | (Pipe (x, f) | AppRight (f, x)) when is_logical f ->
+           r (Let ("__x", x, apply_last f (Var "__x")))
        | Pipe (x, f) | AppRight (f, x) -> r (apply_last f x)
        | Assert (l, c) -> assert_ l (r c))
 

@@ -127,3 +127,13 @@ bcfbcfbc
 ann;bob;cy"d;cy"d 3 "\ 4 3 5 24
 ## t_arms
 zero zero zero a0a010 left
+## t_lazy
+aceghi false true true
+## t_lazy_stores
+falsetruetruefalse 3 2 xy
+## t_lazy_recursion
+true false false true true false
+## t_lazy_conditions
+0123?else thenxxz big mid low
+## t_lazy_values
+f1-2+-4--5+-6+-7

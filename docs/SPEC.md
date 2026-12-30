@@ -624,16 +624,19 @@ over the bits (up to 32 iterations).
 or 1 in `$ret`: `P:sp21_bool_true`. `if` tests `matches 1`.
 `S:t10_cmp_all_ops`, `S:t11_and_or`, `D:d10_bool_field`.
 
-8.2. **`&&` and `||` are strict** — both operands are always evaluated
-(they lower to scoreboard min/max) — with one exception: a right side that
-may stop the program on a bad string position (§16a.5) or print is
-evaluated only when it decides the result, as in OCaml. That includes a
-call to a function that may do so, and to an unknown function value in a
-program that does so anywhere. So `i < String.length s && s.[i] = c` is
-safe. In all other cases this differs from OCaml: write
-`if a then b else false` when the right side has effects or is
-expensive. `P:sp03_and_strict`, `P:sp04_or_strict`, `SP:short circuit`,
-`U:test_str_op/"&& and ||"`.
+8.2. **`a && b` and `a || b`** evaluate b only if a leaves the result open, as
+in OCaml: `P:sp03_and_lazy`, `P:sp04_or_lazy`, `STR:t_lazy`,
+`STR:t_lazy_stores`, `STR:t_lazy_conditions`, `SP:short circuit`. So
+`i < String.length s && s.[i] = c` is safe. If b is a call in tail position,
+it is a tail call (§6.6): `STR:t_lazy_recursion`,
+`U:test_short_circuit/"tail calls"`. As in OCaml, `( && ) a b` is the same
+thing, but where `( && )` is a function value, given one argument, or fed by
+`|>` or `@@`, both sides are values already: `STR:t_lazy_values`. A b that
+can do nothing but read variables, refs, fields, arrays and strings,
+calculate and compare, also through a small function, may still be computed
+always, because nothing can tell and it is cheaper:
+`U:test_short_circuit/"both sides"`. No optimization setting changes the
+choice.
 
 8.3. There are no boolean patterns (`match b with true -> …` is a
 parse error); use `if`. `P-rej:bool_literal_pattern`.

@@ -1006,7 +1006,7 @@ let () =
 
     type_user_funs program;
     Region_check.check program;
-    let program = Storage.run (zonk_program program) in
+    let program = Storage.run (Short_circuit.run (zonk_program program)) in
     let globals = Global_vals.after_permanent globals in
 
     let fn_table, fn_order = build_fn_table program in

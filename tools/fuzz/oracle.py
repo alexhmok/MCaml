@@ -1,8 +1,7 @@
 """Reference evaluator for fuzzer programs (mcast trees).
 
 Models MCaml's intended semantics directly in Python: int32 wrap on every
-arithmetic result, floor `/` and `%`, `&&`/`||` strict but for a right side that
-may stop the program or print, left-to-right
+arithmetic result, floor `/` and `%`, lazy `&&`/`||`, left-to-right
 evaluation, refs (one-element lists), records and arrays by reference,
 `for i = lo to hi` exclusive of hi with bounds evaluated once, Q16.16
 floats as wrapped ints with the codegen's `*.` / `/.` rounding.
@@ -40,46 +39,6 @@ class Partial:
         self.fname, self.supplied = fname, supplied
 
 
-# May stop the program or print: `&&` and `||` skip such a right side.
-ACTS = {"print", "sget"}
-ACTING_FUNS = {"String.sub", "String.make", "Char.chr"}
-
-
-def acting_funcs(prog):
-    """The test whether an expression may act (short_circuit.ml)."""
-    bodies = {f.name: f.body for f in prog.funcs}
-    for f in prog.funcs:
-        for n in f.body.walk():
-            if n.k == "letfn":
-                bodies[n.a[0]] = n.c[0]
-    acting = set()
-
-    def direct(n):
-        return n.k in ACTS or n.k == "strop" and n.a[0] in ACTING_FUNS
-    if not any(direct(n) for b in bodies.values() for n in b.walk()):
-        return lambda n: False
-
-    def may(e):
-        for n in e.walk():
-            if direct(n):
-                return True
-            if n.k in ("call", "pa", "callv") and n.a[0] in acting:
-                return True
-            if n.k == "var" and n.a[0] in acting:
-                return True
-            if n.k == "callv" and n.a[0] not in bodies:
-                return True
-            if n.k == "callf":
-                return True
-        return False
-    while True:
-        more = {f for f, b in bodies.items() if f not in acting and may(b)}
-        if not more:
-            break
-        acting |= more
-    return may
-
-
 def show(x, hole):
     if hole == "b":
         return "true" if x else "false"
@@ -103,8 +62,6 @@ class Eval:
     def __init__(self, prog, budget=200_000):
         self.p = prog
         self.chat = ""
-        self.may_act = acting_funcs(prog)
-        self.lazy = {}
         self.funcs = {f.name: f for f in prog.funcs}
         self.globals = {n: [wrap(x) for x in v] for n, v in prog.globals}
         self.says = []
@@ -176,12 +133,7 @@ class Eval:
             return self.strop(a[0], [E(x, env) for x in c])
         if k == "bin" and a[0] in ("&&", "||"):
             x = bool(E(c[0], env))
-            if id(n) not in self.lazy:
-                self.lazy[id(n)] = self.may_act(c[1])
-            if self.lazy[id(n)] and x == (a[0] == "||"):
-                return x
-            y = bool(E(c[1], env))
-            return x and y if a[0] == "&&" else x or y
+            return x if x == (a[0] == "||") else bool(E(c[1], env))
         if k == "bin":
             x = E(c[0], env)
             y = E(c[1], env)

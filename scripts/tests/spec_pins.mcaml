@@ -20,16 +20,16 @@ let sp02_eval_order_args () : int =
   let r = ref 0 in
   sp_f3 (r := !r + 1; !r) (r := !r + 1; !r) (r := !r + 1; !r)   (* 123 *)
 
-(* SPEC §8: && and || are strict (both operands always run). *)
-let sp03_and_strict () : int =
+(* SPEC §8.2: the right side of && and || runs only if it decides. *)
+let sp03_and_lazy () : int =
   let r = ref 0 in
   let _ = false && (r := 1; true) in
-  !r                                          (* 1 *)
+  !r                                          (* 0 *)
 
-let sp04_or_strict () : int =
+let sp04_or_lazy () : int =
   let r = ref 0 in
   let _ = true || (r := 1; true) in
-  !r                                          (* 1 *)
+  !r                                          (* 0 *)
 
 (* SPEC §7.3: division / modulo by zero leave the dividend unchanged,
    with operands hidden in a int array and with constant operands. *)

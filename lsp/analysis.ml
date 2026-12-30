@@ -314,7 +314,7 @@ let analyze ~(path : string) (text : string) : t =
                  Typing.zonk_default ret, Erase.expr body)
         | d -> d) program
       in
-      let program = Storage.run program in
+      let program = Storage.run (Short_circuit.run program) in
       Knormal.seed_ref_env program;
       List.iter (fun d -> ignore (Codegen.compile_def_to_cfg d)) program;
       (* Warnings that need no whole-program pass, once it all compiles
