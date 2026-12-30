@@ -15,7 +15,10 @@ number of entities afterwards, `scores` every score except `$c256`
 (absent = unset), `say` the `say` lines (speaker stripped). The other
 `.mcfunction` files are helpers the cases call. Topics: entity fan-out
 (`t_e_*`), storage and out-of-range array access (`t_s_*`), function
-results and macro calls (`t_f_*`).
+results and macro calls (`t_f_*`), strings: SNBT literals, NBT paths,
+`set string` (`t_n_*`), macro substitution of values (`t_m_*`), and
+text components (`t_c_*`). The last have one more field, `chat`: the text
+of each `tellraw` line the case ran.
 
     python3 tools/test_sim_semantics.py [--sim PATH] [-v]
 
@@ -41,7 +44,7 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES = os.path.join(REPO, "verify", "tests", "sim_semantics")
 OOB_ALL = -117749801      # oob_all() on the 26.3 server, default and O0
-REC_RE = re.compile(r'^# @(\d+): cost=(\d+) ents=(\d+) scores=(\{.*?\}) say=(\[.*\])$')
+REC_RE = re.compile(r'^# @(\d+): cost=(\d+) ents=(\d+) scores=(\{.*?\}) say=(\[.*?\])(?: chat=(\[.*\]))?$')
 
 
 def summon_line(i: int) -> str:
@@ -64,6 +67,8 @@ def load_cases(d: str = CASES) -> list[dict]:
                     "cost": int(r.group(2)), "ents": int(r.group(3)),
                     "scores": json.loads(r.group(4)),
                     "say": json.loads(r.group(5))}
+                if r.group(6) is not None:
+                    rec[int(r.group(1))]["chat"] = json.loads(r.group(6))
         out.append({"name": f[:-len(".mcfunction")], "ns": ns, "rec": rec,
                     "path": os.path.join(d, f)})
     return out
@@ -78,10 +83,13 @@ def sim_case(sim, d: str, name: str, n: int) -> dict:
     w.viz.clear()
     with contextlib.redirect_stderr(io.StringIO()):
         sim.run_function(w, name)
-    return {"cost": w.chain_count,
-            "ents": len(getattr(w, "entities", ())),
-            "scores": {k: v for k, v in w.scores.items() if k != "$c256"},
-            "say": list(w.say)}
+    got = {"cost": w.chain_count,
+           "ents": len(getattr(w, "entities", ())),
+           "scores": {k: v for k, v in w.scores.items() if k != "$c256"},
+           "say": list(w.say)}
+    if name.startswith("t_c_"):
+        got["chat"] = list(getattr(w, "chat", ()))
+    return got
 
 
 def main() -> int:

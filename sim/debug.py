@@ -194,7 +194,8 @@ class Debugger:
 
     def out(self, s: str = '') -> None:
         if not self.silent:
-            print(s, flush=True)
+            # half of a surrogate pair (a string the program cut) prints as ?
+            print(sim.text(s).encode('utf-8', 'replace').decode(), flush=True)
 
     def read_cmd(self):
         try:
