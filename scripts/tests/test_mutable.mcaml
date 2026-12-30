@@ -147,6 +147,10 @@ let t_lit_closure () =
   let get = fun i -> a.(i) in a.(1) <- 8; get 0 + get 1
 let two (a : arr[int, 2]) = a.(0) * 10 + a.(1)
 let t_specialized () = let a = [| 1; 2 |] in two a + two [| 3; 4 |] + sum a
+let corner (m : mat[float, 2, 2]) = m.(1).(1)
+let t_float_matrix () =
+  let m = [| [| 1.5; 2.0 |]; [| 3.0; 4.5 |] |] in
+  to_int (m.(1).(0) +. corner m +. corner [| [| 0.0; 0.0 |]; [| 0.0; 0.5 |] |])
 let t_fun_elements () =
   let fs = [| (fun x -> x + 1); (fun x -> x * 2) |] in fs.(1) 5 + fs.(0) 1
 let make_grid w h = Array.init h (fun _ -> Array.make w 0)

@@ -25,7 +25,7 @@ tick and one that freezes the server.
   cons lists, `option`, type aliases
 - First-class functions: lambdas, local `let rec`, closures, and
   function-typed parameters (with partial application)
-- Arrays (`arr`), matrices (`mat`), OCaml-style arrays (`int array`), and `ref`
+- OCaml arrays and matrices, records with `mutable` fields, and `ref`
   cells
 - `for` and `while` loops, `if/else`, sequencing, bitwise operators, tail-call optimization
   (self-recursive tail calls become in-place loops)
@@ -175,12 +175,12 @@ top-level ones when called directly.
 | --- | --- |
 | `int`, `bool`, `unit` | Booleans are scoreboard ints 0/1. |
 | `float` | Q16.16 fixed-point (see below). |
-| `arr[int, N]` / `arr[float, N]` | Fixed-length static array. |
-| `mat[int, M, N]` / `mat[float, M, N]` | Static matrix; a nested array literal with uniform inner lengths promotes to `mat`. |
-| `int array`, `'a array` | OCaml-style mutable array of any element type; an ordinary value (`Array.make`, `Array.length`, `a.(i)`, `a.(i) <- v`). |
+| `int array`, `'a array` | Mutable array of any element type (`[| 1; 2 |]`, `Array.make`, `Array.length`, `a.(i)`, `a.(i) <- v`). |
+| `int ref`, `'a ref` | Mutable cell (`ref e`, `!r`, `r := v`, `incr`, `decr`). |
+| `arr[int, N]`, `mat[int, M, N]` (or `float`) | For a parameter: an array of exactly this size, with a copy of the function made for each array it is given. |
 | `list` | Cons list of ints. |
 | `t1 * t2 * …` | Tuple. |
-| `{ f1 : t; … }` | Record (declared via `type`). |
+| `{ f1 : t; … }` | Record (declared via `type`); a field may be `mutable`. |
 | `t -> t`, `(t1, t2) -> t` | Function value. N-ary annotations use the parenthesized comma form; `t1 * t2 -> t` is a one-argument function taking a tuple. |
 | `sel`, `pos` | Minecraft entity selector / position (see interop). |
 
@@ -204,21 +204,52 @@ encoded int (e.g. `3.0` reads as `196608`). `lib/math.mcaml` provides
 let lut = [| 10; 20; 30; 40; 50 |]      (* top-level global (load-time init) *)
 
 let demo () : int =
-  let a = [| 1; 2; 3; 4 |] in            (* static array literal *)
+  let a = [| 1; 2; 3; 4 |] in            (* array literal *)
   a.(0) <- a.(0) + lut.(2);              (* indexed read/write *)
-  let m = [| [| 1; 2 |]; [| 3; 4 |] |] in  (* promotes to mat[int, 2, 2] *)
+  let m = [| [| 1; 2 |]; [| 3; 4 |] |] in  (* an array of rows *)
   let r = Array.make a.(0) 7 in          (* an array of a.(0) sevens *)
   a.(0) + m.(1).(0) + Array.length r     (* matrix indexing: m.(i).(j) *)
 ```
 
-Static arrays live at fixed storage locations chosen at compile time.
-They can be passed to functions as typed parameters (the compiler
-specializes the callee per array — monomorphization) but are not
-first-class values. Arrays made with `Array.make n x` are: they can be
-returned, aliased and stored in data, `n` can be computed, and the
-elements can have any type, arrays included. They are heap values, freed
-with the rest of the heap when the entry point returns. Indexes are not
-checked: reading outside an array gives 0, writing there does nothing.
+Arrays are values as in OCaml: they can be returned, aliased, stored in
+data and have elements of any type, arrays included. `Array.make`,
+`init`, `copy`, `fill`, `iter`, `length`, `get` and `set` exist. Indexes
+are not checked: reading outside an array gives 0, writing there does
+nothing. A top-level array keeps its contents between runs.
+
+### Mutable data and what it costs
+
+```ocaml
+type counter = { mutable hits : int; name : int }
+
+let bump r = r := !r + 1                 (* a ref as an argument *)
+let make_counter () =
+  let n = ref 0 in fun () -> incr n; !n  (* each counter has its own ref *)
+
+let demo () =
+  let c = { hits = 0; name = 7 } in
+  c.hits <- c.hits + 1;
+  let r = ref 0 in bump r; c.hits + !r
+```
+
+A ref or array literal means what it does in OCaml. Where a program
+cannot tell the difference, the compiler keeps it in one fixed place
+(a score, or a storage path); otherwise it becomes a heap cell, freed when
+the entry point returns. `s := !s + i` costs about 6 commands for a ref in
+a fixed place and 25 for one on the heap, so in a hot loop it is worth
+looking at what the build reports:
+
+```
+[ref] r (demo.mcaml:9:11): on the heap: it is passed to 'bump'
+```
+
+A ref keeps its fixed place if it is only read and assigned by the
+function that binds it, its loops, its local functions, and lambdas it
+passes down (`iter (fun x -> s := !s + x) l`). Giving it another name,
+passing it, storing it or returning a closure over it puts it on the heap,
+and so does needing it after a recursive call. `[array]` notes say the
+same about array literals; giving one to an `arr[..]` parameter keeps it
+in place.
 
 ### Lists, tuples, records, ADTs, pattern matching
 
@@ -277,10 +308,8 @@ let demo () : int =
   apply_twice add_k 5                   (* HOF call *)
 ```
 
-Lambdas capture by value — except `ref` cells, which are captured by
-reference (a ref is a stable scoreboard slot, so a lambda that mutates
-a captured ref is visible to the enclosing scope, same as a `for`
-body). When the compiler can resolve which lambda reaches a call site
+Lambdas capture the values of variables; a captured ref, array or record
+is the same one, so the enclosing scope sees a lambda's writes to it. When the compiler can resolve which lambda reaches a call site
 (the common case), the closure is specialized away entirely — no
 allocation, no dispatch. Unresolvable cases fall back to runtime
 dispatch; set `MCAML_STRICT_HOT=1` to turn dispatch inside a hot loop
@@ -318,9 +347,8 @@ Partial application works on every function whose parameters are known: an
 under-applied call evaluates the supplied arguments once and yields a
 closure over the rest — `let add5 = add 5 in add5 10`. A function's name
 is a value (`map add5 xs`), and `f 1 2` also works when `f 1` returns a
-function. Functions taking static array/matrix/`ref` parameters can't be
-partially applied or used as values (those arguments aren't first-class
-values).
+function. Functions with `arr[..]` or `mat[..]` parameters can't be
+partially applied or used as values.
 
 ### Regions
 
@@ -329,7 +357,7 @@ inside are freed when the region exits. A list returned from a region
 is deep-copied into the enclosing region first. Use this to keep
 long-running loops from growing the object pool without bound.
 Storing a list, array or other heap value from inside a region into a
-ref or array made outside it is a compile error, because the stored
+ref, array or mutable field made outside it is a compile error, because the stored
 value would be freed when the region ends.
 
 ```ocaml
@@ -482,7 +510,8 @@ Every top-level function is callable from chat:
 `$ret` is only guaranteed until the next function call. If a
 computation spreads across ticks (a long loop under tick_guard), store
 the final result in a `ref` inside the program and read its
-`$ref_result_<N>` slot instead — see `scripts/demos/demo_classifier.mcaml`
+`$ref_result_<N>` slot instead (use the ref only with `!` and `:=` in
+that function, so that it has a slot) — see `scripts/demos/demo_classifier.mcaml`
 for the pattern.
 
 ### Example programs
@@ -637,7 +666,7 @@ players (slots):
 | `$ret` | Return value of the most recent call; unset if an `assert` failed. Every function writes it on exit, so it is only valid until the next call — and **not across tick boundaries**. For results that must survive ticks, use a `ref` and read its slot. |
 | `param_0`, `param_1`, … | Call arguments; set these before `/function mcaml:<name>`. |
 | `$r0`, `$r1`, … | Register-allocated locals, per-function pool. |
-| `$ref_<name>_<N>` | User `ref` cells. Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
+| `$ref_<name>_<N>` | A `ref` in a fixed place (not one the build reports as on the heap). Reserved namespace: no compiler-generated code touches them except your own reads/writes, which is what makes them tick-safe. |
 | `$tick_iters_<fname>` | Per-loop iteration counter used by tick_guard (one per guarded loop, so nested loops don't share a budget). |
 | `$arr_result`, `$arr_set_val` | Scratch slots for dynamic array indexing helpers. Reserved. |
 | `$objpool_next` | Bump pointer for heap-cell allocation. |

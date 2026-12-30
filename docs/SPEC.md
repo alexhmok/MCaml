@@ -31,6 +31,7 @@ If you change a rule, change its test in the same commit.
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
 | `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
 | `AR:name` | `scripts/tests/test_arrays.mcaml` | `tools/sim_check_arrays.py` |
+| `MU:name` | `scripts/tests/test_mutable.mcaml` | `tools/sim_check_mutable.py` |
 | `OF:name` | `scripts/tests/test_ocaml_functions.mcaml` | `tools/sim_check_ocaml_functions.py` |
 | `EV:name` | function `t_name` of `scripts/tests/test_everyday_syntax.mcaml`, or `assertions`, `top-level statements`, `same code` (`SAME`) | `tools/sim_check_everyday_syntax.py` |
 | `GT:name` | `scripts/tests/test_generic_types.mcaml` | `tools/sim_check_generic_types.py` |
@@ -166,7 +167,7 @@ not). There is no float unary minus on non-literals except `~-. e`
 2.5. **Identifiers** are `[A-Za-z_][A-Za-z0-9_]*`. A Capitalized
 identifier is a constructor; anything else is a variable or function
 name (`D:d01_nullary_enum`). Keywords cannot be identifiers, and the
-type names are keywords: `let rec and in if then else fun function pub val
+type names are keywords: `let rec and in if then else fun function pub val mutable
 cmd! ref for to downto while do done begin end int float bool unit sel
 pos arr mat list array region type match with when as of land lor lxor
 lsl lsr asr lnot mod assert true false`. `P-rej:keyword_not_identifier`
@@ -193,7 +194,7 @@ selector: write `xs @ a`. `SX:t_append`.
 
 2.9. **Operators and punctuation**: `+ - * / % mod` (int), `+. -. *. /.`
 (float), `~-.`, `= <> != < > <= >=`, `&& ||`, `!` (deref), `:=`, `::`,
-`@` (list append), `<-` (array store), `land lor lxor lsl lsr asr lnot`
+`@` (list append), `<-` (array and field store), `land lor lxor lsl lsr asr lnot`
 (bitwise, §7.5),
 `|>`, `@@`, `->`, `|`, `;`, `,`, `:`, `.`, `( ) [ ] { } [| |]`. Equality
 is `=`, there is no `==`. `<>` and `!=` mean the same (`EV:neq`,
@@ -222,16 +223,16 @@ tbind      ::= tparams? ID "=" "|"? ctor ("|" ctor)*
              | tparams? ID "=" "{" field_decl (";" field_decl)* ";"? "}"
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"
 ctor       ::= CTOR | CTOR "of" typ_atom ("*" typ_atom)*
-field_decl ::= ID ":" typ
+field_decl ::= "mutable"? ID ":" typ
 
 typ        ::= typ_atom ("*" typ_atom)*                 (tuple if 2+)
              | typ_atom ("*" typ_atom)* "->" typ        (one argument each)
 typ_atom   ::= "int" | "float" | "bool" | "unit" | "sel" | "pos"
              | "arr" "[" ("int"|"float") "," INT "]"
              | "mat" "[" ("int"|"float") "," INT "," INT "]"
-             | "list" | "int" "ref" | "bool" "ref"
+             | "list"
              | ID | TYVAR | "(" typ ")"
-             | typ_atom ID | typ_atom ("list" | "array")           (postfix application)
+             | typ_atom ID | typ_atom ("list" | "array" | "ref")   (postfix application)
              | "(" typ "," {typ ","} ")" ID
 
 seq_expr   ::= expr ";"? | expr ";" seq_expr
@@ -248,7 +249,7 @@ expr       ::= simple | simple simple simple*             (call, `f x y`)
              | "ref" simple | "assert" simple | expr ":=" expr
              | "for" ID "=" expr ("to" | "downto") expr "do" seq_expr "done"
              | "while" seq_expr "do" seq_expr "done"
-             | expr "<-" expr                          (array element)
+             | expr "<-" expr                          (array element or field)
              | "region" "(" "fun" "(" ")" "->" seq_expr ")"
              | "fun" params "->" expr
              | "match" (seq_expr | expr "," {expr ","}) "with" "|"? arm ("|" arm)*
@@ -365,8 +366,9 @@ record or sequence: `EV:trailing`.
 
 4.1. **Base types**: `int`, `bool`, `unit`, `float` (§16), `sel`, `pos`.
 
-4.2. **Static arrays and matrices**: `arr[int, N]`, `arr[float, N]`,
-`mat[int, M, N]`, `mat[float, M, N]`. Length is part of the type. §10.
+4.2. **Sized arrays and matrices**: `arr[int, N]`, `arr[float, N]`,
+`mat[int, M, N]`, `mat[float, M, N]`, for parameters only: a request for a
+copy of the function for each array it is given. §10.4.
 
 4.3. **Arrays**: `t array`, as in OCaml: a mutable array of any element
 type but `unit`, its length set at run time. §10.6.
@@ -395,9 +397,9 @@ on them: `C:generic record fields that disagree`.
 tuple argument), `unit -> r` (none, `OF:t_unit_type`), `t1 -> t2 -> r`
 (two). `U:test_parser_g4b/"arrow annotation"`, `ST:S3`.
 
-4.7. **Refs**: the annotation forms are `int ref` and `bool ref`; refs
-of other types (lists, closures) are created by `ref e` and inferred.
-`E-rej:value_restriction` (a `ref []`), `CF:ref_call`.
+4.7. **Refs**: `t ref` for any type `t`, inferred like any other type
+(`MU:t_param`, `MU:t_nested`, `MU:t_ref_of_fun`). `E-rej:value_restriction`
+(a `ref []`), `CF:ref_call`.
 
 4.8. **Namespaces.** Constructors share one global namespace, as do
 record field names: two types may not declare the same constructor or
@@ -450,11 +452,10 @@ is no structural equality): `E-rej:bool_comparison_rejected`,
 `P-rej:eq_on_bool_rejected`, `P-rej:eq_on_adt_rejected`. `&&`/`||`
 take `bool`. `if` conditions must be `bool`: `P-rej:if_cond_must_be_bool`.
 
-5.5. **Types that cannot be inferred**: static arrays, matrices and
-refs passed as parameters must be annotated (a type variable never binds
-to them; it does bind to a `t array`, `AR:t_inferred`, `AR:t_poly`):
-`E-rej:tvar_uniform_restriction_static_array`,
-`C:a type variable cannot be a ref`,
+5.5. **Types that are not inferred**: `arr[..]` and `mat[..]` are only
+ever written down; everything else, refs and arrays included, is inferred
+(`AR:t_inferred`, `AR:t_poly`, `MU:t_param`, `MU:t_lit_arg`). Next to them
+the other parameters still are:
 `E:e35_array_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
 
 5.6. **Calling a local.** Any local of function type can be called,
@@ -501,8 +502,8 @@ the wrong arity reports the expected arity. *Arity message unpinned.*
 
 ## 6. Evaluation
 
-MCaml is strict and call-by-value. Values are immutable except refs,
-static arrays, global `val` arrays and `t array` contents.
+MCaml is strict and call-by-value. Values are immutable except the
+contents of refs and arrays and the `mutable` fields of records.
 
 6.1. **Order.** Binary operands evaluate left to right
 (`P:sp01_eval_order_binop`); call arguments left to right
@@ -621,97 +622,124 @@ any other `not` is one subtraction. `EV:not`, `EV:not_cmp`,
 ## 9. Refs
 
 9.1. `ref e` creates a cell, `!r` reads, `r := v` writes (unit).
-`S:t20_ref_rmw`, `S:t19_for_sum`.
+`S:t20_ref_rmw`, `S:t19_for_sum`. `incr r` and `decr r` are predefined
+for `int ref`, as calls or values; a program may define its own:
+`MU:t_incr`, `MU:t_incr_value`, `C:incr of a bool ref`.
 
-9.2. **A ref is one statically allocated scoreboard slot per binding
-site** (`$ref_<name>_<N>`, §19.1), not a fresh cell per evaluation.
-Every activation of the binding shares it: a ref bound in a recursive
-function is shared by all recursion levels, and closures produced by
-one factory share the factory's ref. This differs from OCaml.
-`P:sp25_ref_shared_by_recursion` (returns 0; OCaml gives 3),
-`P:sp26_ref_shared_by_factory` (102; OCaml gives 101).
+9.2. **A ref is a value, and every evaluation of `ref e` makes a new
+one**, as in OCaml. It can be named again, passed, returned, stored in
+data, arrays and other refs, and captured; all names of one ref see its
+writes. `MU:t_alias`, `MU:t_param`, `MU:t_swap_self`, `MU:t_result`,
+`MU:t_list`, `MU:t_incr_element`, `MU:t_nested`, `MU:t_repoint`,
+`MU:t_choose`, `MU:t_loop_refs`. So each level of a recursion and each
+closure a factory makes has its own: `P:sp25_ref_per_recursion_level`,
+`P:sp26_ref_per_factory_call`, `MU:t_mutual`, `MU:t_factory`,
+`MU:t_reenter_closure`. A new ref of a new empty list has one element
+type (§5.1): `C:value restriction on a ref`,
+`C:value restriction on a ref returned by a function`,
+`C:value restriction on a ref in a tuple`.
 
-9.3. Refs are visible to `for` bodies and lambdas by reference:
-`S:t19_for_sum`, `NR:nested_sum`, `NR:deep_sum`,
-`RG:lambda_ref_loop`, `RG:lambda_ref_shared`.
+9.3. Refs are visible to `for` bodies, local functions and lambdas by
+reference: `S:t19_for_sum`, `NR:nested_sum`, `NR:deep_sum`,
+`RG:lambda_ref_loop`, `RG:lambda_ref_shared`, `MU:t_down`.
 
-9.4. Refs survive tick boundaries (no compiler code touches a `$ref_`
-slot except the user's own reads and writes), which makes them the
-way to return results from long-running loops (§20.2). `P-abi:` ref
-slot check.
+9.4. **Where it lives.** The compiler keeps a ref in one fixed score,
+`$ref_<name>_<N>` (§19.1), when the program cannot tell the difference:
+the ref is bound by `let x = ref e`, used only by `!x`, `x := e` and
+functions that do not outlive the call, and its function is not entered
+again while the ref is still needed. Any other ref is a heap cell, which
+costs about four to six times as many commands to use; the build says
+which and why (`[ref] x (file:line:col): on the heap: …`). The choice never
+changes a result: `U:test_storage/*`, and every `MU:` entry and fuzzed
+program also runs with `MCAML_NO_FIXED_REFS=1`, which puts everything on
+the heap.
+
+9.5. **After the run.** Refs of both kinds survive pauses (`MU:t_pause`).
+A fixed one also keeps its value after the run, in `$ref_<name>_<N>`
+(`P-abi:` ref slot check); a heap one is gone, like the rest of the heap
+(§19.5). To read a result from chat after a run, use the return value or
+a ref that is only read and assigned in the function that binds it.
 
 ## 10. Arrays and matrices
 
-There are two kinds. A `t array` made by `Array.make` is an ordinary
-value (§10.6). A literal `[| … |]` is a **static array**: fixed storage
-chosen at compile time, faster to index, but not a value.
+10.1. **An array is a value**, `t array`, as in OCaml. A literal
+`[| a; b |]`, `Array.make`, `Array.init` and `Array.copy` each make a new
+one every time they are evaluated. It can be named again, passed,
+returned, stored and captured, and all its names see its writes:
+`AR:t_alias`, `AR:t_return`, `AR:t_record`, `AR:t_ctor`, `AR:t_ref`,
+`AR:t_closure`, `AR:t_recursion`; for literals `MU:t_lit_arg`,
+`MU:t_lit_result`, `MU:t_lit_alias`, `MU:t_lit_closure`,
+`MU:t_lit_recursion`, `MU:t_lit_tree`. `[||]` is the empty array:
+`MU:t_empty`.
 
-10.1. **Static arrays are not first-class.** `let a = [| … |]` binds
-`a` to a compile-time storage location. A bare array literal must be
-the right-hand side of a `let` (it cannot be returned or passed
-directly), and an array variable cannot be aliased:
-`P-rej:bare_array_literal`, `P-rej:array_alias_rejected`.
-
-10.2. Reads `a.(i)` and writes `a.(i) <- v` take any int index;
-matrices use `m.(i).(j)` (a whole row `m.(i)` is not a value:
-`C:matrix row`). `Array.length a` works on both kinds of array:
-`AR:t_literal`. The older `a[i]` is an error that names the new form:
-`C:bracket index`, `C:element assigned with :=`. `S:t23_arr_static_get` … `S:t31_mat_dyn`
-(static and dynamic indices, read-modify-write, non-constant literal
+10.2. Reads `a.(i)` and writes `a.(i) <- v` take any int index. The older
+`a[i]` is an error that names the new form: `C:bracket index`,
+`C:element assigned with :=`. `S:t23_arr_static_get` … `S:t31_mat_dyn`
+(constant and computed indices, read-modify-write, computed literal
 elements `S:t28_arr_lit_dyn`, floats `S:t29_float_arr`).
+`a.(i) <- v` evaluates `a`, `i`, then `v`: `AR:t_order`.
 
-10.3. **Matrix literals.** A literal whose elements are int array
-literals of one common length is a `mat[int, M, N]`
-(`S:t30_mat_static`, `S:t31_mat_dyn`); unequal rows are an error
-(`P-rej:matrix_rows_uniform`). Float rows are rejected too — see D2.
+10.3. **Matrices** are arrays of arrays: `m.(i).(j)`, and `m.(i)` is the
+row itself. `S:t30_mat_static`, `S:t31_mat_dyn`, `MU:t_row`, `MU:t_grid`.
+Rows may differ in length (`MU:t_jagged`) and hold floats
+(`MU:t_float_matrix`). All elements have one type:
+`P-rej:array_elements_uniform`.
 
-10.4. **Array parameters.** A function may take `arr[…]`/`mat[…]`
-parameters; it is specialized (monomorphized) per distinct argument
-storage: `S:t32_dotp_mono_a`, `S:t33_dotp_mono_b`,
-`E:e36_template_with_inferred_param`.
+10.4. **Array parameters.** A parameter `(a : int array)`, or one without
+a type, takes any array. A parameter annotated `arr[t, N]` or
+`mat[t, M, N]` takes an array of that size whose length the compiler
+knows, and asks for a copy of the function made for that array, which
+reads and writes it directly: `S:t32_dotp_mono_a`, `S:t33_dotp_mono_b`,
+`E:e36_template_with_inferred_param`, `MU:t_specialized`,
+`C:array literal of another length`. If an array it is given has to be on
+the heap (§10.7), the parameter is an ordinary one. A result cannot have
+such a type: `P-rej:static_array_result`.
 
 10.5. **Out-of-range indices are not checked** at compile time or
 runtime; vanilla's NBT-path rules decide (measured on a 26.3 server,
 2026-12-08 and, for `t array`, 2026-12-29). A read past either end yields 0 (the `data get` fails and
 its `execute store` writes 0). A negative index `-k` with `k <= n`
 counts from the end like an NBT path (`a.(-1)` is the last element). A
-write past either end changes nothing. A `t array` behaves the same and
-never touches another array: `AR:t_oob2`. (OCaml raises
+write past either end changes nothing. An array on the heap behaves the
+same and never touches another array: `AR:t_oob2`. (OCaml raises
 `Invalid_argument`.) Pinned by
 `verify/tests/oob_arrays.mcaml` (`oob_all`, run by
 `tools/test_sim_semantics.py`) and the `t_s_*` cases in
 `verify/tests/sim_semantics/`; whether the compiler should reject
 constant out-of-range indices is open (D11).
 
-10.6. **Arrays (`t array`)**, OCaml's `Array`:
-`Array.make n x`, `Array.length a`, `a.(i)`, `a.(i) <- v`, and
-`Array.get a i` / `Array.set a i v` for the last two.
-- An array is a heap value: a name is a reference to it, so it can be
-  aliased (`AR:t_alias`), returned (`AR:t_return`), stored in data, refs
-  and closures (`AR:t_record`, `AR:t_ctor`, `AR:t_ref`, `AR:t_closure`)
-  and passed to polymorphic functions (`AR:t_poly`).
-- The element type is any type of value, arrays and `unit` included:
-  `AR:t_nested`, `GT:t_array_unit`. Generic types and annotations take
-  arrays like any other type: `GT:t_array_generic`, `GT:t_array_annot`,
-  `GT:t_array_poly_local`. `Array.make` is not a syntactic value, so
-  `Array.make 1 []` has one element type (§5.1):
+10.6. **Functions**, OCaml's: `Array.make n x`, `Array.length a`,
+`Array.get a i`, `Array.set a i v`, `Array.init n f`, `Array.copy a`,
+`Array.fill a first len x`, `Array.iter f a`: `MU:t_library`,
+`MU:t_library_empty`.
+- The element type is any type of value, arrays, functions and `unit`
+  included: `AR:t_nested`, `GT:t_array_unit`, `MU:t_fun_elements`. Generic
+  types and annotations take arrays like any other type:
+  `GT:t_array_generic`, `GT:t_array_annot`, `GT:t_array_poly_local`,
+  `AR:t_poly`. An array expression other than `[||]` is not a syntactic
+  value, so `Array.make 1 []` has one element type (§5.1):
   `C:value restriction on an array in a lambda`,
   `C:value restriction on an array in a local function`,
   `C:value restriction on an array filled in a loop`,
   `C:value restriction on an array in a generic record`,
-  `C:value restriction on an array and an annotation`. `Array.make` puts the same `x` in every slot,
+  `C:value restriction on an array and an annotation`,
+  `C:value restriction on an array literal`. `Array.make` puts the same `x` in every slot,
   so `Array.make 2 (Array.make 3 0)` has one shared row, as in OCaml:
   `AR:t_shared_rows`.
 - `n` may be computed (`AR:t_make_13`); `n <= 0` gives an empty array
-  (`AR:t_make_neg`; OCaml raises for a negative length). Every evaluation
-  makes a new array, in recursive functions too: `AR:t_recursion`.
-- `a.(i) <- v` evaluates `a`, `i`, then `v`: `AR:t_order`.
-- A static array cannot be used where a `t array` is expected:
-  `P-rej:array_alias_rejected`.
-- `Array.make` and the others are built in: they need all their arguments
-  (`C:array arity`, `C:array function as a value`); wrap one in a `fun`
-  to pass it on. `a |> Array.length` and `Array.make n @@ x` give them all
-  (`GT:t_array_apply`).
+  (`AR:t_make_neg`; OCaml raises for a negative length).
+- `Array.make`, `length`, `get` and `set` are built in: they need all their
+  arguments (`C:array arity`, `C:array function as a value`); wrap one in a
+  `fun` to pass it on. `a |> Array.length` and `Array.make n @@ x` give them
+  all (`GT:t_array_apply`). The others are ordinary functions.
+
+10.7. **Where it lives.** As for refs (§9.4): a literal bound by `let` and
+only indexed, measured or given to an `arr[..]` parameter has fixed
+storage chosen at compile time, which is faster; any other array is a heap
+cell, freed at the end of the run. The build says which literals went to
+the heap and why (`[array] a …`). `U:test_storage/"alias"`,
+`"array for a specialized parameter"`, `"matrix row"`,
+`"constant array nobody writes"`.
 
 ## 11. `for` loops
 
@@ -805,7 +833,8 @@ looser than `|`. `SX:t_as`, `SX:t_as_whole`.
 `D:d26_tuple_mixed_types`.
 
 13.2. **Records**: a literal must give every field exactly once, in any
-order; `r.f` reads a field; records are immutable (build a new one).
+order; `r.f` reads a field. `r.f <- v` replaces the content of a field
+declared `mutable f : t` (§13.7); the others never change.
 `D:d28_record_access`, `D:d29_record_permuted_lit`,
 `D:d32_record_cross_fn`, `D:d35_nested_record`,
 `P-rej:record_literal_missing_field`,
@@ -821,9 +850,12 @@ patterns. `S:t36_cons_head` … `S:t40_list_from_helper`,
 13.4. **Global values** `let g = [| c1; c2; … |]`: the right-hand side
 must be an array literal of int or float constants (`C:bad val RHS`),
 optionally with its type: `let g : arr[int, 2] = …` (`EV:top_annot`).
-It is initialized once, at datapack load, into `mcaml:heap __g_<name>`;
-functions read and write it like a local array, and writes persist
-across calls. `S:t41_global_static_idx`, `S:t42_global_dyn_sum`,
+It is initialized once, at datapack load; functions read and write it
+like a local array, and writes persist across calls, also when the run
+that made them fails an assertion. If it is only indexed, it is in
+`mcaml:heap __g_<name>`. If it is used as a value anywhere, it is a heap
+cell that stays when the run ends (§19.5): `MU:t_table`,
+`MU:t_table_again`, `MU:t_weights`, `MU:failed_run`. `S:t41_global_static_idx`, `S:t42_global_dyn_sum`,
 `S:t43_global_float`, `P:sp18_global_persists`,
 `P-abi:` global val check, `GR` (reads `__g_<name>` storage).
 
@@ -837,6 +869,17 @@ field or a `!`; parenthesize anything else, calls included. `SX:t_update`,
 `SX:t_update_nested`. The type argument of a generic record may change if
 every field that mentions it is replaced: `GT:t_update_type`,
 `GT:t_update_same`, `C:update that changes a type needs every field of it`.
+
+13.7. **Mutable fields.** `r.f <- v` changes the record itself, so every
+name of it sees the change: `MU:t_field`, `MU:t_field_alias`,
+`MU:t_read_store_read`, `MU:t_captured_field`, `MU:t_field_in_loop`,
+`MU:t_match_then_store` (a pattern reads the fields when it matches).
+Each evaluation of `{ … }` and `{ r with … }` is a new record:
+`MU:t_twins`, `MU:t_copy`. Generic and recursive records may have mutable
+fields: `MU:t_generic`, `MU:t_stack`, `MU:t_cycle`. A record with one is
+not a syntactic value (§5.1): `C:value restriction on a mutable field`.
+Errors: `P-rej:immutable_field`, `C:field not mutable`,
+`C:field of the wrong type`, `C:unknown field assigned`.
 
 ## 14. Functions, closures, partial application
 
@@ -885,7 +928,7 @@ value (`OF:t_named_value`,
 `PA:zero_supplied`, `PA:eval_once`;
 `U:test_partial_app/"under-applied desugars"`,
 `"zero-supplied eta-expands"`, `"exact application untouched"`,
-`"extra arguments go to the result"`. Functions with array, matrix or ref
+`"extra arguments go to the result"`. Functions with `arr[..]` or `mat[..]`
 parameters cannot be partially applied
 or named as a value (`U:test_partial_app/"array-param target skipped"`).
 
@@ -893,9 +936,8 @@ or named as a value (`U:test_partial_app/"array-param target skipped"`).
 expression; `let rec g x = … and h y = … in …` one or more that may
 call themselves and each other. Without `rec`, `g` inside `e` means an
 outer `g`: `SX:t_local_shadow`, `C:local function not recursive`. They
-see the enclosing variables, as lambdas do, and static arrays too as
-long as they are only called, not used as values (`SX:t_captures`,
-`C:local function and a static array`). A call is a direct call and a
+see the enclosing variables, as lambdas do (`SX:t_captures`,
+`MU:t_lit_closure`). A call is a direct call and a
 self tail call a loop, exactly as for a top-level function
 (`SX:t_rec`, `SX:t_deep`); as a value (`f g`, `let h = g`) it is a
 closure (`SX:t_local_value`). It may be used at several types (§5.1):
@@ -918,8 +960,8 @@ any other data (§15.2): `C:function in data leaves a region`.
 
 14.7. **Operators as functions.** `( + )` is the function
 `fun a b -> a + b`, and likewise for `+ - * / % mod`, `+. -. *. /.`,
-`= <> != < > <= >=`, `&& ||`, `@`, `|>`, `@@`, `land lor lxor lsl lsr asr`,
-and with one argument `lnot`, `~-` and `~-.`. Write `( * )` with spaces:
+`= <> != < > <= >=`, `&& ||`, `@`, `:=`, `|>`, `@@`, `land lor lxor lsl lsr asr`,
+and with one argument `!`, `lnot`, `~-` and `~-.`. Write `( * )` with spaces:
 `(*` opens a comment. `EV:op_fold`, `EV:op_float`, `EV:op_compare`,
 `EV:op_bool`, `EV:op_bits`, `EV:op_append`, `EV:op_apply`. Given all its
 arguments it is the operator itself and costs nothing extra
@@ -927,8 +969,8 @@ arguments it is the operator itself and costs nothing extra
 that one, evaluated once (`EV:op_partial`, `EV:op_once`). As a value it is
 a lambda like any other (`C:operator of the wrong type`,
 `C:operator given a wrong argument`, `C:operator given too many arguments`).
-`( ! )`, `( := )` and `( :: )` do not exist, since a ref is not a value, and
-a program cannot define operators. *Unpinned.*
+`( ! )` and `( := )`: `MU:t_operators`. `( :: )` does not exist, as in
+OCaml, and a program cannot define operators. *Unpinned.*
 
 ## 15. Regions
 
@@ -945,14 +987,18 @@ sequential regions), `ST:S1`, `ST:S2`, `ST2:U5` (three nested levels).
   lambda or local function (all are lifted into helper functions):
   `P-rej:region_public_entry_only`, `P-rej:region_in_for_body`;
 - at most 4 nested levels: `P-rej:region_nesting_limit`;
-- the result may not be an ADT, tuple, record, closure or a list of
+- the result may not be a ref, array, ADT, tuple, record, closure or a list of
   anything but `int`: `P-rej:region_adt_return`,
   `P-rej:region_list_walker_int_only`;
 - code run inside a region, in its body or in a function it calls, may not
-  store a heap value (list, array, tuple, record, ADT, closure) into a ref
-  or an array element that may outlive the region, since the cell is freed
-  when the region ends. Refs and arrays made inside the region are fine:
-  `AR:t_region`, `C:list kept past its region by a ref`,
+  store a heap value (list, array, ref, tuple, record, ADT, closure) into a
+  ref, an array element or a mutable field that may outlive the region,
+  since the cell is freed when the region ends. Those made inside the
+  region are fine: `AR:t_region`, `MU:t_region`,
+  `C:region stores in a mutable field`, `C:region stores a ref in a ref`,
+  `C:region stores an array literal`, `C:region stores a matrix row`,
+  `C:region stores through an alias`, `C:region stores through a parameter`,
+  `C:list kept past its region by a ref`,
   `C:list kept past its region by a callee`, `GT:t_array_region`. Loops,
   local functions, annotations and generic records make no difference:
   `C:region stores in a loop`, `C:region stores through an annotation`,
@@ -1025,7 +1071,7 @@ text. Under `MCAML_NESTED_FILES=1` helper files move into folders
 | `param_0`, `param_1`, … | arguments; the caller sets them before `function mcaml:<f>`, the callee copies them to locals on entry | `MR` (checker sets `param_N`), `ST:S8` |
 | `$ret` | return value, written on exit by every function returning a non-`unit` value; after a `unit` function it is unspecified (see D10) | every checker reads `$ret` |
 | `$r0`, `$r1`, … | register-allocated locals, one pool shared by all functions | `U:test_codegen_helpers/*` |
-| `$ref_<name>_<N>` | user refs (§9) and compiler loop carriers (`$ref_sr_…`) | `P-abi:` ref slot |
+| `$ref_<name>_<N>` | refs in a fixed place (§9.4) and compiler loop carriers (`$ref_sr_…`) | `P-abi:` ref slot |
 | `$tick_iters_<f>` | per-loop tick budget counter (§20.1) | `MR` |
 | `$arr_result`, `$arr_set_val` | scratch for macro array getters/setters | `S:t24_arr_dyn_get`, `S:t26_arr_dyn_set` |
 | `$objpool_next` | heap bump pointer | `tools/sim_check_phase_d.py`/`_e.py` (`$objpool_next = 0` after a run) |
@@ -1034,17 +1080,19 @@ text. Under `MCAML_NESTED_FILES=1` helper files move into folders
 
 19.2. **Values.** Every value is one int: `int`/`bool`/`float` as
 above, `unit` as 0, and every heap value (list, tuple, record, ADT,
-closure, `t array`) as a **handle** — an index into a storage list. `[]`
+closure, array, ref) as a **handle** — an index into a storage list. `[]`
 is the handle −1: `P:sp20_nil_handle`. Heap cells are compounds in
 `mcaml:objpool cells` (`{tag:…, h:…, t:…}` for cons, `{tag:…, f0:…, …}`
-for ADTs/tuples/records, `{a:[…]}` for an array); constructor tags are decl-order indices.
+for ADTs/tuples/records, `{tag:0, f0:…}` for a ref, `{a:[…]}` for an array); constructor tags are decl-order indices.
 *Cell layout unpinned beyond the nil sentinel.*
 
 19.3. **Storage.**
-- `mcaml:heap <aid>` — static arrays (`arr3`, …) and globals
+- `mcaml:heap <aid>` — arrays in a fixed place (`arr3`, …) and globals
   (`__g_<name>`): `U:test_codegen_helpers/"primitive builders"`,
   `P-abi:` global val check, `GR`.
-- `mcaml:objpool cells` — the heap.
+- `mcaml:objpool cells` — the heap. Top-level arrays used as values are its
+  first cells, in source order.
+- `mcaml:rt lits` — what those cells hold between runs.
 - `mcaml:stk frames` — call frames (§19.4).
 - `mcaml:tmp args` — macro arguments (`args.idx`) for dynamic indexing.
 - `mcaml:tmp cell` — a copy of the heap cell being read; valid only until
@@ -1067,7 +1115,8 @@ itself, to another function or through a closure, push no frame: they are
 top-level function that no other function calls (after inlining).
 When the program uses the dynamic heap anywhere, every public entry
 empties `mcaml:objpool` (and zeroes its bump
-pointer) before returning, so a heap handle returned to chat is
+pointer) before returning, except for the top-level arrays that live there
+(§13.4), which it puts back as they are, so a heap handle returned to chat is
 dangling: entry points should return primitives. The `$objpool_next = 0` post-run assertion in
 `tools/sim_check_phase_d.py` and `tools/sim_check_phase_e.py`.
 
@@ -1088,7 +1137,7 @@ the top-level statements, §1.6; when present), to
   with `$`), but `cmd!` text can. `$ref_` slots are touched only by the
   user's own ref operations (§9.4).
 - Storage namespace `mcaml:` and every runtime helper file name
-  (`cons_head`, `obj_tag`, `obj_f<k>`, `obj_cell`, `apply`,
+  (`cons_head`, `obj_tag`, `obj_f<k>`, `obj_set_f<k>`, `obj_cell`, `apply`,
   `apply_jump`, `apply_dispatch_<k>`,
   `<aid>_get`/`_set`, `__globals_init`, `__fail`, `__abort`, `__assert<N>`,
   `region_*`, `<f>_call<N>`,
@@ -1163,10 +1212,7 @@ behaviour looks unintended. None was changed by this document.
   to `scoreboard players set … 3000000000`, which vanilla refuses to
   parse, so the whole function fails to load. Float literals are
   checked (§16.2).
-- **D2. Float matrix literals are rejected** ("Array elements must all
-  be int or all be arrays of int…") although `mat[float, M, N]` is a
-  type and README's type table says nested literals promote to `mat`.
-  Only int rows promote (`typing_infer.ml`, `Array` arm).
+- **D2.** *(Closed: float matrix literals work, `MU:t_float_matrix`.)*
 - **D3. README feature list** says first-class functions are
   "uncurried, no partial application"; explicit partial application
   exists (§14.4) and the same README documents it further down.
