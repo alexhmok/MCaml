@@ -279,8 +279,7 @@ A tuple needs no parentheses after the `=` of a `let`, after `match`, and
 in the pattern of a `let` or an arm (`EV:let_tuple`, `EV:match_tuple`).
 Elsewhere it does; OCaml asks for them nowhere.
 
-3.1. **Precedence**, loosest to tightest: `;` < match arm / lambda body
-< `|` < `let`/`if` bodies < `:= <-` (right) < `||` < `&&` <
+3.1. **Precedence**, loosest to tightest: `;` < `if` bodies < `:= <-` (right) < `||` < `&&` <
 `= <> != < > <= >= |>` (left) < `@ @@` (right) < `::` (right) < `+ - +. -.`
 (left) < `* / % mod *. /. land lor lxor` (left) < `lsl lsr asr` (right) <
 prefix `-` < calls `f x`, `ref x`, `lnot x`, `assert x` < postfix `.( )` and `.` <
@@ -328,8 +327,13 @@ direct call (`EV:same code`).
 
 3.4. **Match arms and lambda bodies extend as far as possible**: a
 nested `match` takes every following `| arm`, so parenthesize an inner
-match (as in `D:d23_tuple_in_ctor`). A lambda body is an `expr`, so a
-trailing `; e` sequences outside the lambda. *Unpinned.*
+match (as in `D:d23_tuple_in_ctor`). They also take every following `; e`,
+as a `let` body does: `| n -> f n; n + 1` runs both in that arm, and
+`fun () -> r := 1; !r` returns `!r` (`EV:semi_arm`, `EV:semi_when`,
+`EV:semi_fun`, `EV:semi_function`). An `if` branch does not
+(`EV:semi_if`). So lambdas in a list or array need parentheses:
+`[(fun x -> x); (fun x -> x + 1)]`; without them it is one lambda, as in
+OCaml.
 
 `fun`, `function`, `match`, `let` and `if` need no parentheses as the
 right operand of any operator: `x |> fun v -> …`, `1 + match x with …`,
@@ -1189,7 +1193,6 @@ Rules above that no test pins (candidates for future tests):
 
 - Function signatures naming later-declared types (§1.3).
 - Integer literal range (§2.3, D1).
-- Greedy nested `match`/lambda bodies (§3.4).
 - Builtin arity diagnostics (§5.7).
 - Tail calls to other functions use stack depth (§6.6).
 - `head`/`tail` of `[]` (§13.3).

@@ -644,21 +644,12 @@ expr:
   | REGION LPAREN FUN LPAREN RPAREN ARROW body = seq_expr RPAREN { at $startpos (Region (ref TUnit, body)) }
 
   /* Phase F: lambda expression. Mirrors Fun's own production exactly,
-     sharing `params`. Body sits at `expr` (not seq_expr), same reason match_arm's
-     body does: a trailing "; e2" after the lambda sequences with
-     whatever follows instead of being swallowed into the body.
+     sharing `params`. The body is a seq_expr, as in OCaml: a `; e2` after it
+     belongs to the lambda. So does everything a match arm's body can reach.
      Region's own literal REGION LPAREN FUN LPAREN RPAREN ARROW ...
      production above is a fully separate token sequence that never
-     builds through `expr`, so this rule cannot interact with it.
-     %prec BELOW_BAR is required here for the same reason match_arm
-     carries it: ARROW has no declared precedence, so without this the
-     reduce action of THIS rule is unresolved against a shift of any
-     following operator token (PLUS, CONS, ...) - menhir silently
-     defaults to shift, producing 18 shift/reduce conflicts. Pinning
-     the reduce action below every operator's precedence makes the
-     body extend greedily and removes every conflict (confirmed by
-     re-running menhir after adding this). */
-  | FUN params = params ARROW body = expr %prec BELOW_BAR
+     builds through `expr`, so this rule cannot interact with it. */
+  | FUN params = params ARROW body = seq_expr
     { let (ps, body) = func params body in at $startpos (Lambda (ps, body)) }
 
   | MATCH e = seq_expr WITH opt_bar arms = match_arms { at $startpos (Match(e, arms)) }
@@ -682,13 +673,10 @@ match_arms:
   | a = match_arm BAR rest = match_arms { a :: rest }
 
 match_arm:
-  /* %prec BELOW_BAR sinks this rule below every operator token, so an
-     arm body extends greedily: `p -> e * 2` keeps `* 2` in the body
-     (shift) instead of reducing the arm and making the whole match the
-     left operand. Same resolution gives trailing `| arm`s to the
-     innermost match. */
-  | p = full_pattern ARROW body = expr %prec BELOW_BAR { (p, body) }
-  | p = full_pattern WHEN g = expr ARROW body = expr %prec BELOW_BAR { (p, When(g, body)) }
+  /* The body is a seq_expr, as in OCaml: it takes every following `; e`,
+     and trailing `| arm`s go to the innermost match. */
+  | p = full_pattern ARROW body = seq_expr { (p, body) }
+  | p = full_pattern WHEN g = expr ARROW body = seq_expr { (p, When(g, body)) }
 
 /* D6: `::` in pattern position. A layered grammar (atom / cons chain)
    gives right associativity without touching the expr-level %right CONS

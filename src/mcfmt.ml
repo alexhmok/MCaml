@@ -915,7 +915,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         | None -> None in
       let bst = or_else bst (start_of cx body) in
       let sep = brk cx line bst in
-      let db = pp cx (sub ?start:bst p_open c.fol) body in
+      let db = pp cx (sub ?start:bst p_seq c.fol) body in
       group
         (text ("fun " ^ String.concat " " ps ^ " ->")
          ^^ nest 2 (sep ^^ db))
@@ -1037,7 +1037,7 @@ and arms_doc cx c w arms =
             | None -> None in
           let bst = or_else bst (start_of cx body) in
           let bsep = brk cx line bst in
-          let db = pp cx (sub ?start:bst p_open (if last then c.fol else FBar)) body in
+          let db = pp cx (sub ?start:bst p_seq (if last then c.fol else FBar)) body in
           sep ^^ group (head ^^ nest 4 (bsep ^^ db)))
         (List.combine arms arm_starts)
     in
