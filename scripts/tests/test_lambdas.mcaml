@@ -10,24 +10,24 @@
    by the harness via an inline source probe, not here — this file must
    compile and run cleanly end to end. *)
 
-fun apply_twice(f: int -> int, x: int) : int =
-  f(f(x))
+let apply_twice (f : int -> int) (x : int) : int =
+  f (f x)
 
-fun add_k(k: int, f: int -> int, x: int) : int =
-  f(x) + k
+let add_k (k : int) (f : int -> int) (x : int) : int =
+  f x + k
 
-fun test_same_function() : int =
-  let f = fun (y: int) -> y + 1 in
-  f(3)
+let test_same_function () : int =
+  let f = fun (y : int) -> y + 1 in
+  f 3
 
-fun test_captures() : int =
+let test_captures () : int =
   let k = 10 in
-  let f = fun (y: int) -> y + k in
-  f(3)
+  let f = fun (y : int) -> y + k in
+  f 3
 
-fun test_cross_function() : int =
-  apply_twice(fun (y: int) -> y + 1, 5)
+let test_cross_function () : int =
+  apply_twice (fun (y : int) -> y + 1) 5
 
-fun test_cross_function_captures() : int =
+let test_cross_function_captures () : int =
   let cap = 100 in
-  add_k(7, fun (y: int) -> y + cap, 3)
+  add_k 7 (fun (y : int) -> y + cap) 3

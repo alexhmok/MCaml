@@ -298,13 +298,13 @@ def main() -> int:
         src = os.path.join(work, "ntc.mcaml")
         with open(src, "w") as fh:
             fh.write("""\
-fun ntc(n: int, acc: int, flag: bool): int =
+let rec ntc (n : int) (acc : int) (flag : bool) : int =
   if n <= 0 then
     acc + 0
   else
-    let next = if n % 2 = 0 then (fun (m: int) -> ntc(m, acc + n, false))
-               else (fun (m: int) -> ntc(m, acc - 1, true)) in
-    let z = if flag then next(n - 1) + n else 4 in
+    let next = if n % 2 = 0 then (fun (m : int) -> ntc m (acc + n) false)
+               else (fun (m : int) -> ntc m (acc - 1) true) in
+    let z = if flag then next (n - 1) + n else 4 in
     if flag then z * 2 else z
 """)
         compile_(src, cl)

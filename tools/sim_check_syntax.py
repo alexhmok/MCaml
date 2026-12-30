@@ -4,7 +4,7 @@
 aliases, option, `@`, bitwise operators, local functions and mutually
 recursive types.
 
-Every `fun t_NAME(): .. (* N *)` in the source must return N. The bitwise
+Every `let t_NAME () : .. (* N *)` in the source must return N. The bitwise
 functions are compared with Python on edge values and random operands.
 
     ./mcaml -o build_syntax < scripts/tests/test_syntax.mcaml
@@ -78,8 +78,8 @@ def main() -> int:
 
     with open(SOURCE, encoding="utf-8") as f:
         text = f.read()
-    wanted = re.findall(r"^fun (t_\w+)\(\)[^\n]*?\(\* (-?\d+) \*\)$", text, re.M)
-    declared = re.findall(r"^fun (t_\w+)\(", text, re.M)
+    wanted = re.findall(r"^let (t_\w+) \(\)[^\n]*?\(\* (-?\d+) \*\)$", text, re.M)
+    declared = re.findall(r"^let (t_\w+)", text, re.M)
     assert [n for n, _ in wanted] == declared, "an entry has no expected value"
     for name, want in wanted:
         check(name, call(name), int(want))

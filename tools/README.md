@@ -69,7 +69,7 @@ parameters and the return value:
 | `param_N` | `vars`    | Nth scalar argument                 |
 | `$ret`    | `vars`    | scalar return value                 |
 
-To call `fun add(a: int, b: int): int = a + b` with `a=7`, `b=5`:
+To call `let add (a : int) (b : int) : int = a + b` with `a=7`, `b=5`:
 
 ```
 /scoreboard players set param_0 vars 7
@@ -117,19 +117,19 @@ for v1.
 ## REPL
 
 `python3 tools/repl.py [--include lib/math.mcaml]` evaluates MCaml
-expressions without leaving the terminal: definitions (`fun`, `val`,
-`type`, `include`) accumulate, every other input is compiled as the body
+expressions without leaving the terminal: definitions (`let`, `type`,
+`include`) accumulate, every other input is compiled as the body
 of a temporary entry function and run in `sim/sim.py`.
 
 ```
-mcaml> fun sq(x: int): int = x * x
-defined fun sq
-mcaml> sq(7) + 1
+mcaml> let sq (x : int) : int = x * x
+defined sq
+mcaml> sq 7 + 1
 - : int = 50
-mcaml> cmd! "say hi"; sq(3) > 5
+mcaml> cmd! "say hi"; sq 3 > 5
 [say] hi
 - : bool = true
-mcaml> sq(true)
+mcaml> sq true
 <input 4>:1:1: Type Error: App sq: arg type mismatch (cannot unify bool with int)
 ```
 

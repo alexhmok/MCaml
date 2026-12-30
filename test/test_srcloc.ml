@@ -18,7 +18,7 @@ let body_of = function
   | _ -> Alcotest.fail "expected exactly one fun"
 
 let check_binop_points_at_operator () =
-  match body_of (parse "fun f (x: int) : int =\n  x + 1\n") with
+  match body_of (parse "let f (x : int) : int =\n  x + 1\n") with
   | Loc (l, BinOp (Add, Var "x", Int 1)) ->
       Alcotest.(check string) "BinOp located at its operator" "2:5"
         (loc_str (Some l))
@@ -27,16 +27,16 @@ let check_binop_points_at_operator () =
 let check_atoms_unwrapped () =
   (* Shape matches on atom children (Var / Int / ...) across the
      pipeline rely on atoms never being wrapped. *)
-  match body_of (parse "fun f (x: int) : int = g(x, 3)\n") with
-  | Loc (_, App ("g", [ Var "x"; Int 3 ])) -> ()
+  match body_of (parse "let f (x : int) : int = g x 3\n") with
+  | Loc (_, Apply (Var "g", [ Var "x"; Int 3 ])) -> ()
   | _ -> Alcotest.fail "App args should be bare atoms"
 
 let check_string_start () =
   (* A multi-line string literal: the Command is located at its opening
      quote's line, and the next expression's line accounts for the
      newline inside the literal. *)
-  match body_of (parse "fun f () : int =\n  let c = cmd! \"a\nb\" in\n  g(1)\n") with
-  | Loc (_, Let ("c", Loc (_, Command _), (Loc (l, App ("g", _))))) ->
+  match body_of (parse "let f () : int =\n  let c = cmd! \"a\nb\" in\n  g 1\n") with
+  | Loc (_, Let ("c", Loc (_, Command _), (Loc (l, Apply (Var "g", _))))) ->
       Alcotest.(check string) "line after a multi-line string" "4:3"
         (loc_str (Some l))
   | _ -> Alcotest.fail "unexpected shape"

@@ -37,6 +37,10 @@ names first (file paths, `function mcaml:` references and the stdout
 checks that the nested layout changes nothing but file names; a nested
 build with a dangling reference or a flat-name clash counts as a mismatch.
 
+--base-sources gives the baseline compiler BASE's own version of each
+program: for a change that rewrites the sources with the language (the
+move to OCaml's call syntax), where neither compiler reads the other's.
+
 Exit 0 iff 0 mismatches.
 Run `dune build` first so the current binary is up to date.
 """
@@ -110,6 +114,7 @@ def main() -> int:
     ap.add_argument("--new-env", action="append", default=[])
     ap.add_argument("--strip-comments", action="store_true")
     ap.add_argument("--unnest", action="store_true")
+    ap.add_argument("--base-sources", action="store_true")
     args = ap.parse_args()
     env = dict(os.environ)
     for kv in args.env:
@@ -129,15 +134,29 @@ def main() -> int:
     try:
         base = build_baseline(args.base, workdir)
         n = ok = bad = comments = 0
+
+        def old(rel, current):
+            if not args.base_sources:
+                return current
+            r = subprocess.run(["git", "-C", REPO, "show", f"{args.base}:{rel}"],
+                               capture_output=True)
+            return r.stdout if r.returncode == 0 else None
+
+        base_math = old("lib/math.mcaml", math)
         for path in srcs:
             raw = open(path, "rb").read()
+            base_raw = old(os.path.relpath(path, REPO), raw)
+            if base_raw is None:                   # added since BASE
+                continue
             tag0 = os.path.relpath(path, REPO)
-            for label, src in (("alone", raw), ("+math", math + b"\n" + raw)):
+            for label, src, base_src in (
+                    ("alone", raw, base_raw),
+                    ("+math", math + b"\n" + raw, base_math + b"\n" + base_raw)):
                 for mode, extra in (("opt", {}), ("O0", {"MCAML_O0": "1"})):
                     n += 1
                     e = dict(env, **extra)
                     cwd = os.path.dirname(path)
-                    a = run(base, src, e, cwd, workdir)
+                    a = run(base, base_src, e, cwd, workdir)
                     b = run(CURRENT, src, dict(e, **new_env), cwd, workdir,
                             unnest=args.unnest)
                     if args.strip_comments:

@@ -1,4 +1,4 @@
-fun test(x: int): int =
+let test (x : int) : int =
   let y = 5 in
   if x > y then
     cmd! "say Bigger"

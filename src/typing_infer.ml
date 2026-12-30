@@ -267,6 +267,10 @@ let rec infer env e =
              unify_at env a pt (Printf.sprintf
                "App %s: argument type mismatch" (Srcloc.user_var f))) args ps;
            r
+       | other when Hashtbl.mem shown_as f ->
+           raise (Error (Printf.sprintf
+             "too many arguments: %s has type %s, which is not a function"
+             (shown f) (string_of_typ other)))
        | other ->
            raise (Error (Printf.sprintf
              "'%s' is not a function, it has type %s, so it cannot be \
@@ -318,8 +322,15 @@ let rec infer env e =
                (* Legacy prefix preserved; the unify pair is appended
                   for E8 diagnostic quality. *)
                at_expr arg (fun () -> raise (Error (Printf.sprintf
-                 "App %s: arg type mismatch (cannot unify %s with %s)"
-                 (shown f) (string_of_typ a) (string_of_typ b))))
+                 "App %s: arg type mismatch (cannot unify %s with %s)%s"
+                 (shown f) (string_of_typ a) (string_of_typ b)
+                 (match a, param_types with
+                  | TTuple ts, _ :: _ :: _
+                    when List.length ts = List.length param_types ->
+                      Printf.sprintf
+                        ": %s takes %d arguments, written `%s a b`; `(a, b)` \
+                         is one tuple" (shown f) (List.length ts) (shown f)
+                  | _ -> ""))))
            ) (List.combine args arg_types) param_types;
            type_pending f;
            ret_type
@@ -608,7 +619,7 @@ let rec infer env e =
         fs;
       infer env' e2
 
-  | Sugar _ -> raise (Error "internal error: surface syntax reached typing")
+  | Sugar _ | Apply _ -> raise (Error "internal error: surface syntax reached typing")
 
   | Nil ->
       (* E4b: 'a list — every [] mention gets a fresh element tvar,
@@ -851,7 +862,7 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
          parent's quantified tvars (e.g. a captured HOF param becomes
          'e -> 'd), moving the polymorphism onto tvars the old scheme
          does not list. Re-generalize each enclosing def that has a
-         scheme (2a review: `fun ap2 (f, x) = let g = fun (u) -> f(u)
+         scheme (2a review: `let ap2 f x = let g = fun u -> f u
          in g(x)` used at int and at bool). *)
       let rec regen n =
         match Hashtbl.find_opt lambda_parent n with

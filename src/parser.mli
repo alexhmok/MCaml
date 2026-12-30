@@ -51,6 +51,7 @@ type token =
   | LNOT
   | LET
   | LEQ
+  | LBRACK_INDEX
   | LBRACK
   | LBRACE
   | LBAR

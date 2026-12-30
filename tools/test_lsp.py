@@ -92,26 +92,26 @@ class Client:
 
 
 BROKEN = """\
-fun add(a : int, b : int) : int = a + b
+let add (a : int) (b : int) : int = a + b
 
-fun main() : int =
-  let total = add(1, true) in
+let main () : int =
+  let total = add 1 true in
   total
 """
 
 FIXED = """\
-fun add(a : int, b : int) : int = a + b
+let add (a : int) (b : int) : int = a + b
 
 type shape = Circle of int | Square of int
 
-fun area(s : shape) : int =
+let area (s : shape) : int =
   match s with
-  | Circle(r) -> r * r * 3
-  | Square(w) -> w * w
+  | Circle r -> r * r * 3
+  | Square w -> w * w
 
-fun main() : int =
-  let total = add(1, 2) in
-  let n = area(Circle(total)) in
+let main () : int =
+  let total = add 1 2 in
+  let n = area (Circle total) in
   total + n
 """
 
@@ -165,7 +165,7 @@ def check_7a(c, tmp):
     # 7a. Non-ASCII text: positions are UTF-16 code units by default.
     # The comment holds a 2-byte, a 3-byte and a 4-byte (surrogate pair)
     # character, so bytes and UTF-16 units differ by 1 + 2 + 2.
-    text = "fun f(abc : int) : int = (* \u00e9 \u2014 \U0001d11e *) abc + true\n"
+    text = "let f (abc : int) : int = (* \u00e9 \u2014 \U0001d11e *) abc + true\n"
     uri = "file://" + os.path.join(tmp, "utf.mcaml")
     d = open_doc(c, uri, text)
     plus = text.index("+")
@@ -184,7 +184,7 @@ def check_7a(c, tmp):
     r = c.request("textDocument/definition", {"textDocument": {"uri": uri},
                   "position": {"line": 0, "character": u16}})
     res = r.get("result")
-    check(res is not None and res["range"]["start"]["character"] == 6,
+    check(res is not None and res["range"]["start"]["character"] == 7,
           f"definition from a UTF-16 column (got {res})")
 
 
@@ -192,7 +192,7 @@ def check_7b(c, tmp):
     # 7b. A lexer error on a multibyte character stays valid UTF-8
     # (recv's json.loads would raise on invalid UTF-8).
     uri_e = "file://" + os.path.join(tmp, "lexerr.mcaml")
-    d = open_doc(c, uri_e, "fun main() : int = \u00e9\n")
+    d = open_doc(c, uri_e, "let main () : int = \u00e9\n")
     check(len(d) == 1 and "Lexer" in d[0]["message"]
           and "\ufffd" in d[0]["message"],
           f"lexer error message is sanitized UTF-8 (got {d})")
@@ -200,8 +200,8 @@ def check_7b(c, tmp):
 
 def check_7c(c, tmp):
     uri = "file://" + os.path.join(tmp, "utf.mcaml")
-    open_doc(c, uri, "fun f(abc : int) : int = abc\n")
-    u16 = 25
+    open_doc(c, uri, "let f (abc : int) : int = abc\n")
+    u16 = 26
     # 7c. Malformed input: answered with JSON-RPC errors, server survives.
     def bad(data, code, what):
         c.raw(data)
@@ -237,17 +237,17 @@ def check_7d(c, tmp):
     # 7d. Reset between analyses: a name defined only in a previously
     # analyzed document is unbound here.
     open_doc(c, "file://" + os.path.join(tmp, "defs.mcaml"),
-             "fun only_in_defs() : int = 1\n")
+             "let only_in_defs () : int = 1\n")
     d = open_doc(c, "file://" + os.path.join(tmp, "uses.mcaml"),
-                 "fun main() : int = only_in_defs()\n")
+                 "let main () : int = only_in_defs ()\n")
     check(len(d) == 1 and "unbound" in d[0]["message"],
           f"function from another document is unbound (got {d})")
     # a global val: build_sigs does not clear global_vals, so this one
     # needs Typing.reset (and Knormal.reset for its storage binding)
     open_doc(c, "file://" + os.path.join(tmp, "vals.mcaml"),
-             "val only_in_vals = [| 1; 2 |]\nfun g() : int = 0\n")
+             "let only_in_vals = [| 1; 2 |]\nlet g () : int = 0\n")
     d = open_doc(c, "file://" + os.path.join(tmp, "usev.mcaml"),
-                 "fun main() : int = only_in_vals[0]\n")
+                 "let main () : int = only_in_vals[0]\n")
     check(len(d) == 1 and "Undefined variable" in d[0]["message"],
           f"val from another document is unbound (got {d})")
 
@@ -255,22 +255,22 @@ def check_7d(c, tmp):
 def check_7e(c, tmp):
     # 7e. Errors main.ml raises after typing: Q16.16 global range
     # (Global_vals) and knormal rejections.
-    text = "val lut = [| 40000.0 |]\nfun main() : int = 0\n"
+    text = "let lut = [| 40000.0 |]\nlet main () : int = 0\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "q16.mcaml"), text)
     check(len(d) == 1 and "Q16.16" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 0, "character": 4},
           f"Q16.16 range error at the val name (got {d})")
-    text = "fun main() : int =\n  let r = ref 1 in\n  let s = r in\n  !s\n"
+    text = "let main () : int =\n  let r = ref 1 in\n  let s = r in\n  !s\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kref.mcaml"), text)
     check(len(d) == 1 and "is not bound by `let s = ref" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 3, "character": 3},
           f"knormal deref error located (got {d})")
-    text = "fun main() : int =\n  [| 1; 2 |][0]\n"
+    text = "let main () : int =\n  [| 1; 2 |][0]\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kidx.mcaml"), text)
     check(len(d) == 1 and "only a named array can be indexed" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 1, "character": 2},
           f"knormal index error located (got {d})")
-    text = "fun main() : int =\n  let unused = 1 in\n  2\n"
+    text = "let main () : int =\n  let unused = 1 in\n  2\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "warn.mcaml"), text)
     check(len(d) == 1 and "is never used" in d[0]["message"]
           and d[0]["severity"] == 2
@@ -287,7 +287,7 @@ def check_7f(c, tmp):
         "general": {"positionEncodings": ["utf-8", "utf-16"]}}})
     check(r["result"]["capabilities"].get("positionEncoding") == "utf-8",
           f"utf-8 position encoding negotiated (got {r['result']})")
-    text = "fun f(abc : int) : int = (* \u00e9 \u2014 \U0001d11e *) abc + true\n"
+    text = "let f (abc : int) : int = (* \u00e9 \u2014 \U0001d11e *) abc + true\n"
     d = open_doc(c2, uri, text)
     check(len(d) == 1 and d[0]["range"]["start"]["character"]
           == len(text[:text.index("+")].encode()),
@@ -306,9 +306,9 @@ def check_7g(c, tmp):
     d = os.path.join(tmp, "dir with space \u00e9")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "lib#1.mcaml"), "w") as f:
-        f.write("fun twice(x : int) : int = x * 2\n")
+        f.write("let twice (x : int) : int = x * 2\n")
     uri = "file://" + quote(os.path.join(d, "main.mcaml"))
-    text = 'include "lib#1.mcaml"\nfun go() : int = twice(3)\n'
+    text = 'include "lib#1.mcaml"\nlet go () : int = twice 3\n'
     diags = open_doc(c, uri, text)
     check(diags == [], f"include next to a percent-encoded URI (got {diags})")
     r = c.request("textDocument/definition", at(uri, text, "twice"))
@@ -371,10 +371,10 @@ def main():
     d = c.diagnostics(uri)
     check(len(d) == 1, f"broken doc has one diagnostic (got {d})")
     if d:
-        line, ch = pos(BROKEN, "add(1, true)")
+        line, ch = pos(BROKEN, "add 1 true")
         st = d[0]["range"]["start"]
         check((st["line"], st["character"]) == (line, ch),
-              f"diagnostic at the call add(1, true) {line}:{ch} (got {st})")
+              f"diagnostic at the call add 1 true {line}:{ch} (got {st})")
         check("Type Error" in d[0]["message"],
               f"diagnostic is a type error (got {d[0]['message']!r})")
         check(d[0]["severity"] == 1, "diagnostic severity is Error")
@@ -387,8 +387,8 @@ def main():
     check(d == [], f"fixed doc has no diagnostics (got {d})")
 
     # 3. hover.
-    h = hover_text(c, uri, FIXED, "add(1, 2)")
-    check(h is not None and "add : (int, int) -> int" in h,
+    h = hover_text(c, uri, FIXED, "add 1 2")
+    check(h is not None and "add : int -> int -> int" in h,
           f"hover on top-level fun add (got {h!r})")
     h = hover_text(c, uri, FIXED, "total", nth=0)
     check(h is not None and "total : int" in h,
@@ -412,18 +412,18 @@ def main():
     got = definition(c, uri, FIXED, "+ n", offset=2)
     check(got == pos(FIXED, "n = area"), f"definition of n (got {got})")
     got = definition(c, uri, FIXED, "w * w", offset=4)
-    check(got == pos(FIXED, "w)"), f"definition of pattern var w (got {got})")
-    got = definition(c, uri, FIXED, "area(Circle")
-    check(got == pos(FIXED, "area(s"), f"definition of fun area (got {got})")
+    check(got == pos(FIXED, "w ->"), f"definition of pattern var w (got {got})")
+    got = definition(c, uri, FIXED, "area (Circle")
+    check(got == pos(FIXED, "area (s"), f"definition of fun area (got {got})")
     got = definition(c, uri, FIXED, "a + b")
     check(got == pos(FIXED, "a : int"), f"definition of param a (got {got})")
 
     # 4b. local functions, or-/as-patterns, guards, type groups.
     text3 = ("type t = A of u and u = B | C of t\n"
-             "fun f(x : int) : int =\n"
+             "let f (x : int) : int =\n"
              "  let k = 2 in\n"
-             "  let rec go(i, acc) = if i = 0 then acc else go(i - 1, acc + k) in\n"
-             "  match (go(x, 0), 1) with\n"
+             "  let rec go i acc = if i = 0 then acc else go (i - 1) (acc + k) in\n"
+             "  match (go x 0, 1) with\n"
              "  | (1, y) | (y, 1) when y > 0 -> y\n"
              "  | (_, _) as whole -> (match whole with (a, _) -> a)\n")
     uri3 = "file://" + os.path.join(tmp, "syntax.mcaml")
@@ -431,29 +431,29 @@ def main():
         "uri": uri3, "languageId": "mcaml", "version": 1, "text": text3}})
     d = c.diagnostics(uri3)
     check(d == [], f"new syntax has no diagnostics (got {d})")
-    h = hover_text(c, uri3, text3, "go(x")
-    check(h is not None and "go : (int, int) -> int" in h,
+    h = hover_text(c, uri3, text3, "go x")
+    check(h is not None and "go : int -> int -> int" in h,
           f"hover on local function go, without its captures (got {h!r})")
     h = hover_text(c, uri3, text3, "whole with")
     check(h is not None and "int * int" in h, f"hover on as-name (got {h!r})")
-    got = definition(c, uri3, text3, "go(i - 1")
-    check(got == pos(text3, "go(i, acc)"), f"definition of go (got {got})")
+    got = definition(c, uri3, text3, "go (i - 1")
+    check(got == pos(text3, "go i acc"), f"definition of go (got {got})")
     got = definition(c, uri3, text3, "y > 0")
     check(got == pos(text3, "y) |"), f"definition of or-pattern y (got {got})")
 
     # 5. a second document: include resolved next to it; parse error.
     with open(os.path.join(tmp, "lib.mcaml"), "w") as f:
-        f.write("fun twice(x : int) : int = x * 2\n")
+        f.write("let twice (x : int) : int = x * 2\n")
     path2 = os.path.join(tmp, "user.mcaml")
     uri2 = "file://" + path2
-    text2 = 'include "lib.mcaml"\nfun go() : int = twice(3) +\n'
+    text2 = 'include "lib.mcaml"\nlet go () : int = twice 3 +\n'
     c.notify("textDocument/didOpen", {"textDocument": {
         "uri": uri2, "languageId": "mcaml", "version": 1, "text": text2}})
     d = c.diagnostics(uri2)
     check(len(d) == 1 and "Parser Error" in d[0]["message"]
           and d[0]["range"]["start"]["line"] == 2,
           f"parse error at end of user.mcaml (got {d})")
-    text2 = 'include "lib.mcaml"\nfun go() : int = twice(3) + 1\n'
+    text2 = 'include "lib.mcaml"\nlet go () : int = twice 3 + 1\n'
     c.notify("textDocument/didChange", {
         "textDocument": {"uri": uri2, "version": 2},
         "contentChanges": [{"text": text2}]})

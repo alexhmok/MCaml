@@ -43,37 +43,37 @@ let check_parse () =
   some "embedded quote" None (Source_include.parse_directive "include \"a\"b\"")
 
 let check_passthrough () =
-  let src = "fun f(x: int): int = x + 1\nfun main(): int = f(2)\n" in
+  let src = "let f (x : int) : int = x + 1\nlet main () : int = f 2\n" in
   Alcotest.(check string) "no directive: identity" src (Source_include.expand src)
 
 let check_splice () =
   with_temp_dir (fun dir ->
-    let _ = write_file dir "lib.mcaml" "fun inc(x: int): int = x + 1\n" in
-    let src = "include \"lib.mcaml\"\nfun main(): int = inc(41)\n" in
+    let _ = write_file dir "lib.mcaml" "let inc (x : int) : int = x + 1\n" in
+    let src = "include \"lib.mcaml\"\nlet main () : int = inc 41\n" in
     let out = Source_include.expand ~dir src in
     Alcotest.(check bool) "library body spliced in"
-      true (contains out "fun inc" && contains out "fun main"))
+      true (contains out "let inc" && contains out "let main"))
 
 let check_nested_and_relative () =
   with_temp_dir (fun dir ->
     let sub = Filename.concat dir "sub" in
     Sys.mkdir sub 0o755;
-    let _ = write_file sub "inner.mcaml" "fun inner(): int = 7\n" in
+    let _ = write_file sub "inner.mcaml" "let inner () : int = 7\n" in
     (* outer includes inner by a path relative to OUTER's own dir *)
     let _ = write_file dir "outer.mcaml"
-      "include \"sub/inner.mcaml\"\nfun outer(): int = inner()\n" in
+      "include \"sub/inner.mcaml\"\nlet outer () : int = inner ()\n" in
     let out = Source_include.expand ~dir "include \"outer.mcaml\"\n" in
     Alcotest.(check bool) "nested include resolved relative to includer"
-      true (contains out "fun inner" && contains out "fun outer"))
+      true (contains out "let inner" && contains out "let outer"))
 
 let check_once_and_cycle () =
   with_temp_dir (fun dir ->
     (* a includes b, b includes a: must terminate, each spliced once *)
-    let _ = write_file dir "a.mcaml" "include \"b.mcaml\"\nfun fa(): int = 1\n" in
-    let _ = write_file dir "b.mcaml" "include \"a.mcaml\"\nfun fb(): int = 2\n" in
+    let _ = write_file dir "a.mcaml" "include \"b.mcaml\"\nlet fa () : int = 1\n" in
+    let _ = write_file dir "b.mcaml" "include \"a.mcaml\"\nlet fb () : int = 2\n" in
     let out = Source_include.expand ~dir "include \"a.mcaml\"\ninclude \"a.mcaml\"\n" in
-    Alcotest.(check int) "a spliced exactly once" 1 (count_occurrences out "fun fa");
-    Alcotest.(check int) "b spliced exactly once" 1 (count_occurrences out "fun fb"))
+    Alcotest.(check int) "a spliced exactly once" 1 (count_occurrences out "let fa");
+    Alcotest.(check int) "b spliced exactly once" 1 (count_occurrences out "let fb"))
 
 let check_missing () =
   Alcotest.check_raises "missing file raises Failure"

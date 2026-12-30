@@ -110,6 +110,7 @@ let rec s_expr (ind : int) (e : expr) : string =
       Printf.sprintf "LetFun(%s[%s],\n%s)" (if recursive then "rec " else "")
         (String.concat "; " (List.map (fun (n, _, _, _) -> n) fs))
         (children (List.map (fun (_, _, _, b) -> b) fs @ [b]))
+  | Apply _ -> "Apply(...)"
   | Sugar _ -> "Sugar(...)"   (* gone after stage 1b *)
   | Loc (_, e) -> s_expr ind e   (* locations are diagnostics-only; print through *)
 
