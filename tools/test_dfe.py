@@ -467,7 +467,7 @@ def fixed_cases(tmp):
     # owner's globals dropped: it is rejected.
     bypass = b"""let tbl = [|10;20;30;40|]
 let g (i : int) : int =
-  let a = tbl[i] in let b = tbl[i+1] in let c = a + b in
+  let a = tbl.(i) in let b = tbl.(i+1) in let c = a + b in
   let d = c * a in let e = d - b in let h = e * c in
   h + a + b + c + d + e
 let f (x : int) : int = cmd! "function mcaml:g__cont1"; 3
@@ -489,7 +489,7 @@ let f (x : int) : int = cmd! "function mcaml:g__cont1"; 3
     # Top-level statements run at load, so they stay with any entry set.
     d = os.path.join(tmp, "stmt")
     rc, err = build(b"let log = [| 0 |]\nlet rec h x = if x < 1 then 0 else 2 + h (x - 1)\n"
-                    b"let f x = x + 1\nlet g x = x\nlet () = log[0] := h 3\n", d, ["-e", "f"])
+                    b"let f x = x + 1\nlet g x = x\nlet () = log.(0) <- h 3\n", d, ["-e", "f"])
     files = read_files(d) if rc == 0 else {}
     if (rc != 0 or not {"f", "h", "__main", "__globals_init"} <= set(files)
             or "g" in files or dangling(files)):

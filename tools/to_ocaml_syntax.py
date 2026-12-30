@@ -9,7 +9,8 @@ Only the tokens that change are edited, so comments, layout and line
 numbers stay. .py and .ml files are converted inside their string
 literals, .md files inside ```ocaml fences. Run it once per file: old
 `f (a, b)` was two arguments and becomes `f a b`, but in the new syntax
-it is one tuple.
+it is one tuple. Array indexing is left as it is: `a[i]` is now written
+`a.(i)`, and `a[i] := v` is `a.(i) <- v`.
 
 What changes:
     fun f(x: int, y) = e        let f (x : int) y = e     (rec if used)

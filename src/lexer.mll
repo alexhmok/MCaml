@@ -78,7 +78,7 @@ rule token = parse
   | "arr"    { T_ARR }
   | "mat"    { T_MAT }
   | "list"   { T_LIST }
-  | "darr"   { T_DARR }
+  | "array"  { T_ARRAY }
   | "region" { REGION }
   | "type"   { TYPE }
   | "match"  { MATCH }
@@ -103,6 +103,7 @@ rule token = parse
   | "mod"    { MOD }
   | "assert" { ASSERT }
   | "->"     { ARROW }
+  | "<-"     { LARROW }
   | selector { SELECTOR (Lexing.lexeme lexbuf) }
   (* `xs @append_me`: a selector never runs on into a word, so this is
      list append; give back everything after the `@`. *)
@@ -158,6 +159,9 @@ rule token = parse
   | ":="     { COLEQ }
   | "!"      { BANG }
   | id       { ID (Lexing.lexeme lexbuf) }
+  (* `Array.make` and the other array functions: one name each. *)
+  | "Array." ['a'-'z'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
+             { ID (Lexing.lexeme lexbuf) }
   | tyvar    { TYVAR (Lexing.lexeme lexbuf) }
   | '"'      { let start = lexbuf.lex_start_p in
                let tok = read_string (Buffer.create 17) lexbuf in
@@ -217,23 +221,5 @@ and comment_string opening buf = parse
                  "Comment not terminated: a string inside it has no closing \"") }
 
 {
-  (* A `[` that touches the token before it is an index, `xs[0]`; with a
-     space it starts a list, `f [1; 2]`. *)
-  let last : (Lexing.lexbuf * token * int) option ref = ref None
-
-  let read (lexbuf : Lexing.lexbuf) : token =
-    let t = token lexbuf in
-    let glued ok =
-      match !last with
-      | Some (b, prev, stop) ->
-          b == lexbuf && stop = lexbuf.lex_start_p.pos_cnum && ok prev
-      | None -> false in
-    let t =
-      match t with
-      | LBRACK when glued (function ID _ | RPAREN | RBRACK | RBAR | RBRACE | END -> true
-                               | _ -> false) ->
-          LBRACK_INDEX
-      | t -> t in
-    last := Some (lexbuf, t, lexbuf.lex_curr_p.pos_cnum);
-    t
+  let read = token
 }

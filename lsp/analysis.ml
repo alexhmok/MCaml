@@ -189,14 +189,6 @@ let rec zip w (pre : expr) (post : expr) =
     ->
       zip w a b;
       List.iter2 (fun (p, a) (q, b) -> zip_pat w p q; zip w a b) arms arms'
-  (* alpha rewrites `a[i] := v` into the dedicated IndexSet nodes *)
-  | RefSet (r, v), (IndexSet1 _ | IndexSet2 _) ->
-      (match strip_loc r, post with
-       | Index1 (a, i), IndexSet1 (a', i', v') ->
-           zip w a a'; zip w i i'; zip w v v'
-       | Index2 (a, i, j), IndexSet2 (a', i', j', v') ->
-           zip w a a'; zip w i i'; zip w j j'; zip w v v'
-       | _ -> ())
   | _ ->
       let cs = children pre and ds = children post in
       if List.length cs = List.length ds then List.iter2 (zip w) cs ds
@@ -309,6 +301,7 @@ let analyze ~(path : string) (text : string) : t =
       Typing_program.run ~each:List.iter ~refs:For_lift.ref_captures_of
         ~is_loop:For_lift.is_synthetic_name program;
       render ();
+      Region_check.check program;
       (* main.ml's zonk + Phase 1c lowering (knormal -> tco -> cfg_build):
          knormal rejects many shapes typing accepts (non-ref deref,
          indexing a non-array-bound value, ...). The CFGs are dropped:

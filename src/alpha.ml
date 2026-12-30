@@ -184,19 +184,13 @@ let rec g env e =
   | Sugar _ -> failwith "internal error: surface syntax reached alpha"
   | Array elems -> Array (List.map (g env) elems)
   | Index1 (e, i) -> Index1 (g env e, g env i)
-  | Index2 (e, i, j) -> Index2 (g env e, g env i, g env j)
   | IndexSet1 (a, i, v) -> IndexSet1 (g env a, g env i, g env v)
-  | IndexSet2 (a, i, j, v) -> IndexSet2 (g env a, g env i, g env j, g env v)
   | Unit -> Unit
   | Ref e -> Ref (g env e)
   | Deref e -> Deref (g env e)
-  (* Parser produces RefSet for every `:=`. An Index1/Index2 on the
-     LHS is really an indexed assignment — rewrite it here so downstream
-     passes only see the dedicated IndexSet1/IndexSet2 nodes. *)
   | RefSet (r, v) ->
       (match Ast.strip_loc r with
-       | Index1 (a, i) -> IndexSet1 (g env a, g env i, g env v)
-       | Index2 (a, i, j) -> IndexSet2 (g env a, g env i, g env j, g env v)
+       | Index1 _ -> failwith "an array element is written with a.(i) <- v"
        | _ -> RefSet (g env r, g env v))
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, g env e))
   | Nil -> Nil

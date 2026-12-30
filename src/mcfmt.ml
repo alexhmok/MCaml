@@ -410,7 +410,7 @@ and typ_atom_s (t : typ) : string =
   | TMat (((TInt | TFloat) as e), m, n) ->
       Printf.sprintf "mat[%s, %s, %d]" (typ_atom_s e) (string_of_int m) n
   | TList t -> typ_atom_s t ^ " list"
-  | TArrDyn TInt -> "darr"
+  | TArray t -> typ_atom_s t ^ " array"
   | TAdt (n, []) -> n
   | TAdt (n, [ t ]) -> typ_atom_s t ^ " " ^ n
   | TAdt (n, ts) -> "(" ^ String.concat ", " (List.map typ_s ts) ^ ") " ^ n
@@ -418,7 +418,7 @@ and typ_atom_s (t : typ) : string =
   | TRef TBool -> "bool ref"
   | TParam v -> "'" ^ v
   | TFun _ | TTuple _ -> "(" ^ typ_s t ^ ")"
-  | TArrStatic _ | TMat _ | TArrDyn _ | TRef _ ->
+  | TArrStatic _ | TMat _ | TRef _ ->
       raise (Format_error "type has no surface syntax")
 
 let param_s (x, t) =
@@ -515,7 +515,7 @@ let p_shift = 10
 let p_prefix = 11
 let p_app = 12        (* f x y *)
 let p_simple = 13     (* what can be an argument *)
-let p_postfix = 14    (* a.f, a[i] *)
+let p_postfix = 14    (* a.f, a.(i) *)
 let p_deref = 15      (* !r: `!r.x` is `(!r).x` *)
 let p_atom = 16
 
@@ -588,7 +588,7 @@ let prec cx (e : expr) : int =
   | Sugar (Append _ | AppRight _) -> p_append
   | Sugar (Bit (op, _, _)) -> let (p, _, _) = bitop_info op in p
   | Sugar (Lnot _ | Assert _) | Ref _ -> p_app
-  | RefSet _ | IndexSet1 _ | IndexSet2 _ -> p_coleq
+  | RefSet _ | IndexSet1 _ -> p_coleq
   | BinOp (op, _, _) ->
       (match unary_kind cx a e with
        | UNeg -> p_prefix | UFNeg -> p_deref | UNone -> fst (binop_info op))
@@ -599,7 +599,7 @@ let prec cx (e : expr) : int =
   (* Not arguments, and nothing can follow them directly. *)
   | Selector _ | Coord _ | Command _ | For _
   | Region _ | Sugar (While _ | Downto _) -> p_prefix
-  | Index1 _ | Index2 _ | Field _ -> p_postfix
+  | Index1 _ | Field _ -> p_postfix
   | Int i when i < 0 -> p_prefix
   | Float f when Float.sign_bit f -> p_prefix
   | _ -> p_atom
@@ -630,7 +630,7 @@ let rec start_of cx (e : expr) : int option =
   | _ when a = None -> None
   | BinOp (_, l, _) when unary_kind cx a ie = UNone -> left_start cx a l 1
   | Cons (l, _) when list_literal ie = None -> left_start cx a l 1
-  | RefSet (l, _) | Index1 (l, _) | Index2 (l, _, _)
+  | RefSet (l, _) | Index1 (l, _)
   | Sugar (Append (l, _) | AppRight (l, _) | Bit (_, l, _)) ->
       left_start cx a l 1
   | Field (l, _) -> left_start cx a l 2
@@ -790,12 +790,11 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let dl = pp cx (sub ?start:c.start (p_cons + 1) FOp) h in
           let dr = pp cx (sub p_cons c.fol) t in
           dl ^^ text " ::" ^^ group (nest 2 (line ^^ dr)))
-  | RefSet (_, r) | IndexSet1 (_, _, r) | IndexSet2 (_, _, _, r) ->
+  | RefSet (_, r) | IndexSet1 (_, _, r) ->
       let dl =
         match ie with
         | RefSet (l, _) -> pp cx (sub ?start:c.start (p_coleq + 1) FOp) l
         | IndexSet1 (x, i, _) -> pp cx (sub p_postfix FOp) (Index1 (x, i))
-        | IndexSet2 (x, i, j, _) -> pp cx (sub p_postfix FOp) (Index2 (x, i, j))
         | _ -> assert false
       in
       (* an open construct on the right of := reads naturally bare *)
@@ -805,7 +804,8 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         | _ -> p_coleq
       in
       let dr = pp cx (sub rl c.fol) r in
-      dl ^^ text " :=" ^^ group (nest 2 (line ^^ dr))
+      dl ^^ text (match ie with IndexSet1 _ -> " <-" | _ -> " :=")
+      ^^ group (nest 2 (line ^^ dr))
   | Sugar (Append (l, r)) -> infix cx c p_append true "@" l r
   | Sugar (AppRight (l, r)) ->
       infix ~right_lvl:(last_arg_lvl r p_append) cx c p_append true "@@" l r
@@ -874,12 +874,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | Index1 (x, i) ->
       let dx = postfix_left cx c x in
       let di = pp cx (sub p_open FEnd) i in
-      dx ^^ text "[" ^^ di ^^ text "]"
-  | Index2 (x, i, j) ->
-      let dx = postfix_left cx c x in
-      let di = pp cx (sub p_open FEnd) i in
-      let dj = pp cx (sub p_open FEnd) j in
-      dx ^^ text "[" ^^ di ^^ text ", " ^^ dj ^^ text "]"
+      dx ^^ text ".(" ^^ di ^^ text ")"
   | Field (x, f) ->
       let dx = postfix_left cx c x in
       dx ^^ text ("." ^ f)
@@ -1049,7 +1044,7 @@ and arms_doc cx c w arms =
     concat darms
 
 and postfix_left cx c x =
-  (* `[` is an index only right after a name or a closing bracket. *)
+  (* `1.(0)` would lex as the float `1.`. *)
   let rec literal_end e =
     match strip_loc e with
     | Int _ | Float _ | Bool _ | Str _ -> true
@@ -1330,9 +1325,7 @@ let parse_source (text : string) : parsed =
   let toks = ref [] in
   let lex lb =
     let t = Lexer.read lb in
-    let plain = match t with
-      | LBRACK_INDEX -> LBRACK | t -> t in
-    toks := (plain, (Lexing.lexeme_start_p lb).Lexing.pos_cnum) :: !toks;
+    toks := (t, (Lexing.lexeme_start_p lb).Lexing.pos_cnum) :: !toks;
     t
   in
   Lexer.comments := [];

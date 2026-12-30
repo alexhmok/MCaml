@@ -180,3 +180,78 @@ let t_unit_effect () =                                                (* 5 *)
   let l = map (fun n -> r := !r + n) [2; 3] in
   let _ = l in
   !r
+
+(* --- arrays --- *)
+type 'a grid = { cells : 'a array; width : int }
+type game = { board : int grid; seen : bool array }
+
+let get_or (a : 'a array) (i : int) (other : 'a) : 'a =
+  if i < Array.length a then a.(i) else other
+let store (a : 'a array) i (x : 'a) = a.(i) <- x
+let grid width (x : 'a) : 'a grid = { cells = Array.make (width * width) x; width }
+let at { cells; width } x y = cells.(y * width + x)
+let put g x y v = g.cells.(y * g.width + x) <- v
+let rec from a i = if i >= Array.length a then [] else a.(i) :: from a (i + 1)
+
+let t_array_generic () =                                              (* 44 *)
+  let g = grid 3 0 and h = grid 2 [true] in
+  put g 1 2 40;
+  put h 1 1 [];
+  at g 1 2 + g.width + length (at h 1 0) + length h.cells.(3)
+let t_array_annot () =                                                (* 25 *)
+  let a : 'a array = Array.make 2 0 in
+  let (b : bool array), _ = Array.make 1 true, () in
+  a.(1) <- 5;
+  store b 0 (not b.(0));
+  store a 0 ((a : int array).(1) * 4);
+  if get_or b 0 true then 0 else get_or a 0 1 + get_or a 1 1 + get_or a 9 0
+let t_array_poly_local () =                                           (* 12 *)
+  let n = 2 in
+  let fill x = let a = Array.make n x in a.(0) <- x; a in
+  let first = fun a -> a.(0) in
+  let a = fill 5 and b = fill false and c = fill [1; 2] in
+  if first b then 0 else first a + Array.length b + sum (first c) + n
+let t_array_apply () =                                                (* 37 *)
+  let a = Array.make 3 @@ 1 + 1 in
+  a.(0) <- 3 |> plus_one;
+  a.(1) <- plus_one @@ a.(0) * 5;
+  if a.(1) > 20 then a.(2) <- if a.(0) = 4 then 9 else 8;
+  a.(0) + a.(1) + a.(2) + (a |> Array.length)
+let t_array_update () =                                               (* 731 *)
+  let seen = Array.make 2 false in
+  let game = { board = grid 2 1; seen } in
+  let next = { game with board = { game.board with width = 1 }; } in
+  next.board.cells.(1) <- 7;
+  next.seen.(0) <- true;
+  let { board = { cells; _ }; seen = s } = game in
+  cells.(1) * 100 + (if s.(0) then 30 else 0) + next.board.width
+let t_array_unit () =                                                 (* 13 *)
+  let a = Array.make 3 () in
+  a.(1) <- ();
+  let u = a.(1) in
+  let r = ref 0 in
+  let runs = Array.make 2 (fun () -> r := !r + 5) in
+  a.(0) <- runs.(0) ();
+  a.(2) <- runs.(1) u;
+  id a.(2);
+  Array.length a + !r
+let t_array_from () = sum (from (Array.make 4 3) 1) + length (from (Array.make 2 ()) 0)  (* 11 *)
+let t_array_region () =                                               (* 19 *)
+  let g = grid 1 4 and hits = Array.make 1 () in
+  let n = region (fun () ->
+    let (l : int list array) = Array.make 2 [] in
+    for i = 0 to 3 do l.(1) <- i :: l.(1) done;
+    g.cells.(0) <- 6;
+    g.cells.(0) <- g.cells.(0) + 10;
+    hits.(0) <- ();
+    sum l.(1)) in
+  n + at g 0 0
+let t_array_loop () =                                                 (* 63 *)
+  let rows = Array.make 3 (Array.make 0 0) in
+  for i = 0 to 3 do rows.(i) <- Array.make 2 i done;
+  for i = 0 to 3 do
+    let row = rows.(i) in
+    let bump = fun k -> row.(k) <- row.(k) + 10 in
+    bump 0; bump 1
+  done;
+  rows.(1).(0) + rows.(2).(1) + sum (from rows.(0) 0) + length (from rows 0) + rows.(2).(0) + 5

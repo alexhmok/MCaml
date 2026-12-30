@@ -104,7 +104,7 @@ let rec subst (m : (string * typ) list) (t : typ) : typ =
   match t with
   | TParam p -> (match List.assoc_opt p m with Some t -> t | None -> t)
   | TList t -> TList (subst m t)
-  | TArrDyn t -> TArrDyn (subst m t)
+  | TArray t -> TArray (subst m t)
   | TRef t -> TRef (subst m t)
   | TArrStatic (t, n) -> TArrStatic (subst m t, n)
   | TMat (t, a, b) -> TMat (subst m t, a, b)
@@ -137,7 +137,7 @@ let rec expand env ?(seen = []) (t : typ) : typ =
                (List.length ps) (List.length args);
            subst (List.combine ps args) (expand env ~seen:(n :: seen) body))
   | TList t -> TList (go t)
-  | TArrDyn t -> TArrDyn (go t)
+  | TArray t -> TArray (go t)
   | TRef t -> TRef (go t)
   | TArrStatic (t, n) -> TArrStatic (go t, n)
   | TMat (t, a, b) -> TMat (go t, a, b)
@@ -157,7 +157,7 @@ let annotation env (t : typ) : typ =
              error "type %s expects %d type argument(s), got %d" n k
                (List.length ts)
          | Some _ -> List.iter check ts)
-    | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+    | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
         check t
     | TTuple ts -> List.iter check ts
     | TFun (ts, r) -> List.iter check (r :: ts)
@@ -165,7 +165,7 @@ let annotation env (t : typ) : typ =
   check t;
   let rec names acc = function
     | TParam p -> if List.mem p acc then acc else p :: acc
-    | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+    | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
         names acc t
     | TTuple ts | TAdt (_, ts) -> List.fold_left names acc ts
     | TFun (ps, r) -> List.fold_left names acc (r :: ps)
@@ -302,7 +302,7 @@ let downto_ i hi lo body =
    unit, so a function whose return type is left out gets it here. *)
 let rec ends_in_unit (e : expr) : bool =
   match e with
-  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _ | IndexSet2 _
+  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _
   | Sugar (IfThen _ | While _ | Downto _) -> true
   | Annot (_, TUnit) -> true
   | Sugar (Assert (_, c)) -> strip_loc c <> Bool false
@@ -453,7 +453,8 @@ let rec ex env (e : expr) : expr =
   | Apply (f, es) ->
       let es' = List.map r es in
       (match strip_loc f with
-       | Var c when c <> "" && c.[0] >= 'A' && c.[0] <= 'Z' ->
+       | Var c when c <> "" && c.[0] >= 'A' && c.[0] <= 'Z'
+                 && not (String.contains c '.') ->   (* Array.make is a function *)
            note_ctor env c;
            (match es' with
             | [ e ] ->
@@ -473,10 +474,7 @@ let rec ex env (e : expr) : expr =
   | Seq (a, b) -> let a = r a in Seq (a, r b)
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> let a = r a in Index1 (a, r i)
-  | Index2 (a, i, j) -> let a = r a in let i = r i in Index2 (a, i, r j)
   | IndexSet1 (a, i, v) -> let a = r a in let i = r i in IndexSet1 (a, i, r v)
-  | IndexSet2 (a, i, j, v) ->
-      let a = r a in let i = r i in let j = r j in IndexSet2 (a, i, j, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> let a = r a in RefSet (a, r b)
@@ -588,7 +586,7 @@ let rec def env (d : def) : def =
              | Some _ -> List.iter check ts)
         | TParam p ->
             if not (List.mem p ps) then error "unbound type variable '%s" p
-        | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
             check t
         | TTuple ts -> List.iter check ts
         | TFun (ts, r) -> List.iter check (r :: ts)

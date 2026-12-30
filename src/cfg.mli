@@ -7,7 +7,6 @@ type label = int
 type vreg = string
 type aid = string
 type polarity = Pos | Neg
-type heap_pool = Ast.heap_pool = PoolScratch | PoolPermheap
 type instr =
     IConst of vreg * int
   | ICopy of vreg * vreg
@@ -21,10 +20,11 @@ type instr =
   | IArrGet of vreg * aid * vreg
   | IArrSetStatic of aid * int * vreg
   | IArrSet of aid * vreg * vreg
-  | IHeapAllocConst of vreg * heap_pool * int
-  | IHeapAlloc of vreg * heap_pool * vreg
-  | IHeapGet of vreg * heap_pool * vreg * vreg
-  | IHeapSet of heap_pool * vreg * vreg * vreg
+  | IArrayConst     of vreg * int * int                (* d := new array of n copies of the constant k *)
+  | IArrayMake      of vreg * vreg * vreg              (* d := new array of n copies of x *)
+  | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
+  | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
+  | IArrayLen       of vreg * vreg                     (* d := length of a *)
   | ICons of vreg * vreg * vreg
   | IHead of vreg * vreg
   | ITail of vreg * vreg

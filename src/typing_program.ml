@@ -160,6 +160,7 @@ let run ~(each : (def -> unit) -> def list -> unit)
       Hashtbl.reset pending_local;
       Hashtbl.iter (Hashtbl.replace pending_local) pending;
       Hashtbl.reset typed;
+      Hashtbl.reset bind_types;
       deferred := [];
       errors := [];
       general := true;

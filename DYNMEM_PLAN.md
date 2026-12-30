@@ -4,6 +4,12 @@ Cross-session reference document for adding dynamic arrays, cons lists, and
 region-based memory management to MCaml. Read this file at the start of every
 new session that touches this work.
 
+> **Superseded in part (2026-12-29).** `darr`, `array_make`/`array_get`/
+> `array_set` and the `scratch` and `permheap` pools described below no longer
+> exist. Arrays are OCaml's: `t array`, `Array.make(n, x)`, `a.(i)`,
+> `a.(i) <- v`, one `objpool` cell each. See `docs/SPEC.md` §10. The text below
+> is kept as the record of the original work.
+
 ## How to use this document
 
 1. At the start of a new session, paste the **session kickoff prompt** for the

@@ -71,7 +71,7 @@
     },
     "type": {
       "name": "support.type.mcaml",
-      "match": "\\b(int|float|bool|unit|sel|pos|arr|mat|list|darr)\\b"
+      "match": "\\b(int|float|bool|unit|sel|pos|arr|mat|list|array)\\b"
     },
     "tyvar": {
       "name": "support.type.type-variable.mcaml",

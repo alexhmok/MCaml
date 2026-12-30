@@ -37,7 +37,7 @@ let rec dot4 (i : int) (acc : int) : int =
   let a = [| 1; 2; 3; 4 |] in
   let b = [| 10; 20; 30; 40 |] in
   if i >= 4 then acc
-  else dot4 (i + 1) (acc + a[i] * b[i])
+  else dot4 (i + 1) (acc + a.(i) * b.(i))
 
 (* ---- 2x3 * 3x1 matrix-vector multiply, one cell at a time ---- *)
 
@@ -45,7 +45,7 @@ let rec mv_cell (i : int) (k : int) (acc : int) : int =
   let m = [| [| 1; 2; 3 |]; [| 4; 5; 6 |] |] in
   let v = [| [| 7 |]; [| 8 |]; [| 9 |] |] in
   if k >= 3 then acc
-  else mv_cell i (k + 1) (acc + m[i, k] * v[k, 0])
+  else mv_cell i (k + 1) (acc + m.(i).(k) * v.(k).(0))
 
 (* ---- nested if + cmd! (side effects preserved through codegen) ---- *)
 

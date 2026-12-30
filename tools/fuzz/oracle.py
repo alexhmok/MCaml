@@ -167,6 +167,14 @@ class Eval:
             v = E(c[0], env)
             self.lookup(env, a[0])[0] = v
             return None
+        if k == "letheap":
+            n = E(c[0], env)
+            x = E(c[1], env)
+            env2 = dict(env)
+            env2[a[0]] = [x] * n
+            return E(c[2], env2)
+        if k == "alen":
+            return len(self.lookup(env, a[0]))
         if k == "aget":
             i = E(c[0], env)
             arr = self.lookup(env, a[0])

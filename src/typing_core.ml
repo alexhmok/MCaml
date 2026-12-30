@@ -123,6 +123,12 @@ let borrowed_refs : (string, typ) Hashtbl.t = Hashtbl.create 16
    client installs a hook, so compilation is unaffected. *)
 let on_bind : (string -> typ -> unit) ref = ref (fun _ _ -> ())
 
+(* The same binders' types, by (unique) name: region_check.ml. *)
+let bind_types : (string, typ) Hashtbl.t = Hashtbl.create 64
+let bound x t =
+  Hashtbl.replace bind_types x t;
+  !on_bind x t
+
 (* Clear every table above, so one process can type several programs
    in turn (the language server re-analyzes on each edit). *)
 let reset_tables () : unit =
@@ -139,4 +145,5 @@ let reset_tables () : unit =
   general := false;
   Hashtbl.reset shown_as;
   Hashtbl.reset borrowed_refs;
+  Hashtbl.reset bind_types;
   sigs_complete := false

@@ -37,6 +37,8 @@ val shown : string -> string
 val borrowed_refs : (string, Ast.typ) Hashtbl.t
 (* Language server: called with each let/pattern binder and its type. *)
 val on_bind : (string -> Ast.typ -> unit) ref
+val bind_types : (string, Ast.typ) Hashtbl.t
+val bound : string -> Ast.typ -> unit
 
 (* Empty every table above (re-analysis in one process). *)
 val reset_tables : unit -> unit

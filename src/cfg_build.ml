@@ -185,17 +185,11 @@ let rec lower (b : builder) (k : Knormal.kexpr) ~(dest : vreg option) : unit =
   | Knormal.KArrSet (id, idx, v) ->
       add_instr b.cur (IArrSet (id, idx, v))
 
-  | Knormal.KDynAllocConst (d, p, n) ->
-      add_instr b.cur (IHeapAllocConst (d, p, n))
-
-  | Knormal.KDynAlloc (d, p, n) ->
-      add_instr b.cur (IHeapAlloc (d, p, n))
-
-  | Knormal.KHeapGet (d, p, base, idx) ->
-      add_instr b.cur (IHeapGet (d, p, base, idx))
-
-  | Knormal.KHeapSet (p, base, idx, v) ->
-      add_instr b.cur (IHeapSet (p, base, idx, v))
+  | Knormal.KArrayConst (d, n, k) -> add_instr b.cur (IArrayConst (d, n, k))
+  | Knormal.KArrayMake (d, n, x) -> add_instr b.cur (IArrayMake (d, n, x))
+  | Knormal.KArrayGet (d, a, i) -> add_instr b.cur (IArrayGet (d, a, i))
+  | Knormal.KArraySet (a, i, v) -> add_instr b.cur (IArraySet (a, i, v))
+  | Knormal.KArrayLen (d, a) -> add_instr b.cur (IArrayLen (d, a))
 
   | Knormal.KCons (d, h, t) ->
       add_instr b.cur (ICons (d, h, t))

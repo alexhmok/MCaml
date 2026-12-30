@@ -150,9 +150,7 @@ let rec use_helpers (e : expr) : expr =
   | Tuple es -> Tuple (List.map r es)
   | Closure (f, es) -> Closure (f, List.map r es)
   | Index1 (a, i) -> Index1 (r a, r i)
-  | Index2 (a, i, j) -> Index2 (r a, r i, r j)
   | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
-  | IndexSet2 (a, i, j, v) -> IndexSet2 (r a, r i, r j, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> RefSet (r a, r b)
@@ -178,7 +176,7 @@ let stand_in (t : typ) : typ =
   let rec ground t =
     match Typing_unify.resolve t with
     | TVar _ -> false
-    | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+    | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
         ground t
     | TTuple ts | TAdt (_, ts) -> List.for_all ground ts
     | TFun (ps, r) -> List.for_all ground (r :: ps)
@@ -235,16 +233,9 @@ let rec free_vars (bound : S.t) (e : expr) : S.t =
       List.fold_left (fun acc a -> S.union acc (free_vars bound a))
         S.empty es
   | Index1 (a, i) -> S.union (free_vars bound a) (free_vars bound i)
-  | Index2 (a, i, j) ->
-      S.union (free_vars bound a)
-        (S.union (free_vars bound i) (free_vars bound j))
   | IndexSet1 (a, i, v) ->
       S.union (free_vars bound a)
         (S.union (free_vars bound i) (free_vars bound v))
-  | IndexSet2 (a, i, j, v) ->
-      S.union (free_vars bound a)
-        (S.union (free_vars bound i)
-           (S.union (free_vars bound j) (free_vars bound v)))
   | Ref e -> free_vars bound e
   | Deref e -> free_vars bound e
   | RefSet (r, v) -> S.union (free_vars bound r) (free_vars bound v)
@@ -317,7 +308,7 @@ let own_tvars (t : typ) : typ =
              let f = TVar (ref None) in
              seen := (r, f) :: !seen; f)
     | TList t -> TList (go t)
-    | TArrDyn t -> TArrDyn (go t)
+    | TArray t -> TArray (go t)
     | TRef t -> TRef (go t)
     | TArrStatic (t, n) -> TArrStatic (go t, n)
     | TMat (t, m, n) -> TMat (go t, m, n)
@@ -405,16 +396,8 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
       (Array es', defs)
   | Index1 (a, i) ->
       walk2 parent env (fun a i -> Index1 (a, i)) a i
-  | Index2 (a, i, j) ->
-      walk3 parent env (fun a i j -> Index2 (a, i, j)) a i j
   | IndexSet1 (a, i, v) ->
       walk3 parent env (fun a i v -> IndexSet1 (a, i, v)) a i v
-  | IndexSet2 (a, i, j, v) ->
-      let (a', d1) = walk parent env a in
-      let (i', d2) = walk parent env i in
-      let (j', d3) = walk parent env j in
-      let (v', d4) = walk parent env v in
-      (IndexSet2 (a', i', j', v'), d1 @ d2 @ d3 @ d4)
   | Ref e ->
       walk1 parent env (fun e -> Ref e) e
   | Deref e ->

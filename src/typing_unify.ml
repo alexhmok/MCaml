@@ -82,7 +82,10 @@ let rec string_of_typ (t : typ) : string =
   | TPos -> "pos"
   | TArrStatic (t, n) -> Printf.sprintf "arr[%s, %d]" (string_of_typ t) n
   | TMat (t, m, n) -> Printf.sprintf "mat[%s, %d, %d]" (string_of_typ t) m n
-  | TArrDyn t -> Printf.sprintf "darr[%s]" (string_of_typ t)
+  | TArray t -> 
+      (match t with
+       | TFun _ -> "(" ^ string_of_typ t ^ ")"
+       | _ -> string_of_typ t) ^ " array"
   | TRef t -> "ref " ^ string_of_typ t
   | TList t -> string_of_typ t ^ " list"
   | TTuple ts ->
@@ -105,7 +108,7 @@ let rec string_of_typ (t : typ) : string =
 let rec occurs (r : typ option ref) (t : typ) : bool =
   match resolve t with
   | TVar r' -> r == r'
-  | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+  | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
       occurs r t
   | TTuple ts -> List.exists (occurs r) ts
   | TAdt (_, args) -> List.exists (occurs r) args
@@ -116,19 +119,18 @@ exception Unify_fail of typ * typ
 
 (* §13.10 amendment (discovered in E2): a tvar may only bind to a type
    whose runtime value is ONE scoreboard int — TInt/TFloat/TBool, the
-   handle types TList/TTuple/TAdt/TFun (or another tvar), and TUnit,
-   whose slot holds anything because nothing can look at it. Binding to
-   TArrDyn (a base+len vreg PAIR), TArrStatic/TMat (compile-time storage,
-   and the monomorphize template trigger), TRef (global slot,
-   second-class), or TSelector/TPos would let a polymorphic function silently
+   handle types TList/TArray/TTuple/TAdt/TFun (or another tvar), and
+   TUnit, whose slot holds anything because nothing can look at it.
+   Binding to TArrStatic/TMat (compile-time storage, and the monomorphize
+   template trigger), TRef (global slot, second-class), or
+   TSelector/TPos would let a polymorphic function silently
    miscompile — e.g. a generalized `let pair_up x = (x, 0)` applied to
-   a darr would drop the length vreg. Non-uniform params keep requiring
+   a static array would store nothing. Non-uniform params keep requiring
    explicit annotations, exactly as they do today. *)
 let tvar_bindable (t : typ) : string option =
   match t with
-  | TInt | TFloat | TBool | TList _ | TTuple _ | TAdt _ | TVar _
+  | TInt | TFloat | TBool | TList _ | TArray _ | TTuple _ | TAdt _ | TVar _
   | TFun _ | TUnit -> None
-  | TArrDyn _ -> Some "darr"
   | TArrStatic _ -> Some "static array"
   | TMat _ -> Some "matrix"
   | TRef _ -> Some "ref"
@@ -180,7 +182,7 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
   | TInt, TInt | TFloat, TFloat | TBool, TBool | TUnit, TUnit
   | TSelector, TSelector | TPos, TPos -> ()
   | TList a, TList b -> unify a b
-  | TArrDyn a, TArrDyn b -> unify a b
+  | TArray a, TArray b -> unify a b
   | TRef a, TRef b -> unify a b
   | TArrStatic (a, n), TArrStatic (b, m) when n = m -> unify a b
   | TMat (a, r1, c1), TMat (b, r2, c2) when r1 = r2 && c1 = c2 -> unify a b
@@ -235,7 +237,7 @@ let rec zonk_default (t : typ) : typ =
   match resolve t with
   | TVar r -> set_tvar r (Some TInt); TInt
   | TList t -> TList (zonk_default t)
-  | TArrDyn t -> TArrDyn (zonk_default t)
+  | TArray t -> TArray (zonk_default t)
   | TRef t -> TRef (zonk_default t)
   | TArrStatic (t, n) -> TArrStatic (zonk_default t, n)
   | TMat (t, m, n) -> TMat (zonk_default t, m, n)
@@ -251,7 +253,7 @@ let rec zonk_keep (t : typ) : typ =
   match resolve t with
   | TVar _ as v -> v
   | TList t -> TList (zonk_keep t)
-  | TArrDyn t -> TArrDyn (zonk_keep t)
+  | TArray t -> TArray (zonk_keep t)
   | TRef t -> TRef (zonk_keep t)
   | TArrStatic (t, n) -> TArrStatic (zonk_keep t, n)
   | TMat (t, m, n) -> TMat (zonk_keep t, m, n)
@@ -277,7 +279,7 @@ let rec copy_with (mapping : (typ option ref * typ) list) (t : typ) : typ =
        | Some (_, f) -> f
        | None -> TVar r)
   | TList t -> TList (copy_with mapping t)
-  | TArrDyn t -> TArrDyn (copy_with mapping t)
+  | TArray t -> TArray (copy_with mapping t)
   | TRef t -> TRef (copy_with mapping t)
   | TArrStatic (t, n) -> TArrStatic (copy_with mapping t, n)
   | TMat (t, m, n) -> TMat (copy_with mapping t, m, n)
@@ -310,7 +312,7 @@ let rec subst_typarams (mapping : (string * typ) list) (t : typ) : typ =
   | TParam p ->
       (match List.assoc_opt p mapping with Some ty -> ty | None -> t)
   | TList t -> TList (subst_typarams mapping t)
-  | TArrDyn t -> TArrDyn (subst_typarams mapping t)
+  | TArray t -> TArray (subst_typarams mapping t)
   | TRef t -> TRef (subst_typarams mapping t)
   | TArrStatic (t, n) -> TArrStatic (subst_typarams mapping t, n)
   | TMat (t, m, n) -> TMat (subst_typarams mapping t, m, n)
@@ -341,7 +343,7 @@ let rec free_tvars (acc : typ option ref list) (t : typ)
     : typ option ref list =
   match resolve t with
   | TVar r -> if List.exists (fun r' -> r' == r) acc then acc else r :: acc
-  | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+  | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
       free_tvars acc t
   | TTuple ts -> List.fold_left free_tvars acc ts
   | TAdt (_, args) -> List.fold_left free_tvars acc args

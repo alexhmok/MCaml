@@ -48,6 +48,7 @@ SUITES = [
     (["scripts/tests/test_generic_types.mcaml"], "build_generic_types", "tools/sim_check_generic_types.py"),
     (["scripts/tests/test_closures_in_data.mcaml"], "build_clodata", "tools/sim_check_closures_in_data.py"),
     (["scripts/tests/test_everyday_syntax.mcaml"], "build_everyday", "tools/sim_check_everyday_syntax.py"),
+    (["scripts/tests/test_arrays.mcaml"], "build_arrays", "tools/sim_check_arrays.py"),
 ]
 
 
@@ -100,8 +101,6 @@ BROKEN = [
     ("function in data leaves a region", b"type b = { act : int -> int }\n"
      b"let f () : int =\n  let b = region (fun () -> { act = fun (x : int) -> x }) in\n  b.act 3\n",
      "cannot return a value of type b"),
-    ("aliased darr", b"let f () : int =\n  let a = array_make 2 0 in\n  let n = a in\n  array_get n 1\n",
-     "<stdin>:4:3: array_get: the array must be named directly"),
     # OCaml-style functions, and hints for the syntax MCaml had before.
     ("let without rec", b"let f x = f (x - 1)\n",
      "<stdin>:1:11: 'f' is used in its own definition: write `let rec f`"),
@@ -243,7 +242,7 @@ BROKEN = [
     ("local function not recursive", b"let f (x : int) : int =\n  let g a = g a in g x\n",
      "<stdin>:2:13: Type Error: unbound function 'g'"),
     ("local function and a static array", b"let ap (g : int -> int) : int = g 1\n"
-     b"let f (x : int) : int =\n  let a = [| 1; 2 |] in\n  let g i = a[i] in ap g\n",
+     b"let f (x : int) : int =\n  let a = [| 1; 2 |] in\n  let g i = a.(i) in ap g\n",
      "lambdas cannot capture static arrays"),
     # 1a: a variable is reported where it is written, an argument or
     # condition of the wrong type at itself, not at the enclosing call.
@@ -264,11 +263,6 @@ BROKEN = [
      b"  let b = region (fun () -> Box n) in\n"
      b"  match b with Box k -> a + k\n",
      "<stdin>:4:11: in function 'f': a region (fun () -> ...) cannot return"),
-    ("one of two array_makes",
-     b"let f (k : int) : int =\n  let n = 4 in\n"
-     b"  let a = array_make n 0 in\n  let b = array_make k 0 in\n"
-     b"  array_get a 0 + array_get b 0\n",
-     "<stdin>:1:5: in function 'f': array_make(n, 0) needs"),
     ("capitalized function", b"let Foo () : int = 1\n",
      "<stdin>:1:5: top-level fun 'Foo'"),
     ("type error", b"let f (x : int) : int = x + true\n", "<stdin>:1:27: Type Error"),
@@ -290,28 +284,108 @@ BROKEN = [
      "global val 'g': every element must be an int or float literal"),
     ("float literal range", b"let f () : float =\n  1.0 +. 100000.0\n",
      "<stdin>:2:7: float literal 100000 is out of range"),
-    ("array_make init", b"let f () : int =\n  let a = array_make 3 1 in "
-     b"array_get a 0\n",
-     "<stdin>:2:11: array_make(n, v): only the initial value 0"),
-    ("array_make unbound",
-     b"let g (a : darr) : int = 0\nlet f () : int = g (array_make 3 0)\n",
-     "<stdin>:2:21: array_make(...) must be bound directly with let"),
-    ("array_make runtime len",
-     b"let f (n : int) : int = let a = array_make n 0 in array_get a 0\n",
-     "in function 'f': array_make(n, 0) needs an integer literal length"),
+    # Arrays: OCaml's syntax, and what may not go into one.
+    ("bracket index", b"let f (a : int array) : int =\n  a[0]\n",
+     "<stdin>:2:3: Type Error: 'a' is an array: an element is written a.(i)"),
+    ("element assigned with :=", b"let f (a : int array) : unit =\n  a.(0) := 1\n",
+     "<stdin>:2:9: an array element is written with a.(i) <- v"),
+    ("ref assigned with <-", b"let f () : int =\n  let r = ref 1 in r <- 2; !r\n",
+     "<stdin>:2:22: only an array element can stand left of `<-`"),
+    ("array element type", b"let f (a : int array) : unit =\n  a.(0) <- true\n",
+     "<stdin>:2:9: Type Error: a.(i) <- v: value type does not match"),
+    # Arrays with generic types, annotations and local functions.
+    ("array function as a value", b"let f () =\n  let g = Array.length in 1\n",
+     "<stdin>:2:11: Type Error: Array.length is built in, not a value: write `fun a -> Array.length a`"),
+    ("array function as a constructor", b"type t = Array.make of int\n",
+     "<stdin>:1:6: Type Error: type t: constructor 'Array.make' must be Capitalized"),
+    ("value restriction on an array in a lambda",
+     b"let g () =\n  let a = Array.make 1 [] in\n  let put = fun x -> a.(0) <- [x] in\n"
+     b"  put 1; put true\n",
+     "<stdin>:4:10: Type Error: App put: argument type mismatch (got bool, expected int)"),
+    ("value restriction on an array in a local function",
+     b"let g () =\n  let a = Array.make 1 [] in\n  let put x = a.(0) <- [x] in\n"
+     b"  put 1; put true\n",
+     "<stdin>:4:10: Type Error: App put: arg type mismatch (cannot unify bool with int)"),
+    ("value restriction on an array filled in a loop",
+     b"let g () =\n  let a = Array.make 1 [] in\n  for i = 0 to 1 do a.(0) <- [i] done;\n"
+     b"  a.(0) <- [true]\n",
+     "<stdin>:4:12: Type Error: a.(i) <- v: value type does not match element type "
+     "(got bool list, expected int list)"),
+    ("value restriction on an array in a generic record",
+     b"type 'a box = { v : 'a; n : int }\nlet g () =\n"
+     b"  let b = { v = Array.make 1 []; n = 1 } in\n  b.v.(0) <- [1]; b.v.(0) <- [true]\n",
+     "<stdin>:4:30: Type Error: a.(i) <- v: value type does not match element type"),
+    ("value restriction on an array and an annotation",
+     b"let g () =\n  let n = 1 and (a : 'a list array) = Array.make 1 [] in\n"
+     b"  a.(0) <- [1]; a.(0) <- [n > 0]\n",
+     "<stdin>:3:26: Type Error: a.(i) <- v: value type does not match element type"),
+    ("region stores through an annotation",
+     b"let g () =\n  let a : int list array = Array.make 1 [] in\n"
+     b"  region (fun () -> (a : int list array).(0) <- [1]; 1)\n",
+     "<stdin>:3:46: this region stores a heap value"),
+    ("region stores in an array of a generic record",
+     b"type 'a box = { v : 'a array; n : int }\nlet g (b : int list box) =\n"
+     b"  region (fun () -> b.v.(0) <- [1]; 1)\n",
+     "<stdin>:3:29: this region stores a heap value"),
+    ("region stores in a loop",
+     b"let g () =\n  let a = Array.make 1 [] in\n"
+     b"  region (fun () -> for i = 0 to 2 do a.(0) <- [i] done; 1)\n",
+     "<stdin>:3:45: code run in a region stores a heap value"),
+    ("region calls a polymorphic local function that stores",
+     b"let g () =\n  let n = 1 in\n  let put a x = let _ = n in a.(0) <- x in\n"
+     b"  let a = Array.make 1 [] in put (Array.make 1 0) 1; put a [1];\n"
+     b"  region (fun () -> put a [2]; 1)\n",
+     "<stdin>:3:36: code run in a region stores a heap value"),
+    ("region at the top level",
+     b"let a = [| 1 |]\nlet () =\n  let r = ref [] in\n  region (fun () -> r := [a.(0)])\n",
+     "<stdin>:4:23: this region stores a heap value"),
+    ("region result: array of units",
+     b"let g () = region (fun () -> Array.make 1 ())\n",
+     "cannot return a value of type unit array"),
+    ("array index type", b"let f (a : int array) : int =\n  a.(true)\n",
+     "<stdin>:2:4: Type Error: array index must be int"),
+    ("index of an int", b"let f (a : int) : int =\n  a.(0)\n",
+     "<stdin>:2:3: Type Error: a.(i) requires an array"),
+    ("array arity", b"let f () : int =\n  Array.length (Array.make 3)\n",
+     "<stdin>:2:17: Type Error: builtin Array.make expects 2 argument(s), got 1"),
+    ("unknown array function", b"let f (a : int array) : int =\n  Array.nope a\n",
+     "<stdin>:2:3: Type Error: unbound function 'Array.nope'"),
+    ("matrix row", b"let f () : int =\n  let m = [| [| 1 |]; [| 2 |] |] in\n"
+     b"  let r = m.(0) in 0\n",
+     "<stdin>:3:11: Type Error: a matrix element is m.(i).(j)"),
+    ("list kept past its region by a ref",
+     b"let f () : int =\n  let r = ref [1] in\n"
+     b"  let x = region (fun () -> (r := [2]; 1)) in head !r + x\n",
+     "<stdin>:3:32: this region stores a heap value"),
+    ("list kept past its region by a callee",
+     b"let put a x : unit =\n  a.(0) <- x\n"
+     b"let f () : int =\n  let a = Array.make 1 [] in\n"
+     b"  region (fun () -> (put a [2]; 1))\n",
+     "<stdin>:2:9: 'put', called from a region, stores a heap value"),
+    ("list kept past its region by a loop",
+     b"let f (n : int) : int =\n  let a = Array.make 9 [] in\n"
+     b"  region (fun () -> (for i = 0 to n do a.(i) <- [i] done; 1))\n",
+     "<stdin>:3:46: code run in a region stores a heap value"),
+    ("list kept past its region by an earlier closure",
+     b"type c = { put : int list -> unit }\n"
+     b"let mk () : c =\n  let a = Array.make 1 [] in\n"
+     b"  { put = fun (x : int list) -> a.(0) <- x }\n"
+     b"let f () : int =\n  let g = mk () in\n"
+     b"  region (fun () -> (let h = mk () in g.put [4]; 1))\n",
+     "<stdin>:4:39: code run in a region stores a heap value"),
     ("array alias", b"let f () : int =\n  let a = [| 1; 2 |] in let b = a in "
-     b"b[0]\n",
-     "<stdin>:2:38: a[i]: 'b' does not name an array literal or array "
-     "parameter"),
+     b"b.(0)\n",
+     "<stdin>:2:33: the array literal 'a' is compile-time storage, not a "
+     "value"),
     ("unnamed array index",
-     b"let f () : int = let a = [| 1 |] in (if true then a else a)[0]\n",
-     "<stdin>:1:38: a[i]: only a named array can be indexed"),
+     b"let f () : int = let a = [| 1 |] in (if true then a else a).(0)\n",
+     "<stdin>:1:51: the array literal 'a' is compile-time storage"),
     ("array literal returned",
      b"let g () : arr[int, 2] = [| 1; 2 |]\nlet f () : int = 0\n",
      "<stdin>:1:26: an array literal must be bound with let"),
     ("lambda captures array",
      b"let f () : int =\n  let a = [| 1; 2 |] in\n"
-     b"  let g = fun (i : int) -> a[i] in g 0\n",
+     b"  let g = fun (i : int) -> a.(i) in g 0\n",
      "<stdin>:3:28: a lambda in 'f' uses the array 'a' from its "
      "surroundings"),
     ("deref non-name",
@@ -327,10 +401,10 @@ BROKEN = [
      b"  let x = region (fun () -> A 1) in 0\n",
      "in function 'f': a region (fun () -> ...) cannot return a value of "
      "type t"),
-    ("region returns darr",
+    ("region returns an array",
      b"let f () : int =\n  let x = region (fun () -> "
-     b"let a = array_make 3 0 in a) in 0\n",
-     "cannot return a value of type darr"),
+     b"let a = Array.make 3 0 in a) in 0\n",
+     "cannot return a value of type int array"),
     ("region returns nested list",
      b"let f () : int = let x = region (fun () -> [[1]]) in 0\n",
      "cannot return a value of type int list list"),
@@ -353,14 +427,14 @@ BROKEN = [
      "in function 'f': region (fun () -> ...) cannot appear inside a "
      "loop body, a lambda or a local function"),
     ("named array as matrix row",
-     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n",
+     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n",
      "<stdin>:1:48: array literal element 's' is itself an array"),
     ("named array as second matrix row",
      b"let f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
      "<stdin>:1:57: array literal element 'r' is itself an array"),
     ("user name containing __",
      b"let foo__bar (x : int) : int =\n  let a = [| 1 |] in "
-     b"let g = fun (i : int) -> a[i] in g 0\n",
+     b"let g = fun (i : int) -> a.(i) in g 0\n",
      "<stdin>:2:47: a lambda in 'foo__bar' uses the array 'a'"),
     # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
     # parameter is typed by HM, not as `int`. These compiled before: the
@@ -469,11 +543,11 @@ BROKEN = [
       "<stdin>:7:13: Type Error: Type mismatch",
       "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
     ("errors in several defs after typing",
-     b"let f () : int = let a = [| 1; 2 |] in let b = a in b[0]\n"
+     b"let f () : int = let a = [| 1; 2 |] in let b = a in b.(0)\n"
      b"let g () : int = let r = ref 1 in !(if true then r else r)\n"
      b"let h () : int = 1\n"
      b"let k (n : int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
-     ["<stdin>:1:53: a[i]: 'b' does not name an array",
+     ["<stdin>:1:48: the array literal 'a' is compile-time storage",
       "<stdin>:2:37: `!` can only be applied to a name",
       "<stdin>:5:15: float literal 100000 is out of range"]),
     ("no follow-on through a forward call",
@@ -495,7 +569,7 @@ BROKEN = [
      ["<stdin>:2:8: Type Error: Type mismatch"]),
     ("lifted helper error before parent error",
      b"let f (n : int) : int =\n  for i = 0 to n do\n"
-     b"    let a = [| 1 |] in let b = a in b[0]; ()\n"
+     b"    let a = [| 1 |] in let b = a in b.(0); ()\n"
      b"  done; let r = ref 1 in !(if true then r else r)\n",
      ["<stdin>:3:"]),
     ("user names containing __ are separate functions",
@@ -525,7 +599,7 @@ NO_INTERNAL = [
     ("discarded ADT region",
      b"type t = A of int\nlet f () : int = (region (fun () -> A 1); 0)\n"),
     ("matrix row via alias",
-     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n"),
+     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n"),
 ]
 
 

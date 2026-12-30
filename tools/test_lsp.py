@@ -247,7 +247,7 @@ def check_7d(c, tmp):
     open_doc(c, "file://" + os.path.join(tmp, "vals.mcaml"),
              "let only_in_vals = [| 1; 2 |]\nlet g () : int = 0\n")
     d = open_doc(c, "file://" + os.path.join(tmp, "usev.mcaml"),
-                 "let main () : int = only_in_vals[0]\n")
+                 "let main () : int = only_in_vals.(0)\n")
     check(len(d) == 1 and "Undefined variable" in d[0]["message"],
           f"val from another document is unbound (got {d})")
 
@@ -265,9 +265,9 @@ def check_7e(c, tmp):
     check(len(d) == 1 and "is not bound by `let s = ref" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 3, "character": 3},
           f"knormal deref error located (got {d})")
-    text = "let main () : int =\n  [| 1; 2 |][0]\n"
+    text = "let main () : int =\n  [| 1; 2 |].(0)\n"
     d = open_doc(c, "file://" + os.path.join(tmp, "kidx.mcaml"), text)
-    check(len(d) == 1 and "only a named array can be indexed" in d[0]["message"]
+    check(len(d) == 1 and "an array literal must be bound with let" in d[0]["message"]
           and d[0]["range"]["start"] == {"line": 1, "character": 2},
           f"knormal index error located (got {d})")
     text = "let main () : int =\n  let unused = 1 in\n  2\n"

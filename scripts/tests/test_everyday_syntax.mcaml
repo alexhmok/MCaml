@@ -66,13 +66,13 @@ let t_pipe_not () = int_of (false |> not) (* 1 *)
 (* ---- let ---- *)
 
 let t_let_unit () =
-  let () = log[1] := 6 in
+  let () = log.(1) <- 6 in
   let _ = double 3 in
-  log[1] (* 6 *)
+  log.(1) (* 6 *)
 
 let t_let_unit_param () =
   let run f = let () = f 8 in 1 in
-  run (fun v -> log[1] := v) + log[1] (* 9 *)
+  run (fun v -> log.(1) <- v) + log.(1) (* 9 *)
 
 let t_let_tuple () = let a, b = (3, 4) in let c, d = b, a in c * 10 + d (* 43 *)
 let t_let_nested () =
@@ -106,7 +106,7 @@ let t_annot_float () = to_int ((2.5 : float) *. 2.0) (* 5 *)
 let t_annot_ref () =
   let r : int ref = ref 3 in
   let a : arr[int, 2] = [| 1; 2 |] in
-  r := !r + a[1];
+  r := !r + a.(1);
   !r (* 5 *)
 let t_annot_match () =
   match (Circle 4 : shape) with (Circle r : shape) -> r | Square (s : int) -> s (* 4 *)
@@ -117,8 +117,8 @@ let t_let_and () =
   x * 10 + y (* 21 *)
 let t_let_and_fun () =
   let n = 5 in
-  let f x = x + n and n = 100 and (p, q) = (n, 1) and () = log[1] := n in
-  f 1 * 1000 + n * 10 + p + q + log[1] (* 7011 *)
+  let f x = x + n and n = 100 and (p, q) = (n, 1) and () = log.(1) <- n in
+  f 1 * 1000 + n * 10 + p + q + log.(1) (* 7011 *)
 let t_let_and_rec () =
   let f x = x * 2 in
   let f x = f x + 1 and g x = f x in
@@ -126,8 +126,8 @@ let t_let_and_rec () =
 
 let one x = x + 1
 and two x = x + 2
-let t_top_and () = one 1 * 10 + two 1 + table[2] * 100 (* 723 *)
-let t_top_annot () = to_int (halves[1] *. 2.0) (* 3 *)
+let t_top_and () = one 1 * 10 + two 1 + table.(2) * 100 (* 723 *)
+let t_top_annot () = to_int (halves.(1) *. 2.0) (* 3 *)
 
 (* ---- records, lists, sequences ---- *)
 
@@ -141,8 +141,8 @@ let t_pun_param () = (move (make 1 2) 10).x (* 11 *)
 let t_pun_match () = match make 6 7 with { y; _; } -> y (* 7 *)
 let t_trailing () =
   let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t in
-  let n = begin log[1] := 1; len [1; 2; 3;]; end in
-  (log[1] := n; n + log[1];) (* 6 *)
+  let n = begin log.(1) <- 1; len [1; 2; 3;]; end in
+  (log.(1) <- n; n + log.(1);) (* 6 *)
 
 (* ---- open constructs after an operator ---- *)
 
@@ -246,17 +246,17 @@ let t_assert_true () = assert (1 < 2); assert true; 5 (* 5 *)
 
 let checked n = assert (n > 0); n * 10
 let a_direct n = checked n + 1
-let rec a_deep n = if n = 0 then (assert (table[0] = 5); 0) else 1 + a_deep (n - 1)
+let rec a_deep n = if n = 0 then (assert (table.(0) = 5); 0) else 1 + a_deep (n - 1)
 let a_loop n =
   let sum = ref 0 in
   for i = 0 to n do
     assert (i <> 40000);
     sum := !sum + i mod 7
   done;
-  log[2] := !sum;
+  log.(2) <- !sum;
   !sum
 let a_false s = match s with 1 -> 10 | 2 -> 20 | _ -> assert false
-let a_unit b = (if b then log[3] := 1 else assert false); log[3] := log[3] + 1; log[3]
+let a_unit b = (if b then log.(3) <- 1 else assert false); log.(3) <- log.(3) + 1; log.(3)
 let a_closure n =
   let f = if n > 5 then (fun v -> (assert (v > n); v)) else (fun v -> v + n) in
   let xs = [f 7; f 8] in
@@ -265,12 +265,12 @@ let a_heap n = let p = make n 1 in assert (p.x <> 3); p.x + p.y
 
 (* ---- top-level statements, run by __globals_init ---- *)
 
-let () = log[0] := table[1] * 10
+let () = log.(0) <- table.(1) * 10
 let _ = double 3
 let () =
   let total = ref 0 in
   for i = 0 to 20000 do
     total := !total + i mod 3
   done;
-  log[0] := log[0] + !total
-let () = assert (log[0] > 100)
+  log.(0) <- log.(0) + !total
+let () = assert (log.(0) > 100)

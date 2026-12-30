@@ -7,7 +7,7 @@ type typ =
   | TSelector
   | TPos
   | TArrStatic of typ * int
-  | TArrDyn of typ
+  | TArray of typ
   | TMat of typ * int * int
   | TRef of typ
   | TList of typ
@@ -47,7 +47,6 @@ type binop =
   | Geq
   | And
   | Or
-type heap_pool = PoolScratch | PoolPermheap
 type bitop = Land | Lor | Lxor | Lsl | Lsr | Asr
 type expr =
     Int of int
@@ -65,9 +64,7 @@ type expr =
   | Seq of expr * expr
   | Array of expr list
   | Index1 of expr * expr
-  | Index2 of expr * expr * expr
   | IndexSet1 of expr * expr * expr
-  | IndexSet2 of expr * expr * expr * expr
   | Unit
   | Ref of expr
   | Deref of expr

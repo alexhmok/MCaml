@@ -145,7 +145,7 @@ let t_update_nested () : int =                                          (* 624 *
 (* --- aliases --- *)
 let swap (p : score pair) : score pair = match p with (a, b) -> (b, a)
 let t_alias () : int = match swap (1, 2) with (a, b) -> a * 10 + b     (* 21 *)
-let total (g : grid) : score = g[0] + g[1] + g[2] + g[3]
+let total (g : grid) : score = g.(0) + g.(1) + g.(2) + g.(3)
 let t_alias_arr () : int = let g = [| 1; 2; 3; 4 |] in total g         (* 10 *)
 let shade_of (s : shade) : int = match s with Dark -> 1 | Light n -> n
 let t_alias_adt () : int = shade_of (Light 40) + shade_of Dark         (* 41 *)
@@ -225,11 +225,11 @@ let use_all (f : int -> int) (n : int) : int =
     if i >= n then 0
     else begin
       hits := !hits + 1;
-      a[i] := a[i] + 1;
+      a.(i) <- a.(i) + 1;
       let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t in
-      f a[i] + len l + go (i + 1)
+      f a.(i) + len l + go (i + 1)
     end in
-  go 0 * 10 + !hits + a[2]
+  go 0 * 10 + !hits + a.(2)
 let t_captures () : int = use_all (fun (x : int) -> x * 2) 3             (* 1384 *)
 (* as a value; nested in a loop, a lambda and another local function *)
 let t_local_value () : int =                                            (* 63 *)
