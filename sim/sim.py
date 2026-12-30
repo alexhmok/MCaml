@@ -7,10 +7,12 @@ macro substitution, early returns, and frame-stack save/restore.
 from __future__ import annotations
 
 import copy
+import decimal
 import math
 import os
 import re
 import sys
+import unicodedata
 
 sys.setrecursionlimit(200000)
 
@@ -53,6 +55,14 @@ class _CallFailed(_CommandFailed):
     callee's `$(key)` holes uses, or a macro function is called without
     `with`. Nothing of the callee runs and its invocation costs nothing
     against maxCommandChainLength (measured on the 26.3 server)."""
+
+
+class _Unparsable(Exception):
+    """Compiling a command vanilla rejects. In a file: the whole file does
+    not load. In a macro line, once substituted: the call does not start.
+    Raised only where the sim is sure (SNBT, NBT paths, text components,
+    `scoreboard players set|add|remove` amounts); a command it merely does
+    not model stays a no-op."""
 
 
 # Result of an `execute` chain whose INTERMEDIATE condition failed: vanilla's
@@ -167,6 +177,10 @@ class World:
         # executed ones are logged here so tests can assert on the
         # visualization command stream.
         self.viz: list[str] = []
+        # Text of every `tellraw` that ran, whatever its target and even
+        # though nobody is online (the command itself still fails then).
+        # Components the sim does not model show as `<kind:argument>`.
+        self.chat: list[str] = []
         # `schedule function mcaml:<f> ...` targets, in execution order.
         # The sim does not run them (schedule is a no-op); drivers that
         # emulate ticks (sim/debug.py) may.
@@ -234,9 +248,10 @@ def _floor_mod(a: int, b: int) -> int:
 # int or float; no byte/short/long distinction). Paths follow vanilla's
 # NbtPathArgument (decompiled 26.3, measured on the server 2026-12-08:
 # verify/tests/sim_semantics/s_*):
-#   * a path is nodes `key`, `[n]` (negative counts from the end), `[]`
-#     (every element); other forms (`{…}` filters, quoted keys) are not
-#     modelled and match nothing;
+#   * a path is nodes `key` or `"key"`, `[n]` (negative counts from the
+#     end), `[]` (every element), `[{…}]` (elements matching a filter),
+#     `key{…}` (the value if it matches) and a leading `{…}` (the root if it
+#     matches); anything else does not parse (t_n_path*);
 #   * READS (`data get`, `if data`, `with storage`, `set from`) never
 #     create anything; an out-of-range index or a missing key matches
 #     nothing, so `data get` FAILS (its `store` callback gets 0);
@@ -244,8 +259,13 @@ def _floor_mod(a: int, b: int) -> int:
 #     missing compound children on the way (as the container the next
 #     node needs: `{}` before a key, `[]` before an index), but never
 #     list elements: a write to `arr[5]` of a 2-element list (or to
-#     `nope[0]`) changes nothing — though `nope: []` is left created.
-_KEY, _IDX, _ALL = 0, 1, 2
+#     `nope[0]`) changes nothing — though `nope: []` is left created. A
+#     filter that matches no element appends a copy of itself (t_n_write*).
+# Strings are Java's: sequences of UTF-16 units, so that length and `set
+# string` count as vanilla does. A character above U+FFFF is two units
+# (_u16, applied to every file when it is loaded); `text` turns a string
+# back into an ordinary Python one, as World.say and World.chat hold.
+_KEY, _IDX, _ALL, _ELEM, _KEYIF, _ROOTIF = 0, 1, 2, 3, 4, 5
 _MISSING = object()
 _PATHS: dict = {}
 
@@ -261,50 +281,90 @@ def _parse_path(path: str):
     nodes = _PATHS.get(path, _MISSING)
     if nodes is not _MISSING:
         return nodes
-    out = []
-    i, n = 0, len(path)
-    want_key = True
-    ok = n > 0
-    while ok and i < n:
-        c = path[i]
-        if c == '[':
-            j = path.find(']', i)
-            if j < 0:
-                ok = False
-                break
-            inner = path[i + 1:j].strip()
-            if inner == '':
-                out.append((_ALL, None))
-            elif inner.lstrip('-').isdigit() and inner.count('-') <= 1 \
-                    and not inner.endswith('-'):
-                out.append((_IDX, int(inner)))
-            else:
-                ok = False
-                break
-            i = j + 1
-            want_key = False
-        elif c == '.':
-            if want_key:
-                ok = False
-                break
-            want_key = True
-            i += 1
-        else:
-            if not want_key:
-                ok = False
-                break
-            j = i
-            while j < n and path[j] not in '.[]{}"\' ':
-                j += 1
-            if j == i:
-                ok = False
-                break
-            out.append((_KEY, path[i:j]))
-            i = j
-            want_key = False
-    nodes = tuple(out) if ok and not want_key else None
+    try:
+        nodes = tuple(_path_nodes(path))
+    except _Unparsable:
+        nodes = None
     _PATHS[path] = nodes
     return nodes
+
+
+_RE_INDEX = re.compile(r'\[(-?[0-9]+)\]')
+_RE_NAME = re.compile(r'[^ "\'\[\].{}]+')
+
+
+def _path_nodes(path: str) -> list:
+    out = []
+    i, n = 0, len(path)
+    if n == 0:
+        raise _Unparsable(path)
+    while i < n:
+        c = path[i]
+        if c == '[':
+            m = _RE_INDEX.match(path, i)
+            if m:
+                out.append((_IDX, int(m.group(1))))
+                i = m.end()
+            elif path.startswith('[]', i):
+                out.append((_ALL, None))
+                i += 2
+            else:
+                if not path.startswith('[{', i):
+                    raise _Unparsable(path)
+                v, i = _snbt_compound(path, i + 1)
+                if not path.startswith(']', i):
+                    raise _Unparsable(path)
+                i += 1
+                out.append((_ELEM, v))
+        elif c == '{':
+            if out:
+                raise _Unparsable(path)
+            v, i = _snbt_compound(path, i)
+            out.append((_ROOTIF, v))
+        else:
+            if c in '"\'':
+                key, i = _snbt_quoted(path, i)
+                if not key:
+                    raise _Unparsable(path)
+            else:
+                m = _RE_NAME.match(path, i)
+                if not m:
+                    raise _Unparsable(path)
+                key, i = m.group(), m.end()
+            if path.startswith('{', i):
+                v, i = _snbt_compound(path, i)
+                out.append((_KEYIF, (key, v)))
+            else:
+                out.append((_KEY, key))
+        if i < n and path[i] not in '[{':
+            if path[i] != '.':
+                raise _Unparsable(path)
+            i += 1              # a trailing dot is accepted, as in vanilla
+    return out
+
+
+def _nodes(path: str) -> tuple:
+    """The nodes of a path in a command; _Unparsable if it has none."""
+    nodes = _parse_path(path)
+    if nodes is None:
+        raise _Unparsable(path)
+    return nodes
+
+
+def _nbt_matches(want, t) -> bool:
+    """Whether [t] matches the filter [want]: a compound needs the filter's
+    keys, a list needs each of its elements somewhere (an empty one: an
+    empty list), anything else must be equal."""
+    if type(want) is dict:
+        return type(t) is dict and all(
+            k in t and _nbt_matches(v, t[k]) for k, v in want.items())
+    if type(want) is list:
+        if type(t) is not list:
+            return False
+        if not want:
+            return not t
+        return all(any(_nbt_matches(w, x) for x in t) for w in want)
+    return _nbt_same(want, t)
 
 
 def _nbt_step(cur: list, kind: int, arg) -> list:
@@ -313,11 +373,20 @@ def _nbt_step(cur: list, kind: int, arg) -> list:
         if kind == _KEY:
             if type(t) is dict and arg in t:
                 nxt.append(t[arg])
+        elif kind == _KEYIF:
+            if type(t) is dict and arg[0] in t \
+                    and _nbt_matches(arg[1], t[arg[0]]):
+                nxt.append(t[arg[0]])
+        elif kind == _ROOTIF:
+            if _nbt_matches(arg, t):
+                nxt.append(t)
         elif type(t) is list:
             if kind == _IDX:
                 j = arg if arg >= 0 else len(t) + arg
                 if 0 <= j < len(t):
                     nxt.append(t[j])
+            elif kind == _ELEM:
+                nxt.extend(x for x in t if _nbt_matches(arg, x))
             else:
                 nxt.extend(t)
     return nxt
@@ -333,8 +402,13 @@ def _nbt_match(root, nodes) -> list:
     return cur
 
 
+def _plain(nodes) -> bool:
+    """Only keys and indices: selects one place at most."""
+    return all(k <= _IDX for k, _ in nodes)
+
+
 def _walk(t, nodes):
-    """The value a path without `[]` selects in [t], or _MISSING."""
+    """The value a _plain path selects in [t], or _MISSING."""
     for kind, arg in nodes:
         if kind == _KEY:
             if type(t) is not dict:
@@ -364,7 +438,7 @@ def _getter(path: str):
         nodes = _parse_path(path)
         if nodes is None:
             g = lambda root: _MISSING
-        elif all(k != _ALL for k, _ in nodes):
+        elif _plain(nodes):
             g = lambda root: _walk(root, nodes)
         else:
             def g(root):
@@ -372,6 +446,27 @@ def _getter(path: str):
                 return m[0] if len(m) == 1 else _MISSING
         _GETTERS[path] = g
     return g
+
+
+def _nbt_container(kind):
+    """What vanilla creates to hold a node of [kind]."""
+    return [] if kind in (_IDX, _ALL, _ELEM) else {}
+
+
+def _nbt_create(cur: list, kind: int, arg, new) -> list:
+    """_nbt_step for a write: `key{…}` creates a missing key and `[{…}]` a
+    missing element as a copy of the filter, `[]` fills an empty list."""
+    for t in cur:
+        if kind == _KEYIF:
+            if type(t) is dict and arg[0] not in t:
+                t[arg[0]] = _nbt_copy(arg[1])
+        elif type(t) is list:
+            if kind == _ELEM:
+                if not any(_nbt_matches(arg, x) for x in t):
+                    t.append(_nbt_copy(arg))
+            elif kind == _ALL and not t:
+                t.append(new())
+    return _nbt_step(cur, kind, arg)
 
 
 def _nbt_parents(root, nodes) -> list:
@@ -387,12 +482,13 @@ def _nbt_parents(root, nodes) -> list:
                 if type(t) is dict:
                     v = t.get(arg, _MISSING)
                     if v is _MISSING:
-                        v = {} if nodes[i + 1][0] == _KEY else []
+                        v = _nbt_container(nodes[i + 1][0])
                         t[arg] = v
                     nxt.append(v)
             cur = nxt
         else:
-            cur = _nbt_step(cur, kind, arg)
+            cur = _nbt_create(cur, kind, arg,
+                              lambda: _nbt_container(nodes[i + 1][0]))
         if not cur:
             break
     return cur
@@ -411,7 +507,7 @@ def _nbt_copy(v):
 
 
 def _nbt_set1(root, nodes, value) -> int:
-    """_nbt_set for a path without `[]` (one place at most)."""
+    """_nbt_set for a _plain path."""
     t = root
     last = len(nodes) - 1
     for i in range(last):
@@ -448,8 +544,8 @@ def _nbt_set1(root, nodes, value) -> int:
 
 
 def _setter(nodes):
-    """The set function for [nodes]: _nbt_set1 unless it has `[]`."""
-    return _nbt_set1 if all(k != _ALL for k, _ in nodes) else _nbt_set
+    """The set function for [nodes]: _nbt_set1 if they are _plain."""
+    return _nbt_set1 if _plain(nodes) else _nbt_set
 
 
 def _nbt_set(root, nodes, value) -> int:
@@ -468,10 +564,22 @@ def _nbt_set(root, nodes, value) -> int:
             if type(p) is dict and not _nbt_same(p.get(arg, _MISSING), value):
                 p[arg] = _nbt_copy(value) if n else value
                 n += 1
+        elif kind == _KEYIF:
+            if type(p) is dict and arg[0] in p \
+                    and _nbt_matches(arg[1], p[arg[0]]) \
+                    and not _nbt_same(p[arg[0]], value):
+                p[arg[0]] = _nbt_copy(value) if n else value
+                n += 1
         elif type(p) is list:
             if kind == _IDX:
                 j = arg if arg >= 0 else len(p) + arg
                 idxs = (j,) if 0 <= j < len(p) else ()
+            elif not p:
+                p.append(_nbt_copy(value) if n else value)
+                n += 1
+                continue
+            elif kind == _ELEM:
+                idxs = [j for j, x in enumerate(p) if _nbt_matches(arg, x)]
             else:
                 idxs = range(len(p))
             for j in idxs:
@@ -482,8 +590,9 @@ def _nbt_set(root, nodes, value) -> int:
 
 
 def _nbt_append(root, nodes, new) -> int:
-    """`data modify … append value`: the target (created as `[]` when a
-    missing compound child) must be a list; the number appended to."""
+    """`data modify … append`: the target (created as `[]` when a missing
+    compound child) must be a list; the number of lists appended to.
+    [new] gives fresh copies of the values to append."""
     kind, arg = nodes[-1]
     targets = []
     for p in _nbt_parents(root, nodes):
@@ -494,11 +603,11 @@ def _nbt_append(root, nodes, new) -> int:
                     t = p[arg] = []
                 targets.append(t)
         else:
-            targets.extend(_nbt_step([p], kind, arg))
+            targets.extend(_nbt_create([p], kind, arg, list))
     n = 0
     for t in targets:
         if type(t) is list:
-            t.append(new())
+            t.extend(new())
             n += 1
     return n
 
@@ -511,12 +620,21 @@ def _nbt_remove(root, nodes) -> int:
             if type(p) is dict and arg in p:
                 del p[arg]
                 n += 1
+        elif kind == _KEYIF:
+            if type(p) is dict and arg[0] in p \
+                    and _nbt_matches(arg[1], p[arg[0]]):
+                del p[arg[0]]
+                n += 1
         elif type(p) is list:
             if kind == _IDX:
                 j = arg if arg >= 0 else len(p) + arg
                 if 0 <= j < len(p):
                     p.pop(j)
                     n += 1
+            elif kind == _ELEM:
+                keep = [x for x in p if not _nbt_matches(arg, x)]
+                n += len(p) - len(keep)
+                p[:] = keep
             else:
                 n += len(p)
                 p.clear()
@@ -554,15 +672,6 @@ def _single(world: World, sid: str, path: str):
     return _getter(path)(_storage_root(world, sid))
 
 
-def _select(world: World, sid: str, path: str) -> list:
-    """Every value [path] selects, in order."""
-    nodes = _parse_path(path)
-    cur = [_storage_root(world, sid)] if nodes is not None else []
-    for kind, arg in nodes or ():
-        cur = _nbt_step(cur, kind, arg)
-    return cur
-
-
 def storage_get(world: World, sid: str, path: str):
     """The value at [path] (None when it selects nothing or several)."""
     v = _single(world, sid, path)
@@ -579,71 +688,356 @@ def storage_set_scalar(world: World, sid: str, path: str, value: int) -> None:
     storage_set_value(world, sid, path, value)
 
 
-_NUM_RE = re.compile(r'([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([bBsSlLfFdD]?)$')
+# --- SNBT (26.3's grammar; every form measured in t_n_snbt*) -------------
+
+def _u16(s: str) -> str:
+    """[s] as UTF-16 units, one character each."""
+    if s.isascii() or max(s) <= '\uffff':
+        return s
+    b = s.encode('utf-16-le', 'surrogatepass')
+    return ''.join(chr(b[i] | b[i + 1] << 8) for i in range(0, len(b), 2))
+
+
+_RE_SURROGATE = re.compile('[\ud800-\udfff]')
+
+
+def text(s: str) -> str:
+    """A sim string as an ordinary Python string (surrogate pairs joined;
+    half of one stays as it is)."""
+    if s.isascii() or not _RE_SURROGATE.search(s):
+        return s
+    return s.encode('utf-16-le', 'surrogatepass').decode(
+        'utf-16-le', 'surrogatepass')
+
+
+_RE_SPACE = re.compile(r'\s*', re.A)
+_RE_PLAIN_INT = re.compile(r'-?(?:0|[1-9][0-9]{0,8})\Z')
+_DIGITS = '[0-9](?:[0-9_]*[0-9])?'
+_EXP = '[eE][+-]?' + _DIGITS
+_RE_FLOAT = re.compile(
+    rf'([+-]?)\s*({_DIGITS}\.(?:{_DIGITS})?(?:{_EXP})?|\.{_DIGITS}(?:{_EXP})?'
+    rf'|{_DIGITS}{_EXP}|{_DIGITS}(?=[fFdD]))[fFdD]?', re.A)
+_RE_INTEGER = re.compile(
+    r'([+-]?)\s*(?:0[xX]([0-9a-fA-F](?:[0-9a-fA-F_]*[0-9a-fA-F])?)'
+    r'|0[bB]([01](?:[01_]*[01])?)|(0|[1-9](?:[0-9_]*[0-9])?))'
+    r'([uUsS]?[bBsSiIlL])?', re.A)
+_RE_WORD = re.compile(r'[A-Za-z0-9._+-]+')
+_INT_BITS = {'b': 8, 's': 16, 'i': 32, 'l': 64}
+_ESCAPES = {'b': '\b', 's': ' ', 't': '\t', 'n': '\n', 'f': '\f', 'r': '\r',
+            '\\': '\\', "'": "'", '"': '"'}
+_HEX_ESCAPES = {'x': 2, 'u': 4, 'U': 8}
+
+
+def _snbt_quoted(s: str, i: int):
+    """(contents, end) of the quoted string starting at s[i]."""
+    quote = s[i]
+    j = s.find(quote, i + 1)
+    if j >= 0 and s.find('\\', i, j) < 0:
+        return s[i + 1:j], j + 1
+    out = []
+    i += 1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == quote:
+            return ''.join(out), i + 1
+        i += 1
+        if c != '\\':
+            out.append(c)
+            continue
+        e = s[i:i + 1]
+        i += 1
+        if e in _HEX_ESCAPES:
+            k = _HEX_ESCAPES[e]
+            h = s[i:i + k]
+            if len(h) != k or not re.fullmatch('[0-9a-fA-F]+', h) \
+                    or int(h, 16) > 0x10ffff:
+                raise _Unparsable(s)
+            out.append(_u16(chr(int(h, 16))))
+            i += k
+        elif e == 'N':
+            j = s.find('}', i)
+            try:
+                out.append(_u16(unicodedata.lookup(s[i + 1:j])))
+            except KeyError:
+                raise _Unparsable(s) from None
+            if s[i:i + 1] != '{' or j < 0:
+                raise _Unparsable(s)
+            i = j + 1
+        elif e and e in _ESCAPES:
+            out.append(_ESCAPES[e])
+        else:
+            raise _Unparsable(s)
+    raise _Unparsable(s)
+
+
+def _snbt_ws(s: str, i: int) -> int:
+    return _RE_SPACE.match(s, i).end()
+
+
+def _snbt_items(s: str, i: int, close: str, item):
+    """`item , item … ,? close` from s[i] on; the end."""
+    while True:
+        i = _snbt_ws(s, i)
+        if s.startswith(close, i):
+            return i + 1
+        i = _snbt_ws(s, item(i))
+        if s.startswith(',', i):
+            i += 1
+        elif not s.startswith(close, i):
+            raise _Unparsable(s)
+
+
+def _snbt_compound(s: str, i: int):
+    if not s.startswith('{', i):
+        raise _Unparsable(s)
+    out = {}
+
+    def item(i):
+        if s[i:i + 1] in ('"', "'"):
+            k, i = _snbt_quoted(s, i)
+        else:
+            m = _RE_WORD.match(s, i)
+            if not m:
+                raise _Unparsable(s)
+            k, i = m.group(), m.end()
+        i = _snbt_ws(s, i)
+        if not k or not s.startswith(':', i):
+            raise _Unparsable(s)
+        out[k], i = _snbt_value(s, i + 1)
+        return i
+    return out, _snbt_items(s, i + 1, '}', item)
+
+
+def _snbt_value(s: str, i: int):
+    """(value, end) of the SNBT value at s[i], leading space skipped."""
+    i = _snbt_ws(s, i)
+    c = s[i:i + 1]
+    if not c:
+        raise _Unparsable(s)
+    if c in '"\'':
+        return _snbt_quoted(s, i)
+    if c == '{':
+        return _snbt_compound(s, i)
+    if c == '[':
+        out = []
+        array = re.compile(r'\s*([BIL])\s*;', re.A).match(s, i + 1)
+
+        def item(i):
+            v, i = _snbt_value(s, i)
+            if array and type(v) is not int:
+                raise _Unparsable(s)
+            out.append(v)
+            return i
+        return out, _snbt_items(s, array.end() if array else i + 1, ']', item)
+    if c in '+-.0123456789':
+        m = _RE_FLOAT.match(s, i)
+        if m:
+            v = 0.0 + float((m.group(1) + m.group(2)).replace('_', ''))
+            if math.isinf(v):
+                raise _Unparsable(s)
+        else:
+            m = _RE_INTEGER.match(s, i)
+            if not m:
+                raise _Unparsable(s)
+            sign, hx, bn, dec, suf = m.groups()
+            v = (int(hx, 16) if hx else int(bn, 2) if bn else int(dec))
+            if sign == '-':
+                v = -v
+            suf = (suf or 'i').lower()
+            bits = _INT_BITS[suf[-1]]
+            unsigned = suf[0] == 'u' if len(suf) == 2 else dec is None
+            if unsigned:
+                if not 0 <= v < 1 << bits or sign == '-':
+                    raise _Unparsable(s)
+                if v >= 1 << bits - 1:
+                    v -= 1 << bits
+            elif not -(1 << bits - 1) <= v < 1 << bits - 1:
+                raise _Unparsable(s)
+        i = m.end()
+        if _RE_WORD.match(s, i):
+            raise _Unparsable(s)
+        return v, i
+    m = _RE_WORD.match(s, i)
+    if not m:
+        raise _Unparsable(s)
+    w, i = m.group(), m.end()
+    if s.startswith('(', _snbt_ws(s, i)):       # bool(x); uuid: not modelled
+        if w != 'bool':
+            raise _Unparsable(s)
+        v, i = _snbt_value(s, _snbt_ws(s, i) + 1)
+        i = _snbt_ws(s, i)
+        if type(v) not in (int, float) or not s.startswith(')', i):
+            raise _Unparsable(s)
+        return int(v != 0), i + 1
+    low = w.lower()
+    return (1 if low == 'true' else 0 if low == 'false' else w), i
 
 
 def _parse_nbt_value(s: str):
-    s = s.strip()
-    if s.startswith('['):
-        inner = s[1:-1].strip()
-        if inner[:2] in ('I;', 'B;', 'L;'):      # typed arrays
-            inner = inner[2:].strip()
-        if not inner:
-            return []
-        return [_parse_nbt_value(x) for x in _split_nbt_compound(inner)]
-    if s.startswith('{'):
-        result = {}
-        inner = s[1:-1].strip()
-        if not inner:
-            return result
-        for pair in _split_nbt_compound(inner):
-            k, v = pair.split(':', 1)
-            k = k.strip()
-            if len(k) >= 2 and k[0] == k[-1] and k[0] in '"\'':
-                k = k[1:-1]
-            result[k] = _parse_nbt_value(v.strip())
-        return result
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in '"\'':
-        return s[1:-1]
-    m = _NUM_RE.match(s)
-    if m:
-        num, suf = m.group(1), m.group(2).lower()
-        if suf in ('f', 'd') or not re.fullmatch(r'[+-]?\d+', num):
-            return float(num)
-        return int(num)
-    if s in ('true', 'false'):
-        return 1 if s == 'true' else 0
-    return s
+    """The SNBT value [s] is, all of it; _Unparsable otherwise."""
+    if _RE_PLAIN_INT.match(s):
+        return int(s)
+    v, i = _snbt_value(s, 0)
+    if i != len(s):
+        raise _Unparsable(s)
+    return v
 
 
-def _split_nbt_compound(s: str) -> list[str]:
-    """Split on top-level commas (outside brackets, braces and quotes)."""
-    parts = []
-    depth = 0
-    quote = None
-    current = []
-    for ch in s:
-        if quote:
-            current.append(ch)
-            if ch == quote:
-                quote = None
-        elif ch in '"\'':
-            quote = ch
-            current.append(ch)
-        elif ch in ('{', '['):
-            depth += 1
-            current.append(ch)
-        elif ch in ('}', ']'):
-            depth -= 1
-            current.append(ch)
-        elif ch == ',' and depth == 0:
-            parts.append(''.join(current))
-            current = []
-        else:
-            current.append(ch)
-    if current:
-        parts.append(''.join(current))
-    return [p.strip() for p in parts if p.strip()]
+_RE_BARE_KEY = re.compile(r'[A-Za-z._][A-Za-z0-9._+-]*\Z')
+_RE_CONTROL = re.compile('[\x00-\x1f]')
+_CONTROL = {v: '\\' + k for k, v in _ESCAPES.items() if v < ' '}
+
+
+def _snbt_quote(s: str) -> str:
+    """Vanilla's StringTag.quoteAndEscape: in double quotes, or in single
+    ones if a double quote comes before any single one."""
+    a, b = s.find('"'), s.find("'")
+    q = "'" if a >= 0 and (b < 0 or a < b) else '"'
+    s = s.replace('\\', '\\\\').replace(q, '\\' + q)
+    return q + _RE_CONTROL.sub(
+        lambda m: _CONTROL.get(m.group()) or f'\\x{ord(m.group()):02X}',
+        s) + q
+
+
+def _snbt_text(v, sp: str) -> str:
+    """[v] as vanilla prints it: with [sp] '' as a macro argument (keys
+    sorted), with ' ' as a component or `data get` shows it (keys in the
+    order of Java's hash table). Every fraction is a double, every other
+    number an int (the sim has no float, byte, short, long or array)."""
+    if type(v) is str:
+        return _snbt_quote(v)
+    if type(v) is dict:
+        return '{' + (',' + sp).join(
+            (k if _RE_BARE_KEY.match(k) and k.lower() not in ('true', 'false')
+             else _snbt_quote(k)) + ':' + sp + _snbt_text(v[k], sp)
+            for k in (_hash_order(v) if sp else sorted(v))) + '}'
+    if type(v) is list:
+        return '[' + (',' + sp).join(_snbt_text(x, sp) for x in v) + ']'
+    if type(v) is float:
+        return _java_double(v) + 'd'
+    return str(v)
+
+
+def _hash_order(keys) -> list:
+    """[keys] as a java.util.HashMap iterates over them."""
+    if len(keys) < 2:
+        return list(keys)
+    size = 16
+    while len(keys) > size * 3 // 4:
+        size *= 2
+
+    def bucket(k):
+        h = 0
+        for c in k:
+            h = h * 31 + ord(c) & 0xffffffff
+        return (h ^ h >> 16) & size - 1
+    return sorted(keys, key=bucket)
+
+
+def _java_double(v: float) -> str:
+    """Double.toString."""
+    if v == 0 or 1e-3 <= abs(v) < 1e7:
+        r = repr(v)
+        return r if 'e' not in r else f'{v:f}'
+    sign, digits, exp = decimal.Decimal(repr(v)).as_tuple()
+    ds = ''.join(map(str, digits)).rstrip('0') or '0'
+    e = len(digits) + exp - 1
+    return f"{'-' if sign else ''}{ds[0]}.{ds[1:] or '0'}E{e}"
+
+
+# --- text components (26.3; measured in t_c_*) -----------------------------
+# A component value is compiled to fn(world) -> its text. Modelled: `text`,
+# `score`, storage `nbt`, `extra`, lists; others show as `<kind:argument>`.
+# Checked: the content's fields, `extra`, `color` and the on/off styles;
+# other style fields (events, fonts, …) are accepted as they are.
+_COLORS = frozenset((
+    'black dark_blue dark_green dark_aqua dark_red dark_purple gold gray '
+    'dark_gray blue green aqua red light_purple yellow white').split())
+_STYLES = ('bold', 'italic', 'underlined', 'strikethrough', 'obfuscated')
+
+
+def _component(v):
+    if type(v) is str:
+        return lambda world: v
+    if type(v) is list and v:
+        parts = [_component(x) for x in v]
+        return lambda world: ''.join([p(world) for p in parts])
+    if type(v) is not dict:
+        raise _Unparsable(v)
+    show = _component_content(v)
+    c = v.get('color')
+    if c is not None and not (type(c) is str and (
+            c in _COLORS or re.fullmatch('#[0-9a-fA-F]{1,6}', c))):
+        raise _Unparsable(v)
+    for k in _STYLES:
+        if k in v and type(v[k]) not in (int, float):
+            raise _Unparsable(v)
+    if 'extra' in v:
+        if type(v['extra']) is not list:
+            raise _Unparsable(v)
+        extra = _component(v['extra'])
+        return lambda world: show(world) + extra(world)
+    return show
+
+
+def _component_content(v: dict):
+    def field(d, k):
+        if type(d.get(k)) is not str:
+            raise _Unparsable(v)
+        return d[k]
+    if 'text' in v:
+        s = field(v, 'text')
+        return lambda world: s
+    for k in ('translate', 'keybind'):
+        if k in v:
+            s = f'<{k}:{field(v, k)}>'
+            return lambda world: s
+    if 'score' in v:
+        sc = v['score']
+        if type(sc) is not dict:
+            raise _Unparsable(v)
+        name, obj = field(sc, 'name'), field(sc, 'objective')
+        if name.startswith('@'):
+            return lambda world: f'<score:{name}>'
+        if obj != 'vars':           # the only objective there is
+            return lambda world: ''
+        return lambda world: str(world.scores.get(name, ''))
+    if 'selector' in v:
+        s = f'<selector:{field(v, "selector")}>'
+        return lambda world: s
+    if 'nbt' in v:
+        path = field(v, 'nbt')
+        nodes = _nodes(path)
+        if 'storage' not in v:
+            if 'entity' not in v and 'block' not in v:
+                raise _Unparsable(v)
+            return lambda world: f'<nbt:{path}>'
+        sid = field(v, 'storage')
+        # `interpret` and `separator` are lenient: a value of the wrong
+        # type counts as absent.
+        flag = v.get('interpret')
+        interpret = type(flag) in (int, float) and int(flag) != 0
+        try:
+            sep = _component(v['separator']) if 'separator' in v else None
+        except _Unparsable:
+            sep = None
+
+        def show(world):
+            out = []
+            for t in _nbt_match(_storage_root(world, sid), nodes):
+                if not interpret:
+                    out.append(_snbt_text(t, ' '))
+                    continue
+                try:
+                    out.append(_component(t)(world))
+                except _Unparsable:
+                    pass            # logged by vanilla, shows nothing
+            return (sep(world) if sep else ', ').join(out)
+        return show
+    if 'sprite' in v or 'player' in v or 'object' in v:
+        return lambda world: '<object>'
+    raise _Unparsable(v)
 
 
 def _data_count(world: World, sid: str, path: str) -> int:
@@ -652,7 +1046,7 @@ def _data_count(world: World, sid: str, path: str) -> int:
     if nodes is None:
         return 0
     root = _storage_root(world, sid)
-    if all(k != _ALL for k, _ in nodes):
+    if _plain(nodes):
         return 0 if _walk(root, nodes) is _MISSING else 1
     return len(_nbt_match(root, nodes))
 
@@ -746,24 +1140,49 @@ def _noop(world, depth, macros):
     return None
 
 
-_RE_SCHED = re.compile(r'schedule function mcaml:(\S+)')
-_RE_SET = re.compile(r'scoreboard players set (\S+) (\S+) (-?\d+)$')
-_RE_RESET = re.compile(r'scoreboard players reset (\S+) (\S+)$')
-_RE_GET = re.compile(r'scoreboard players get (\S+) (\S+)$')
-_RE_ADD = re.compile(r'scoreboard players add (\S+) (\S+) (-?\d+)$')
-_RE_REMOVE = re.compile(r'scoreboard players remove (\S+) (\S+) (-?\d+)$')
-_RE_OPER = re.compile(
-    r'scoreboard players operation (\S+) (\S+) ([+\-*/%<>=]+) (\S+) (\S+)$')
-_RE_FUNC_WITH = re.compile(r'function mcaml:(\S+) with storage (\S+) (\S+)$')
-_RE_FUNC = re.compile(r'function mcaml:(\S+)$')
-_RE_DSET = re.compile(r'data modify storage (\S+) (.+?) set value (.+)$')
-_RE_DAPPEND = re.compile(r'data modify storage (\S+) (.+?) append value (.+)$')
-_RE_DREMOVE = re.compile(r'data remove storage (\S+) (.+)$')
-_RE_DGET = re.compile(r'data get storage (\S+) (\S+)(?: (-?[\d.]+))?$')
-_RE_DFROM = re.compile(
-    r'data modify storage (\S+) (\S+) (set|append) from storage (\S+) (\S+)$')
-_RE_RETURN_N = re.compile(r'return (-?\d+)$')
-_RE_TAG = re.compile(r'tag (.+) (add|remove) (\S+)$')
+# A path in a command: quoted keys and `{…}` filters may hold spaces.
+# Commands are matched with re.A (`\d` is 0-9, only ASCII white space
+# separates) and re.S (a macro can put a newline into a string), up to \Z
+# (`$` would accept one more newline).
+_QUOTED = r'''(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')'''
+_BRACES = r'\{(?:[^{}"\']|' + _QUOTED + r')*\}'
+for _ in range(6):              # nesting depth
+    _BRACES = r'\{(?:[^{}"\']|' + _QUOTED + '|' + _BRACES + r')*\}'
+_P = r'((?:[^\s"\'{}]|' + _QUOTED + '|' + _BRACES + ')+)'
+
+
+def _rx(pattern: str):
+    return re.compile(pattern, re.A | re.S)
+
+
+_RE_SCHED = _rx(r'schedule function mcaml:(\S+)')
+_RE_SET = _rx(r'scoreboard players set (\S+) (\S+) (-?\d+)\Z')
+_RE_RESET = _rx(r'scoreboard players reset (\S+) (\S+)\Z')
+_RE_GET = _rx(r'scoreboard players get (\S+) (\S+)\Z')
+_RE_ADD = _rx(r'scoreboard players add (\S+) (\S+) (-?\d+)\Z')
+_RE_REMOVE = _rx(r'scoreboard players remove (\S+) (\S+) (-?\d+)\Z')
+_RE_OPER = _rx(
+    r'scoreboard players operation (\S+) (\S+) ([+\-*/%<>=]+) (\S+) (\S+)\Z')
+_RE_FUNC_WITH = _rx(r'function mcaml:(\S+) with storage (\S+)(?: ' + _P + r')?\Z')
+_RE_FUNC = _rx(r'function mcaml:(\S+)\Z')
+_RE_DSET = _rx(r'data modify storage (\S+) ' + _P + r' set value (.*)\Z')
+_RE_DAPPEND = _rx(r'data modify storage (\S+) ' + _P + r' append value (.*)\Z')
+_RE_DREMOVE = _rx(r'data remove storage (\S+) (.+)\Z')
+_RE_DGET = _rx(r'data get storage (\S+) ' + _P + r'(?: (-?[\d.]+))?\Z')
+_RE_DFROM = _rx(
+    r'data modify storage (\S+) ' + _P + r' (set|append) from storage (\S+)'
+    r'(?: ' + _P + r')?\Z')
+_RE_DSTRING = _rx(
+    r'data modify storage (\S+) ' + _P + r' (set|append) string storage (\S+)'
+    r'(?: ' + _P + r'(?: (-?\d+)(?: (-?\d+))?)?)?\Z')
+# `data … storage` commands that parse but are not modelled (no-ops).
+_RE_DSTORAGE = _rx(r'data (?:get|merge|modify|remove) storage ')
+_RE_DOTHER = _rx(
+    r'data (?:merge storage \S+ .+|get storage \S+|modify storage \S+ '
+    + _P + r' (?:(?:prepend|insert -?\d+|merge) .+'
+    r'|(?:set|append) (?:from|string) (?:entity|block) .+))\Z')
+_RE_RETURN_N = _rx(r'return (-?\d+)\Z')
+_RE_TAG = _rx(r'tag (.+) (add|remove) (\S+)\Z')
 
 
 def _nbt_factory(text: str):
@@ -777,6 +1196,26 @@ def _nbt_factory(text: str):
     if isinstance(v, (list, dict)):
         return lambda: _nbt_copy(v)
     return lambda: v
+
+
+_RE_AMOUNT = _rx(r'scoreboard players (set|add|remove) ')
+
+
+def _bad_amount(cmd: str) -> bool:
+    """`scoreboard players set|add|remove HOLDER OBJECTIVE N` whose N
+    vanilla does not accept: `add`/`remove` take 0..2^31-1, `set` int32."""
+    m = _RE_AMOUNT.match(cmd)
+    if not m:
+        return False
+    holder = _token(cmd, m.end())       # a selector may hold spaces
+    toks = cmd[holder[1]:].split(' ') if holder else ()
+    if len(toks) != 3 or not _RE_INT.match(toks[2]):
+        return True
+    return not ((_INT_MIN if m.group(1) == 'set' else 0)
+                <= int(toks[2]) <= _INT_MAX)
+
+
+_RE_INT = _rx(r'-?\d+\Z')
 
 
 def _compile_plain(cmd: str):
@@ -823,10 +1262,10 @@ def _compile_plain(cmd: str):
         return op
 
     if cmd.startswith('say '):
-        text = cmd[4:]
+        said = text(cmd[4:])
 
         def op(world, depth, macros):
-            world.say.append(text)
+            world.say.append(said)
             return 1
         return op
 
@@ -932,12 +1371,15 @@ def _compile_plain(cmd: str):
     m = _RE_FUNC_WITH.match(cmd)
     if m:
         fname, sid, path = m.group(1), m.group(2), m.group(3)
+        if path is not None:
+            _nodes(path)
 
         def op(world, depth, macros):
             # FunctionCommand: the path must select exactly one compound
             # holding every `$(key)` the callee uses; otherwise the call
             # fails before the callee starts (and costs nothing).
-            macro_data = _single(world, sid, path)
+            macro_data = (_single(world, sid, path) if path is not None
+                          else _storage_root(world, sid))
             if type(macro_data) is not dict:
                 raise _CallFailed()
             # The arguments are substituted when the call starts: a write to
@@ -960,15 +1402,13 @@ def _compile_plain(cmd: str):
     m = _RE_DSET.match(cmd)
     if m:
         sid, path, new = m.group(1), m.group(2), _nbt_factory(m.group(3))
-
-        nodes = _parse_path(path)
-        put = _setter(nodes) if nodes is not None else None
+        nodes = _nodes(path)
+        put = _setter(nodes)
 
         def op(world, depth, macros):
             # The number of values changed; none ("Nothing changed", an
-            # index past the end, an unsupported path) fails.
-            n = (put(_storage_root(world, sid), nodes, new())
-                 if nodes is not None else 0)
+            # index past the end) fails.
+            n = put(_storage_root(world, sid), nodes, new())
             if not n:
                 raise _CommandFailed()
             return n
@@ -977,11 +1417,11 @@ def _compile_plain(cmd: str):
     m = _RE_DAPPEND.match(cmd)
     if m:
         sid, path, new = m.group(1), m.group(2), _nbt_factory(m.group(3))
-        nodes = _parse_path(path)
+        nodes = _nodes(path)
 
         def op(world, depth, macros):
-            n = (_nbt_append(_storage_root(world, sid), nodes, new)
-                 if nodes is not None else 0)
+            n = _nbt_append(_storage_root(world, sid), nodes,
+                            lambda: (new(),))
             if not n:
                 raise _CommandFailed()      # not a list
             return n
@@ -990,38 +1430,39 @@ def _compile_plain(cmd: str):
     m = _RE_DFROM.match(cmd)
     if m:
         sid, path, how, ssid, spath = m.groups()
-        nodes = _parse_path(path)
+        nodes = _nodes(path)
+        snodes = _nodes(spath) if spath is not None else ()
 
         def op(world, depth, macros):
-            if how == 'append' and '[]' in spath:
-                # every value the source path selects, read before any
-                # is appended (`x append from x[]` doubles x)
-                vs = _select(world, ssid, spath)
-            else:
-                v = _single(world, ssid, spath)
-                vs = [] if v is _MISSING else [v]
-            if not vs or nodes is None:
+            vs = _nbt_match(_storage_root(world, ssid), snodes)
+            if not vs:
                 raise _CommandFailed()      # no source value
-            root = _storage_root(world, sid)
-            if how == 'set':
-                n = _nbt_set(root, nodes, _nbt_copy(vs[0]))
-            else:
-                n = 0
-                for v in [_nbt_copy(v) for v in vs]:
-                    n += _nbt_append(root, nodes, lambda: _nbt_copy(v))
-            if not n:
+            return _modify(world, sid, nodes, how, vs)
+        return op
+
+    m = _RE_DSTRING.match(cmd)
+    if m:
+        sid, path, how, ssid, spath, start, end = m.groups()
+        nodes = _nodes(path)
+        snodes = _nodes(spath) if spath is not None else ()
+        start = None if start is None else int(start)
+        end = None if end is None else int(end)
+
+        def op(world, depth, macros):
+            vs = _nbt_match(_storage_root(world, ssid), snodes)
+            if not vs:
                 raise _CommandFailed()
-            return n
+            return _modify(world, sid, nodes, how,
+                           [_substring(v, start, end) for v in vs])
         return op
 
     m = _RE_DREMOVE.match(cmd)
     if m:
         sid, path = m.group(1), m.group(2)
-        nodes = _parse_path(path)
+        nodes = _nodes(path)
 
         def op(world, depth, macros):
-            n = (_nbt_remove(_storage_root(world, sid), nodes)
-                 if nodes is not None else 0)
+            n = _nbt_remove(_storage_root(world, sid), nodes)
             if not n:
                 raise _CommandFailed()      # nothing removed
             return n
@@ -1032,7 +1473,7 @@ def _compile_plain(cmd: str):
         sid, path = m.group(1), m.group(2)
         scale = m.group(3)
         scale = None if scale is None else _num(scale)
-
+        _nodes(path)
         get = _getter(path)
 
         def op(world, depth, macros):
@@ -1050,6 +1491,9 @@ def _compile_plain(cmd: str):
             return len(v)
         return op
 
+    if _RE_DSTORAGE.match(cmd) and not _RE_DOTHER.match(cmd):
+        raise _Unparsable(cmd)
+
     ent = _compile_entity_command(cmd)
     if ent is not None:
         return ent
@@ -1057,10 +1501,41 @@ def _compile_plain(cmd: str):
     for _p in _VIZ_COMMANDS:
         if cmd.startswith(_p):
             def op(world, depth, macros):
-                world.viz.append(cmd)
+                world.viz.append(text(cmd))
             return op
 
     return _noop
+
+
+def _modify(world, sid, nodes, how, values) -> int:
+    """`data modify … set|append` with the source's [values]: `set` takes
+    the last one, `append` adds all."""
+    root = _storage_root(world, sid)
+    if how == 'set':
+        n = _nbt_set(root, nodes, _nbt_copy(values[-1]))
+    else:
+        values = [_nbt_copy(v) for v in values]     # `x append from x[]`
+        n = _nbt_append(root, nodes, lambda: [_nbt_copy(v) for v in values])
+    if not n:
+        raise _CommandFailed()
+    return n
+
+
+def _substring(v, start, end) -> str:
+    """`set string` of a source value: a number is written out (a double
+    with its `d`), a list or compound fails; negative positions count from
+    the end, and a range outside the string fails."""
+    if type(v) in (list, dict):
+        raise _CommandFailed()
+    s = v if type(v) is str else _snbt_text(v, '')
+    if start is None:
+        return s
+    n = len(s)
+    lo = start if start >= 0 else n + start
+    hi = n if end is None else end if end >= 0 else n + end
+    if not 0 <= lo <= hi <= n:
+        raise _CommandFailed()
+    return s[lo:hi]
 
 
 def _num(text: str):
@@ -1070,23 +1545,55 @@ def _num(text: str):
         return float(text)
 
 
+# macro line -> [text, key, text, key, …, text]
+_TEMPLATES: dict = {}
+
+
+def _template(line: str) -> list:
+    parts = _TEMPLATES.get(line)
+    if parts is None:
+        parts = _TEMPLATES[line] = _MACRO_KEY_RE.split(
+            line[1:] if line.startswith('$') else line)
+    return parts
+
+
+def _macro_text(v) -> str:
+    """What `$(key)` becomes: a string's contents as they are, a number in
+    plain decimal notation, a list or compound as SNBT."""
+    if type(v) is str:
+        return v
+    if type(v) is float:
+        d = decimal.Decimal(repr(v)).quantize(
+            decimal.Decimal('1e-15'), context=_DECIMAL)
+        s = f'{d:f}'.rstrip('0').rstrip('.')
+        return re.sub(r'^(-?)0\.', r'\1.', s)      # Java: `.5`
+    return str(v) if type(v) is int else _snbt_text(v, '')
+
+
+_DECIMAL = decimal.Context(prec=400, rounding=decimal.ROUND_HALF_EVEN)
+
+
 def _apply_macros(line: str, macros: dict | None) -> str:
-    if line.startswith('$'):
-        line = line[1:]
-    if macros:
-        for k, v in macros.items():
-            line = line.replace(f'$({k})', str(v))
-    return line
+    """[line] without its `$`, each `$(key)` replaced once: a `$(…)` in an
+    argument stays text."""
+    parts = _template(line)
+    if not macros:
+        return line[1:] if line.startswith('$') else line
+    out = list(parts)
+    for i in range(1, len(parts), 2):
+        k = parts[i]
+        out[i] = _macro_text(macros[k]) if k in macros else f'$({k})'
+    return ''.join(out)
 
 
 # --- conditions ---
 
-_RE_C_RANGE = re.compile(r'score (\S+) (\S+) matches (-?\d+)\.\.(-?\d+)$')
-_RE_C_GE = re.compile(r'score (\S+) (\S+) matches (-?\d+)\.\.$')
-_RE_C_LE = re.compile(r'score (\S+) (\S+) matches \.\.(-?\d+)$')
-_RE_C_EQ = re.compile(r'score (\S+) (\S+) matches (-?\d+)$')
-_RE_C_CMP = re.compile(r'score (\S+) (\S+) ([<>=!]+) (\S+) (\S+)$')
-_RE_C_DATA = re.compile(r'data storage (\S+) (.+)$')
+_RE_C_RANGE = _rx(r'score (\S+) (\S+) matches (-?\d+)\.\.(-?\d+)\Z')
+_RE_C_GE = _rx(r'score (\S+) (\S+) matches (-?\d+)\.\.\Z')
+_RE_C_LE = _rx(r'score (\S+) (\S+) matches \.\.(-?\d+)\Z')
+_RE_C_EQ = _rx(r'score (\S+) (\S+) matches (-?\d+)\Z')
+_RE_C_CMP = _rx(r'score (\S+) (\S+) ([<>=!]+) (\S+) (\S+)\Z')
+_RE_C_DATA = _rx(r'data storage (\S+) (.+)\Z')
 _CMP = {'=': lambda a, b: a == b, '<': lambda a, b: a < b,
         '>': lambda a, b: a > b, '<=': lambda a, b: a <= b,
         '>=': lambda a, b: a >= b}
@@ -1152,6 +1659,7 @@ def _compile_cond(cond: str):
         m = _RE_C_DATA.match(cond)
         if m:
             sid, path = m.group(1), m.group(2)
+            _nodes(path)
             c = lambda world: _check_data_exists(world, sid, path)
             # `store result … if data …` stores the number of matches.
             _COND_COUNT[c] = lambda world: _data_count(world, sid, path)
@@ -1217,6 +1725,36 @@ def _compile_selector(text: str):
     return fn
 
 
+def _split_commas(s: str) -> list[str]:
+    """Split on top-level commas (outside brackets, braces and quotes)."""
+    parts = []
+    depth = 0
+    quote = None
+    current = []
+    for ch in s:
+        if quote:
+            current.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in '"\'':
+            quote = ch
+            current.append(ch)
+        elif ch in ('{', '['):
+            depth += 1
+            current.append(ch)
+        elif ch in ('}', ']'):
+            depth -= 1
+            current.append(ch)
+        elif ch == ',' and depth == 0:
+            parts.append(''.join(current))
+            current = []
+        else:
+            current.append(ch)
+    if current:
+        parts.append(''.join(current))
+    return [p.strip() for p in parts if p.strip()]
+
+
 def _compile_selector_at(text: str):
     m = re.fullmatch(r'@([eaprns])(?:\[(.*)\])?', text, re.S)
     if not m:
@@ -1226,7 +1764,7 @@ def _compile_selector_at(text: str):
     tests = []                       # predicates on an Entity
     dist = None
     origin = [None, None, None]
-    for arg in _split_nbt_compound(m.group(2) or ''):
+    for arg in _split_commas(m.group(2) or ''):
         if '=' not in arg:
             return None
         k, v = (x.strip() for x in arg.split('=', 1))
@@ -1344,7 +1882,7 @@ def _compile_entity_command(cmd: str):
         tags = _summon_tags(toks[5]) if len(toks) > 5 else []
 
         def op(world, depth, macros):
-            world.viz.append(cmd)
+            world.viz.append(text(cmd))
             world.summon(etype, coords(world.position), tags)
             return 1
         return op
@@ -1354,7 +1892,7 @@ def _compile_entity_command(cmd: str):
             return None
 
         def op(world, depth, macros):
-            world.viz.append(cmd)
+            world.viz.append(text(cmd))
             hit = sel(world)
             if not hit:
                 raise _CommandFailed()      # "No entity was found"
@@ -1366,12 +1904,19 @@ def _compile_entity_command(cmd: str):
         target = _token(cmd, 8)
         if target is None:
             return None
+        if cmd[target[1]:target[1] + 1] != ' ':
+            raise _Unparsable(cmd)
+        show = _component(_parse_nbt_value(cmd[target[1] + 1:]))
         sel = _compile_selector(target[0])
         if sel is None:
-            return None
+            def op(world, depth, macros):
+                world.viz.append(text(cmd))
+                world.chat.append(text(show(world)))
+            return op
 
         def op(world, depth, macros):
-            world.viz.append(cmd)
+            world.viz.append(text(cmd))
+            world.chat.append(text(show(world)))
             n = sum(1 for e in sel(world) if e.type == 'minecraft:player')
             if not n:
                 raise _CommandFailed()      # "No player was found"
@@ -1429,17 +1974,17 @@ def _token(s: str, i: int):
 
 # --- execute chains ---
 
-_RE_X_STORE_RS = re.compile(r'store result score (\S+) (\S+) (.+)$')
-_RE_X_STORE_SS = re.compile(r'store success score (\S+) (\S+) (.+)$')
-_RE_X_STORE_RST = re.compile(
-    r'store (result|success) storage (\S+) (\S+) '
-    r'(byte|short|int|long|float|double) (-?[\d.]+) (.+)$')
-_RE_X_IF_M = re.compile(r'if (score \S+ \S+ matches \S+)( .+)?$')
-_RE_X_UNLESS_M = re.compile(r'unless (score \S+ \S+ matches \S+)( .+)?$')
-_RE_X_IF_CMP = re.compile(r'if (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
-_RE_X_UNLESS_CMP = re.compile(r'unless (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?$')
-_RE_X_IF_DATA = re.compile(r'if (data storage \S+ \S+)( .+)?$')
-_RE_X_UNLESS_DATA = re.compile(r'unless (data storage \S+ \S+)( .+)?$')
+_RE_X_STORE_RS = _rx(r'store result score (\S+) (\S+) (.+)\Z')
+_RE_X_STORE_SS = _rx(r'store success score (\S+) (\S+) (.+)\Z')
+_RE_X_STORE_RST = _rx(
+    r'store (result|success) storage (\S+) ' + _P + r' '
+    r'(byte|short|int|long|float|double) (-?[\d.]+) (.+)\Z')
+_RE_X_IF_M = _rx(r'if (score \S+ \S+ matches \S+)( .+)?\Z')
+_RE_X_UNLESS_M = _rx(r'unless (score \S+ \S+ matches \S+)( .+)?\Z')
+_RE_X_IF_CMP = _rx(r'if (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?\Z')
+_RE_X_UNLESS_CMP = _rx(r'unless (score \S+ \S+ [<>=!]+ \S+ \S+)( .+)?\Z')
+_RE_X_IF_DATA = _rx(r'if (data storage \S+ ' + _P[1:-1] + r')( .+)?\Z')
+_RE_X_UNLESS_DATA = _rx(r'unless (data storage \S+ ' + _P[1:-1] + r')( .+)?\Z')
 
 
 def _compile_execute(rest: str):
@@ -1466,6 +2011,7 @@ def _compile_execute(rest: str):
             store_mode = m.group(1)
             store_target = ('storage', m.group(2), m.group(3), m.group(4),
                             _num(m.group(5)))
+            _nodes(m.group(3))
             rest = m.group(6)
 
     # Condition chain + terminal command (same scan as the original
@@ -1495,6 +2041,8 @@ def _compile_execute(rest: str):
         # Must be a 'run ...' at this point
         if rest.startswith('run '):
             rest = rest[4:]
+        elif rest.startswith(('if data storage ', 'unless data storage ')):
+            raise _Unparsable(rest)
         break
 
     inner = _compile_dispatch(rest) if rest else None
@@ -2157,6 +2705,9 @@ def _compile_dispatch(text: str):
     command. Cached by text."""
     op = _OPS.get(text)
     if op is None:
+        if text in _BAD or (text.startswith('scoreboard players ')
+                            and _bad_amount(text)):
+            raise _Unparsable(text)
         g = (_general(text) if text.startswith(('execute ', 'return run '))
              else None)
         op = (g[0] if g is not None
@@ -2166,13 +2717,24 @@ def _compile_dispatch(text: str):
     return op
 
 
+def _op_unparsable(world, depth, macros):
+    raise _CommandFailed()
+
+
+# Texts found to be unparsable by _unparsable.
+_BAD: set = set()
+
+
 def _compile_line(line: str):
     """Op equivalent to executing [line] as a function line: a leading `$`
     marks a macro line, substituted from the call's macros at run time
     (or just dropped when the call has none)."""
     if not line.startswith('$'):
         return _compile_dispatch(line)
-    static = _compile_dispatch(line[1:])
+    try:
+        static = _compile_dispatch(line[1:])
+    except _Unparsable:         # until its `$(…)` are filled in
+        static = _op_unparsable
 
     def op(world, depth, macros):
         if macros:
@@ -2186,7 +2748,7 @@ def _exec_line(world: World, line: str, depth: int, macros: dict | None = None) 
     """Execute a single line (kept for callers of the old interpreter)."""
     try:
         r = _compile_line(line)(world, depth, macros)
-    except _CommandFailed:
+    except (_CommandFailed, _Unparsable):
         return None
     return None if r is _NOT_FIRED else r
 
@@ -2201,6 +2763,7 @@ _MARKER_RE = re.compile(r'#\s*(.+):(\d+)$')
 _FUNCS: dict[str, tuple] = {}
 # (DIR, name) -> entries already validated during the current top-level run.
 _FRESH: dict[tuple, list] = {}
+_JAVA_TRIM = ''.join(map(chr, range(33)))      # String.trim
 _MACRO_KEY_RE = re.compile(r'\$\(([A-Za-z0-9_]+)\)')
 
 
@@ -2231,13 +2794,14 @@ def _function(name: str, fresh_ok: bool = True) -> list:
     if hit is not None and hit[0] == key:
         _FRESH[(DIR, name)] = hit[1]
         return hit[1]
-    with open(path) as f:
-        raw = f.read().splitlines()
+    with open(path, encoding='utf-8') as f:
+        raw = _u16(f.read()).split('\n')
     entries = _Entries()
+    entries.invalid = False
     pending = None
     keys = set()
     for l in raw:
-        l = l.strip()
+        l = l.strip(_JAVA_TRIM)
         if not l:
             continue
         if l.startswith('#'):
@@ -2247,15 +2811,23 @@ def _function(name: str, fresh_ok: bool = True) -> list:
             continue
         is_macro = l.startswith('$')
         if is_macro:
-            keys.update(_MACRO_KEY_RE.findall(l))
+            holes = _template(l)
+            keys.update(holes[1::2])
+            # `$` without a `$(key)`, or a `$(` that is not one.
+            if len(holes) == 1 or any('$(' in s for s in holes[::2]):
+                entries.invalid = True
         # Static op: the line as run without macros (`$` dropped).
-        op = _compile_dispatch(l[1:] if is_macro else l)
-        entries.append((l, pending, op, is_macro)
-                       + _cost_shape(l[1:] if is_macro else l))
+        try:
+            op = _compile_dispatch(l[1:] if is_macro else l)
+            shape = _cost_shape(l[1:] if is_macro else l)
+        except _Unparsable:
+            if not is_macro:
+                entries.invalid = True
+            op, shape = _op_unparsable, (0, _T_CMD, ())
+        entries.append((l, pending, op, is_macro) + shape)
         pending = None
     entries.has_macro = any(e[3] for e in entries)
     entries.keys = tuple(sorted(keys))
-    entries.invalid = any(not e[3] and _unparsable(e[0]) for e in entries)
     entries.check = entries.has_macro or entries.invalid
     entries.name = name
     _FUNCS[path] = (key, entries)
@@ -2273,15 +2845,14 @@ def _run_traced(world: World, name: str, depth: int,
                 macros: dict | None) -> None:
     tr = TRACE
     entries = _function(name)
-    _check_args(entries, macros)
+    filled = iter(_check_args(entries, macros))
     _charge_call(world, name)
     tr.enter(world, name, depth)
     try:
         for idx, (line, marker, op, is_macro, stages, kind, gates) \
                 in enumerate(entries):
-            if is_macro and macros:
-                line = _apply_macros(line, macros)
-                op = _compile_line(line)
+            if is_macro:
+                line, op, (stages, kind, gates) = next(filled)
             tr.line(world, name, idx, line, marker, depth)
             try:
                 if stages or kind:
@@ -2302,43 +2873,42 @@ def _run_traced(world: World, name: str, depth: int,
         tr.exit(world, name, depth)
 
 
-def _check_args(entries, macros) -> None:
-    """A macro function needs `with` arguments holding every `$(key)` it
-    uses, and every line must still parse once they are substituted;
-    otherwise the call fails before it starts (costs nothing). A file
-    with a line vanilla cannot parse fails to load: calling it is like
-    calling a missing function."""
+def _check_args(entries, macros) -> list:
+    """The macro lines of a function about to be called, substituted:
+    (text, op, cost shape) each. A macro function needs `with` arguments
+    holding every `$(key)` it uses, and every line must still parse once
+    they are substituted; otherwise the call fails before it starts (costs
+    nothing). A file with a line vanilla cannot parse fails to load:
+    calling it is like calling a missing function."""
     if entries.invalid:
         raise _MissingFunction(entries.name)
-    if entries.has_macro:
-        if macros is None:
+    if not entries.has_macro:
+        return []
+    if macros is None:
+        raise _CallFailed()
+    for k in entries.keys:
+        if k not in macros:
             raise _CallFailed()
-        for k in entries.keys:
-            if k not in macros:
+    out = []
+    for e in entries:
+        if e[3]:
+            line = _apply_macros(e[0], macros)
+            if _unparsable(line):
                 raise _CallFailed()
-        for e in entries:
-            if e[3] and _unparsable(_apply_macros(e[0], macros)):
-                raise _CallFailed()
-
-
-_RE_AMOUNT = re.compile(r'scoreboard players (add|remove|set) \S+ \S+ (\S+)$')
+            out.append((line, _compile_dispatch(line), _cost_shape(line)))
+    return out
 
 
 def _unparsable(text: str) -> bool:
-    """A few load-time rules vanilla enforces that MCaml-emitted text
-    could break (measured: `add`/`remove` amounts must be 0..2^31-1,
-    `set` values int32). Checks the command a line ends in."""
-    j = text.rfind(' run ')
-    cmd = text[j + 5:] if j >= 0 else text
-    m = _RE_AMOUNT.match(cmd)
-    if m:
-        try:
-            v = int(m.group(2))
-        except ValueError:
-            return True
-        lo = _INT_MIN if m.group(1) == 'set' else 0
-        return not lo <= v <= _INT_MAX
-    return False
+    """Whether vanilla rejects the command, as far as the sim can tell."""
+    if text in _OPS:
+        return False
+    try:
+        _compile_dispatch(text)
+        return False
+    except _Unparsable:
+        _BAD.add(text)
+        return True
 
 
 def _count(world: World, line: str) -> None:
@@ -2375,10 +2945,10 @@ def run_function(world: World, name: str, depth: int = 0,
             stack = list(reversed(e.stack)) or [name]   # outermost first
             world.chain_aborts.append(
                 {"function": name, "at": stack[-1], "stack": stack,
-                 "command": e.command, "limit": world.chain_limit})
+                 "command": text(e.command), "limit": world.chain_limit})
             print(f"sim: maxCommandChainLength {world.chain_limit} exceeded "
                   f"running mcaml:{name} (in {stack[-1]}, before: "
-                  f"{e.command}); rest of the chain dropped, as vanilla "
+                  f"{text(e.command)}); rest of the chain dropped, as vanilla "
                   f"does", file=sys.stderr)
         return
     _run_body(world, name, depth, macros)
@@ -2390,15 +2960,13 @@ def _run_body(world: World, name: str, depth: int,
         _run_traced(world, name, depth, macros)
         return
     entries = _function(name)
-    if entries.check:
-        _check_args(entries, macros)
+    filled = iter(_check_args(entries, macros)) if entries.check else None
     limit = world.chain_limit
     _charge_call(world, name)
     try:
         for line, _marker, op, is_macro, stages, kind, gates in entries:
-            if is_macro and macros:
-                line = _apply_macros(line, macros)
-                op = _compile_line(line)
+            if is_macro:
+                line, op, (stages, kind, gates) = next(filled)
             try:
                 if kind == _T_CALL:
                     # The callee charges its invocation (a forking chain

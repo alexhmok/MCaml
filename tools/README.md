@@ -23,22 +23,14 @@ python3 tools/pack_datapack.py \
 The packager copies every `*.mcfunction` from `--input` into
 `data/mcaml/function/` and synthesizes:
 
-- `pack.mcmeta` — data formats 48 (1.21) through 121 (26.3), written in
-  both metadata styles (`pack_format`/`supported_formats` for 1.21.8 and
-  older, `min_format`/`max_format` for 1.21.9+). 48 is the floor because
-  the pack uses the singular `data/mcaml/function/` folder that 1.21
-  introduced.
+- `pack.mcmeta` — data formats 94 (1.21.11) through 121 (26.3), as
+  `min_format`/`max_format`. Older games are not supported.
 - `data/mcaml/function/init.mcfunction` — registers the `vars`
   scoreboard objective, zeroes the `mcaml:stk frames` and
   `mcaml:tmp args` storage roots, and raises the command-chain game rule
   to 10000000 (override with `--chain-length N`; `--chain-length 0`
-  leaves the game rule alone). The rule was renamed in 1.21.11:
-  `maxCommandChainLength` (1.21.10 and older) became
-  `max_command_sequence_length`, and a function file with one line that
-  doesn't parse fails to load entirely. So the base `init` uses the new
-  name and a pack **overlay**, `mcaml_legacy_gamerules/` (applied only
-  for formats up to 93), replaces it with an `init` using the old name.
-  Tested on real 1.21.4, 1.21.10, 1.21.11 and 26.3 servers:
+  leaves the game rule alone).
+  Tested on real 1.21.11 and 26.3 servers:
   `python3 verify/diff_server.py --mc <version> packed <build root>`.
   Raising the rule is load-bearing, not belt-and-braces: vanilla counts
   **every** command in a function chain against the limit, including
@@ -47,8 +39,7 @@ The packager copies every `*.mcfunction` from `--input` into
   its full command count regardless of which arm is taken. One
   scheduled step of a nontrivial program can therefore exceed the
   65536 default and silently stop mid-chain — the graph-viz demo's
-  bfs/dijkstra froze exactly this way on 1.21.4 (`sim.py` counts only
-  taken commands and never sees it).
+  bfs/dijkstra froze exactly this way.
 - `data/minecraft/tags/function/load.json` — wires `mcaml:init` to
   `#minecraft:load` so the runtime is set up at world load.
 
@@ -89,6 +80,13 @@ red "busy" message; wait for `$busy` 0.
 `unit`-returning functions still write `$ret` (the codegen treats unit
 as `0`); you can ignore it. `cmd!` strings — including `say` — execute
 in-line, so output lands in chat as the function runs.
+
+`print_string`, `Printf.printf` and the other printing functions send
+`tellraw @a`: every player sees a line once it is complete. Functions
+that take or return strings are not useful as entry points: a string is
+passed as the number of a storage cell, which is emptied when the entry
+point ends. Print the text instead. `char` parameters are codes (`97` for
+`'a'`).
 
 ### Worked example: `test_full_chain.mcaml`
 

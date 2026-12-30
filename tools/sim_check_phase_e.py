@@ -89,9 +89,9 @@ REJECTS = [
      "let f l = match l with [] -> 0 | _ :: _ -> 1 | _ -> 2\n"
      "let main () = f []\n",
      "unreachable"),
-    ("bool_comparison_rejected",
-     "let main () = if true < false then 1 else 0\n",
-     "Type mismatch in binary operation"),
+    ("list_comparison_rejected",
+     "let main () = if [1] < [2] then 1 else 0\n",
+     "only int, float, bool, char and string values can be compared"),
     ("cons_elem_mismatch_names_types",
      "let main () = len (1 :: (true :: []))\n"
      "let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t\n",

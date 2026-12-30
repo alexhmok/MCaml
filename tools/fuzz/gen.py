@@ -18,8 +18,11 @@ inside the language's documented limits:
     reduced with `% k` (floor mod, so 0..k-1) at every call site, data
     recursion walks finite generated values.
   * no division by zero: divisors are nonzero literals or `(e % 5 + 6)`.
-  * `&&` / `||` are strict in MCaml (scoreboard min/max); the oracle
-    evaluates both sides too.
+  * the right side of `&&` / `||` often stores, prints or calls, which must
+    happen only if it decides the result.
+  * half the programs (by seed) also use strings and chars. Positions are
+    always inside the string, and no string holds a newline: only a
+    print's own text ends a line, as in the chat.
 """
 import random
 
@@ -48,9 +51,16 @@ def bound(v, t):
     return (v, t, "fn" if is_fn(t) else "ref" if is_ref(t) else "val")
 
 
+TEXT_CHARS = "aabbc Z09-\"\\'$({[%/\u00e9"
+TEXTS = ["", "", "a", "ab", "abc", "a b", "\"", "\\", "\\\"x", "12", "-7", "0",
+         "$(h0)", "run function mcaml:f", "if", "don't", "{s:\"\"}", "\u00e9t\u00e9"]
+
+
 class Gen:
     def __init__(self, seed, size=1.0):
         self.rng = random.Random(seed)
+        # a separate generator: programs without text stay as they were
+        self.text = random.Random(seed * 31 + 5).random() < 0.5
         self.size = size
         self.p = Program()
         self.ctr = 0
@@ -105,7 +115,7 @@ class Gen:
                             rec_used = True
                         else:
                             fts.append(self.pick(["int", ("ref", "int"), ("array", 2)]))
-                ctors.append((cn, fts))
+                ctors.append((cn, [self.field_type(t) for t in fts]))
             # need a non-recursive ctor to terminate value generation
             if all(("adt", name) in fts for _, fts in ctors):
                 ctors[0] = (ctors[0][0], [])
@@ -117,17 +127,32 @@ class Gen:
                    self.pick(["int", "int", "bool", ("fn", 1), ("fn", 2),
                               ("ref", "int"), ("array", 2)]))
                   for _ in range(self.rng.randint(2, 4))]
+            fs = [(f, self.field_type(t)) for f, t in fs]
             p.muts |= {f for f, t in fs if not is_fn(t) and self.chance(0.6)}
             p.recs.append((name, fs))
         for _ in range(self.rng.randint(0, 2)):
             n = self.pick([1, 2, 3, 4, 5, 8])
             p.globals.append((self.fresh("g"), [self.int_lit() for _ in range(n)]))
 
+    def field_type(self, t):
+        """[t], or a text type now and then."""
+        if self.text and t in ("int", "bool") and self.chance(0.3):
+            return self.pick(["string", "string", "char"])
+        return t
+
+    def text_lit(self):
+        if self.chance(0.5):
+            return self.pick(TEXTS)
+        return "".join(self.pick(TEXT_CHARS)
+                       for _ in range(self.rng.randint(0, 6)))
+
     def float_lit(self):
         return self.rng.randint(-64, 64) / self.pick([1, 2, 4, 8])
 
     def data_types(self):
         ts = ["int", "int", "int", "bool", "list", "float"]
+        if self.text:
+            ts += ["string", "string", "string", "char"]
         ts += [("adt", n) for n, _ in self.p.adts]
         if self.p.use_opt:
             ts.append(("opt",))
@@ -135,7 +160,7 @@ class Gen:
         ts += [("tup", ("int", "int")), ("tup", ("int", "bool", "int"))]
         if self.chance(0.3):
             ts.append(("tup", (("fn", 1), "int")))
-        ts += [("ref", "int"), ("ref", self.pick(["int", "bool", "list"])),
+        ts += [("ref", "int"), ("ref", self.pick(["int", "bool", "list"] + ["string"] * self.text)),
                ("array", self.pick([1, 2, 3, 4]))]
         if self.chance(0.3):
             ts.append(("tup", (("ref", "int"), ("array", 2))))
@@ -321,7 +346,8 @@ class Gen:
         name = self.fresh("rc")
         n = self.fresh("n")
         params = [(n, "int")] + self.rand_params(self.rng.randint(1, 2), allow_fn=False)
-        ret = self.pick(["int", "int", "int", "bool", "list"])
+        ret = self.pick(["int", "int", "int", "bool", "list"]
+                        + ["string"] * (2 * self.text))
         f = Func(name, params, ret, None, "rec")
         self.begin(f, [5] + [None] * (len(params) - 1))
         self.add_func(f)
@@ -352,7 +378,8 @@ class Gen:
         v, k = self.fresh(), self.fresh("k")
         sub = ctx.child()
         array = self.chance(0.4)
-        first = [ctx.expr("int", 1)]
+        held = "string" if ret == "string" and not array else "int"
+        first = [ctx.expr(held, 1)]
         if array:
             first.append(ctx.leaf("int"))
             sub.env.append((v, ("arr", 2), "arr"))
@@ -360,10 +387,10 @@ class Gen:
             read = Node("aget", "int", (v,), [at])
             write = lambda e: Node("aset", "unit", (v,), [at.copy(), e])
         else:
-            sub.env.append((v, ("ref", "int"), "ref"))
-            read = Node("deref", "int", (v,))
+            sub.env.append((v, ("ref", held), "ref"))
+            read = Node("deref", held, (v,))
             write = lambda e: Node("assign", "unit", (v,), [e])
-        before = write(sub.expr("int", 1)) if self.chance(0.4) else None
+        before = write(sub.expr(held, 1)) if self.chance(0.4) else None
         made = call(sub)
         sub.env.append((k, ret, "val"))
         kv = Node("var", ret, (k,))
@@ -372,10 +399,14 @@ class Gen:
         elif ret == "bool":
             small = Node("bin", "bool", ("<",), [read, Node("int", "int", (3,))])
             end = Node("bin", "bool", (self.pick(["&&", "||"]),), [kv, small])
+        elif ret == "string":
+            if array:
+                read = Node("strop", "string", ("string_of_int",), [read])
+            end = Node("bin", "string", ("^",), [read, kv])
         else:
             end = Node("cons", "list", (), [read, kv])
         if self.chance(0.4):
-            end = Node("seq", ret, (), [write(sub.expr("int", 1)), end])
+            end = Node("seq", ret, (), [write(sub.expr(held, 1)), end])
         body = Node("let", ret, (k,), [made, end])
         if before is not None:
             body = Node("seq", ret, (), [before, body])
@@ -445,6 +476,8 @@ class Gen:
             return Node("bin", "bool", (self.pick(["&&", "||"]),), [step, call])
         if ret == "list":
             return Node("cons", "list", (), [ctx.expr("int", 1), call])
+        if ret == "string":
+            return Node("bin", "string", ("^",), [step, call])
         return call
 
     def add_tail_loop(self):
@@ -605,6 +638,10 @@ class Ctx:
             return self.bool_expr(d)
         if t == "float":
             return self.float_expr(d)
+        if t == "string":
+            return self.string_expr(d)
+        if t == "char":
+            return self.char_expr(d)
         if t == "list":
             if g.chance(0.6):
                 return Node("cons", "list", (), [self.expr("int", d - 1), self.expr("list", d - 1)])
@@ -668,6 +705,15 @@ class Ctx:
             if opts and g.chance(0.5):
                 return Node("var", "float", (g.pick(opts),))
             return Node("float", "float", (g.float_lit(),))
+        if t in ("string", "char"):
+            opts = self.vars_of(t)
+            if opts and g.chance(0.5):
+                return Node("var", t, (g.pick(opts),))
+            refs = self.vars_of(("ref", t), "ref")
+            if refs and g.chance(0.4):
+                return Node("deref", t, (g.pick(refs),))
+            return (Node("str", t, (g.text_lit(),)) if t == "string"
+                    else Node("chr", t, (g.pick(TEXT_CHARS),)))
         if t == "unit":
             if g.chance(0.5) and not self.in_lambda:
                 return self.say()
@@ -774,8 +820,124 @@ class Ctx:
             return Node("alen", "int", (n,))
         return Node("aget", "int", (n,), [self.index(t[1], d - 1)])
 
+    # ---- strings and chars -------------------------------------------------
+    def length_of(self, s):
+        return Node("strop", "int", ("String.length",), [Node("var", "string", (s,))])
+
+    def upto(self, e, n):
+        """e reduced to 0 .. n - 1, n > 0."""
+        return Node("bin", "int", ("%",), [e, n])
+
+    def printf(self, d):
+        """(format, arguments)"""
+        g = self.g
+        fmt, args = "", []
+        for _ in range(g.rng.randint(1, 4)):
+            r = g.rng.random()
+            if r < 0.35:
+                fmt += g.text_lit().replace("%", "%%")
+            else:
+                h, t = g.pick([("%d", "int"), ("%s", "string"), ("%s", "string"),
+                               ("%c", "char"), ("%b", "bool")])
+                fmt += h
+                args.append(self.expr(t, d - 1))
+        return fmt, args
+
+    def string_expr(self, d):
+        g = self.g
+        r = g.rng.random()
+        if r < 0.4:
+            return Node("bin", "string", ("^",),
+                        [self.expr("string", d - 1), self.expr("string", d - 1)])
+        if r < 0.5:
+            return Node("strop", "string", ("string_of_int",), [self.expr("int", d - 1)])
+        if r < 0.54:
+            return Node("strop", "string", ("string_of_bool",), [self.expr("bool", d - 1)])
+        if r < 0.64:
+            fmt, args = self.printf(d)
+            return Node("sprintf", "string", (fmt,), args)
+        if r < 0.72:
+            n = Node("int", "int", (g.rng.randint(0, 4),)) if g.chance(0.5) else \
+                self.upto(self.expr("int", d - 1), Node("int", "int", (5,)))
+            return Node("strop", "string", ("String.make",), [n, self.expr("char", d - 1)])
+        names = self.vars_of("string")
+        if r < 0.86 and names:
+            s = g.pick(names)
+            one = Node("int", "int", (1,))
+            cut = g.fresh()
+            i = Node("var", "int", (cut,))
+            start = self.upto(self.expr("int", d - 1),
+                              Node("bin", "int", ("+",), [self.length_of(s), one]))
+            rest = Node("bin", "int", ("-",), [self.length_of(s), i])
+            args = g.pick([[Node("int", "int", (0,)), i], [i, rest],
+                           [i, Node("bin", "int", ("/",), [rest, Node("int", "int", (2,))])]])
+            return Node("let", "string", (cut,), [start, Node(
+                "strop", "string", ("String.sub",), [Node("var", "string", (s,))] + args)])
+        return self.leaf("string")
+
+    def char_expr(self, d):
+        g = self.g
+        r = g.rng.random()
+        names = self.vars_of("string")
+        if r < 0.5 and names:
+            s = g.pick(names)
+            some = Node("bin", "bool", (">",), [self.length_of(s), Node("int", "int", (0,))])
+            at = self.upto(self.expr("int", d - 1), self.length_of(s))
+            return Node("if", "char", (), [some, Node(
+                "sget", "char", (), [Node("var", "string", (s,)), at]), self.leaf("char")])
+        if r < 0.6:
+            return Node("strop", "char", ("Char.chr",), [Node("bin", "int", ("+",), [
+                self.upto(self.expr("int", d - 1), Node("int", "int", (90,))),
+                Node("int", "int", (33,))])])
+        return self.leaf("char")
+
+    def text_int(self, d):
+        g = self.g
+        r = g.rng.random()
+        if r < 0.45:
+            return Node("strop", "int", ("String.length",), [self.expr("string", d - 1)])
+        if r < 0.65:
+            return Node("strop", "int", ("Char.code",), [self.expr("char", d - 1)])
+        if r < 0.85:
+            t = g.pick(["string", "string", "char", "int", "bool"])
+            return Node("strop", "int", ("compare",),
+                        [self.expr(t, d - 1), self.expr(t, d - 1)])
+        s = (Node("strop", "string", ("string_of_int",), [self.expr("int", d - 1)])
+             if g.chance(0.4) else self.expr("string", d - 1))
+        return Node("parse", "int", (g.fresh("m"),), [s, self.expr("int", d - 1)])
+
+    def text_bool(self, d):
+        g = self.g
+        names = self.vars_of("string")
+        if names and g.chance(0.3):      # stops at the end only if lazy
+            s, k = g.pick(names), g.rng.randint(0, 3)
+            k = Node("int", "int", (k,))
+            at = Node("sget", "char", (), [Node("var", "string", (s,)), k])
+            test = Node("bin", "bool", ("=",), [at, self.leaf("char")])
+            if g.chance(0.5):
+                inside = Node("bin", "bool", ("<",), [k, self.length_of(s)])
+                return Node("bin", "bool", ("&&",), [inside, test])
+            outside = Node("bin", "bool", (">=",), [k, self.length_of(s)])
+            return Node("bin", "bool", ("||",), [outside, test])
+        t = g.pick(["string", "string", "char", "bool"])
+        return Node("bin", "bool", (g.pick(["=", "!=", "<", "<=", ">", ">="]),),
+                    [self.expr(t, d - 1), self.expr(t, d - 1)])
+
+    def print_(self, d):
+        g = self.g
+        r = g.rng.random()
+        if r < 0.4:
+            fmt, args = self.printf(d)
+            return Node("print", "unit", (fmt + g.pick(["\n", "\n", ""]),), args)
+        f, t = g.pick([("print_string", "string"), ("print_endline", "string"),
+                       ("print_int", "int"), ("print_char", "char"),
+                       ("print_newline", None)])
+        return Node("print", "unit", (f,), [self.expr(t, d - 1)] if t else [])
+
     def int_expr(self, d):
         g = self.g
+        if g.text and g.chance(0.12):
+            return self.text_int(d)
         r = g.rng.random()
         if r < 0.4:
             op = g.pick(["+", "-", "*", "+", "-"])
@@ -838,6 +1000,8 @@ class Ctx:
 
     def bool_expr(self, d):
         g = self.g
+        if g.text and g.chance(0.3):
+            return self.text_bool(d)
         r = g.rng.random()
         if r < 0.08:
             op = g.pick(["<", "<=", ">", ">="])
@@ -847,8 +1011,20 @@ class Ctx:
             return Node("bin", "bool", (op,), [self.expr("int", d - 1), self.expr("int", d - 1)])
         if r < 0.75:
             op = g.pick(["&&", "||"])
-            return Node("bin", "bool", (op,), [self.expr("bool", d - 1), self.expr("bool", d - 1)])
+            return Node("bin", "bool", (op,), [self.expr("bool", d - 1), self.right_side(d - 1)])
         return self.leaf("bool")
+
+    def right_side(self, d):
+        """A bool, half the time with something a program can see."""
+        g = self.g
+        e = self.expr("bool", d)
+        if g.chance(0.5):
+            return e
+        call = self.call("bool", d) if not self.in_lambda and g.chance(0.3) else None
+        if call is not None:
+            return call
+        act = self.assign(1) if self.in_lambda else self.stmt(min(d, 1))
+        return e if act is None else Node("seq", "bool", (), [act, e])
 
     def if_(self, t, d):
         return Node("if", t, (), [self.expr("bool", d - 1), self.expr(t, d - 1), self.expr(t, d - 1)])
@@ -893,6 +1069,7 @@ class Ctx:
         v = g.fresh()
         if r < 0.4:
             rt = g.pick(["int", "int", "bool", "list"])
+            rt = g.field_type(rt)
             init = self.expr(rt, d - 1)
             sub.env.append((v, ("ref", rt), "ref"))
             return Node("letref", t, (v,), [init, self.aliased(sub, v, ("ref", rt), t, d)])
@@ -981,7 +1158,7 @@ class Ctx:
         sub.in_lambda = True
         sub.selfcall = None
         sub.env = [(n, tt, k) for n, tt, k in self.env
-                   if k in ("val", "loop") and tt in ("int", "bool")
+                   if k in ("val", "loop") and tt in ("int", "bool", "string", "char")
                    or k in ("ref", "heap", "arr")
                    or k == "val" and isinstance(tt, tuple) and tt[0] == "rec"]
         sub.env += [(n, tt, "fn") for n, tt in self.safe_fns()]
@@ -1034,6 +1211,14 @@ class Ctx:
             else:
                 v = g.fresh("m")
                 arm(("v", v), [(v, "int")])
+        elif st in ("string", "char"):
+            tag = "s" if st == "string" else "ch"
+            lits = [g.text_lit() if st == "string" else g.pick(TEXT_CHARS)
+                    for _ in range(g.rng.randint(1, 3))]
+            for v in dict.fromkeys(lits):
+                arm((tag, v), [])
+            v = g.fresh("m")
+            arm(("v", v), [(v, st)])
         elif st == "bool" or is_ref(st) or is_array(st):
             return None
         elif st == "list":
@@ -1129,6 +1314,8 @@ class Ctx:
         if d <= 0:
             r = r * 0.45
         arrs = self.arrays()
+        if g.text and g.chance(0.3):
+            return self.print_(d)
         if r < 0.15:
             change = self.assign(d)
             if change is not None:

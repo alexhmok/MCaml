@@ -60,8 +60,34 @@ let is_builtin_app (f : string) (args : expr list) : bool =
   | "Array.make", [_; _] | "Array.get", [_; _] | "Array.set", [_; _; _]
   | "Array.length", [_]
   | "head", [_] | "tail", [_] | "__not", [_] -> true
-  | f, [] -> f = Assertion.absurd
-  | _ -> false
+  | f, [] when f = Assertion.absurd -> true
+  | f, _ ->
+      Builtins.is_format f || Builtins.arity f = Some (List.length args)
+
+(* `x < y` and the like work on these types. For others the operands'
+   type must be known by the time the comparison is typed: one that is not
+   is taken to be int. The caller notes the result in the program
+   (partial_app.ml, [compared]), overwriting what an earlier attempt or
+   for_lift's oracle put there. *)
+let comparable (t : typ) : typ =
+  match resolve t with
+  | (TInt | TFloat | TBool | TChar | TString) as t -> t
+  | TVar _ ->
+      Hashtbl.replace compares_unknown !current_fun ();
+      unify_msg t TInt "Type mismatch in binary operation";
+      TInt
+  | t -> raise (Error (Printf.sprintf
+           "Type mismatch in binary operation (operands are %s)%s"
+           (string_of_typ t)
+           (match t with
+            | TUnit | TSelector | TPos | TArrStatic _ | TMat _ -> ""
+            | _ -> ": only int, float, bool, char and string values can be \
+                    compared")))
+
+let in_fun name f =
+  let outer = !current_fun in
+  current_fun := name;
+  Fun.protect f ~finally:(fun () -> current_fun := outer)
 
 (* ---- generalizing inside a definition (second attempt only) ----------
 
@@ -173,17 +199,18 @@ let rec infer env e =
        in N5. Under §12.1 both TInt and TFloat are 32-bit signed
        scoreboard ints at runtime, so codegen is type-erased. *)
   | Bool _ -> TBool
-  | Str _ ->
-      (* Strings are not a value type: a bare literal used to type as
-         unit and lower to nothing, silently. Minecraft text goes
-         through cmd! "..." (a Command, not a Str). *)
-      raise (Error "string literals are not supported as values \
-                    (use cmd! \"...\" to run a Minecraft command)")
+  | Char _ -> TChar
+  | Str _ -> TString
   | Var x -> decay (raw env (Var x))
 
   | Selector _ -> TSelector
   | Coord _ -> TPos
   | Command _ -> TUnit
+  
+  | BinOp ((Eq | Neq | Lt | Gt | Leq | Geq), e1, e2) ->
+      compared env e1 e2 "Type mismatch in binary operation"
+        ("left operand", "right operand");
+      TBool
 
   | BinOp (op, e1, e2) ->
       let t1 = infer env e1 in
@@ -206,8 +233,10 @@ let rec infer env e =
                 unify_msg t1 TInt "Type mismatch in binary operation";
                 TInt
             | t -> raise (Error (Printf.sprintf
-                     "Type mismatch in binary operation (operands are %s)"
-                     (string_of_typ t))))
+                     "Type mismatch in binary operation (operands are %s)%s"
+                     (string_of_typ t)
+                     (if t = TString && op = Add
+                      then ": strings are joined with `^`" else ""))))
        | FAdd | FSub | FMult | FDiv ->
            (* Phase N / N5: FAdd/FSub are scalar-identical to Add/Sub on
               Q16.16 encoding — (x*65536 + y*65536) = (x+y)*65536 — but
@@ -225,17 +254,7 @@ let rec infer env e =
             | _ ->
                 raise (Error "`+.`/`-.`/`*.`/`/.` are float-only; \
                               use `+`/`-`/`*`/`/` for int arithmetic"))
-       | Eq | Neq | Lt | Gt | Leq | Geq ->
-           unify_pair t1 t2 "Type mismatch in binary operation"
-             ("left operand", "right operand");
-           (match resolve t1 with
-            | TInt | TFloat -> TBool
-            | TVar _ ->
-                unify_msg t1 TInt "Type mismatch in binary operation";
-                TBool
-            | t -> raise (Error (Printf.sprintf
-                     "Type mismatch in binary operation (operands are %s)"
-                     (string_of_typ t))))
+       | Eq | Neq | Lt | Gt | Leq | Geq -> assert false
        | And | Or ->
            at_expr e1 (fun () ->
              unify_msg t1 TBool "Type mismatch in binary operation");
@@ -404,7 +423,7 @@ let rec infer env e =
                (* Legacy prefix preserved; the unify pair is appended
                   for E8 diagnostic quality. *)
                at_expr arg (fun () -> raise (Error (Printf.sprintf
-                 "App %s: arg type mismatch (cannot unify %s with %s)%s"
+                 "App %s: arg type mismatch (cannot unify %s with %s)%s%s"
                  (shown f) (string_of_typ a) (string_of_typ b)
                  (match a, param_types with
                   | TTuple ts, _ :: _ :: _
@@ -412,7 +431,13 @@ let rec infer env e =
                       Printf.sprintf
                         ": %s takes %d arguments, written `%s a b`; `(a, b)` \
                          is one tuple" (shown f) (List.length ts) (shown f)
-                  | _ -> ""))))
+                  | _ -> "")
+                 (if resolve pt = TInt && Hashtbl.mem compares_unknown f then
+                    Printf.sprintf
+                      ": %s compares values whose type is not known in it, \
+                       which makes them int. Give its parameters a type: \
+                       `(x : %s)`" (shown f) (string_of_typ at)
+                  else ""))))
            ) (List.combine args arg_types) param_types;
            type_pending f;
            type_loop env f;
@@ -427,13 +452,13 @@ let rec infer env e =
              | "float_of_raw" | "head" | "tail" | "not" | "Array.length" -> Some 1
              | "Array.make" | "Array.get" -> Some 2
              | "Array.set" -> Some 3
-             | _ -> None
+             | f -> Builtins.arity f
            in
            (match builtin_arity f with
             | Some n ->
                 raise (Error (Printf.sprintf
                   "builtin %s expects %d argument(s), got %d"
-                  f n (List.length args)))
+                  (Builtins.shown f) n (List.length args)))
             | None ->
                 raise (Error (Printf.sprintf "unbound function '%s'" f)))
        | None ->
@@ -806,6 +831,7 @@ and type_pending f =
   | Some d -> Hashtbl.remove pending_local f; type_lifted f d
 
 and type_lifted f { params; ret; body; _ } =
+  in_fun f @@ fun () ->
   let t = infer (List.map (fun (n, t) -> (n, mono t)) params) body in
   at_expr body (fun () -> at_expr (tail_expr body) (fun () ->
     try unify ret t with Unify_fail _ -> bad_result f ret t))
@@ -870,6 +896,8 @@ and infer_builtin_app env f args =
     let te = infer env e in
     at_expr e (fun () -> unify_msg te t msg) in
   match f, args with
+  | _ when Builtins.(is_format f || arity f <> None) ->
+      infer_text_app env f args
   (* Phase B builtins, E4b-generic: is_nil : 'a list -> bool,
      head : 'a list -> 'a, tail : 'a list -> 'a list. The pre-E4b
      accept-anything laxity is gone — unification makes the let-binding
@@ -932,6 +960,75 @@ and infer_builtin_app env f args =
       (* unreachable: the App arm's [is_builtin_app] guard admits
          exactly the pairs above *)
       assert false
+
+(* The functions of builtins.ml. *)
+and infer_text_app env f args =
+  let name = Builtins.shown f in
+  let want what e t =
+    let te = infer env e in
+    at_expr e (fun () -> unify_msg te t (name ^ ": " ^ what)) in
+  let all ts r =
+    List.iteri (fun i (e, t) ->
+      want (if List.length ts = 1 then "argument type mismatch"
+            else Printf.sprintf "argument %d has the wrong type" (i + 1)) e t)
+      (List.combine args ts);
+    r in
+  match Builtins.base f, args with
+  | f, Str s :: args when Builtins.is_format f ->
+      List.iteri (fun i (h, e) ->
+        want (Printf.sprintf "argument %d is printed with %%%c" (i + 1)
+                (Builtins.hole_letter h)) e (Builtins.hole_typ h))
+        (List.combine Builtins.(holes (parse_format s)) args);
+      if f = Builtins.print_format then TUnit else TString
+  | "String.length", _ -> all [ TString ] TInt
+  | "String.get", [ s; i ] ->
+      let te = infer env s in
+      at_expr s (fun () ->
+        match resolve te with
+        | TArray _ | TArrStatic _ ->
+            raise (Error "this is an array: an element is written a.(i), \
+                          and s.[i] is a character of a string")
+        | _ -> unify_msg te TString "s.[i] requires a string");
+      want "position must be int" i TInt;
+      TChar
+  | "String.sub", _ -> all [ TString; TInt; TInt ] TString
+  | "String.make", _ -> all [ TInt; TChar ] TString
+  | "String.cat", [ a; b ] ->
+      let side e =
+        let te = infer env e in
+        at_expr e (fun () -> unify_msg te TString "`^` joins strings") in
+      side a; side b;
+      TString
+  | "Char.code", _ -> all [ TChar ] TInt
+  | "Char.chr", _ -> all [ TInt ] TChar
+  | "Stdlib.compare", [ a; b ] ->
+      compared env a b "compare: the two values have different types"
+        ("first", "second");
+      TInt
+  | "Stdlib.string_of_int", _ -> all [ TInt ] TString
+  | "Stdlib.string_of_bool", _ -> all [ TBool ] TString
+  | "Stdlib.int_of_string_opt", _ ->
+      let t = TAdt ("option", [ TInt ]) in
+      (match Hashtbl.find_opt ctor_info "None", Hashtbl.find_opt ctor_info "Some" with
+       | Some ("option", [], _), Some ("option", [ TParam _ ], _) -> all [ TString ] t
+       | _ -> raise (Error "int_of_string_opt needs the predefined option \
+                            type, which this program declares differently"))
+  | ("Stdlib.print_string" | "Stdlib.print_endline"), _ -> all [ TString ] TUnit
+  | "Stdlib.print_int", _ -> all [ TInt ] TUnit
+  | "Stdlib.print_char", _ -> all [ TChar ] TUnit
+  | ("Stdlib.print_newline" | "Stdlib.flush"), _ -> TUnit
+  | f, _ -> failwith ("internal error: no type for " ^ f)
+
+(* Two values that are compared; see [comparable]. *)
+and compared env e1 e2 msg sides =
+  let e1, note =
+    match e1 with
+    | Annot (e, TVar r) -> (e, fun t -> set_tvar r (Some t))
+    | e -> (e, ignore) in
+  let t1 = infer env e1 in
+  let t2 = infer env e2 in
+  unify_pair t1 t2 msg sides;
+  note (comparable t1)
 
 (* The element type of [e] in `e.(i)`. *)
 and element env e =
@@ -1004,7 +1101,7 @@ let type_fun_def (name : string) (params : (string * typ) list)
   let mark = !trail and was = !trailing in
   trailing := true;
   let finish () = trailing := was; if not was then trail := mark in
-  match check params ret with
+  match in_fun name (fun () -> check params ret) with
   | () -> finish ()   (* Typing_program generalizes *)
   | exception (Error _ as e) ->
       (* The driver keeps typing later defs to report every def's first
@@ -1060,7 +1157,8 @@ let type_fun_def (name : string) (params : (string * typ) list)
             annotated t
         | TTuple ts | TAdt (_, ts) -> List.for_all annotated ts
         | TFun (ps, r) -> List.for_all annotated (r :: ps)
-        | TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ -> true
+        | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _ -> true
       in
       let qs = ref [] in
       let safe t =

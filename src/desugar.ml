@@ -14,6 +14,9 @@
      { r with f = e }            match r with { f = _; g = __u_g } ->
                                  { f = e; g = __u_g }
      a @ b                       __append(a, b)
+     a ^ b, s.[i]                String.cat(a, b), String.get@<N>(s, i): see
+                                 builtins.ml
+     printf "%d" a               the same call, or a function of what is missing
      r.f a ..                    let f = r.f in f a ..
      Node (l, v, r)              the constructor's three fields, when its
                                  declaration has three; patterns likewise
@@ -46,6 +49,9 @@ open Ast
    wraps to -2^31 for bit 31 and then to 0, which ends the loop. *)
 let prelude : (string * string list * string) list = [
   (* name, helpers it needs, source *)
+  "__string_concat", [],
+  "let rec __string_concat sep l =
+     match l with [] -> \"\" | [x] -> x | h :: t -> h ^ sep ^ __string_concat sep t";
   "__array_init", [],
   "let __array_init (n : int) f =
      if n <= 0 then [||]
@@ -108,6 +114,7 @@ let bit_name = function
 (* What the user wrote for a prelude function, for error messages. *)
 let source_name (f : string) : string option =
   if f = "__append" then Some "@"
+  else if f = "__string_concat" then Some "String.concat"
   else if List.exists (fun (_, g) -> g = f) library_functions then
     Some (fst (List.find (fun (_, g) -> g = f) library_functions))
   else if List.exists (fun (n, _, _) -> n = f) prelude then
@@ -141,13 +148,23 @@ let rec subst (m : (string * typ) list) (t : typ) : typ =
   | TTuple ts -> TTuple (List.map (subst m) ts)
   | TAdt (n, ts) -> TAdt (n, List.map (subst m) ts)
   | TFun (ps, r) -> TFun (List.map (subst m) ps, subst m r)
-  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> t
+  | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ -> t
+
+(* `string` and `char` are ordinary names, so a program may declare types
+   of its own called that. *)
+let named_builtin env = function
+  | "string" when not (Hashtbl.mem env.arity "string") -> Some TString
+  | "char" when not (Hashtbl.mem env.arity "char") -> Some TChar
+  | _ -> None
 
 (* Expand aliases. [seen] holds the aliases being expanded. A [TVar] is
    returned as is: its identity is what links a parameter to its type. *)
 let rec expand env ?(seen = []) (t : typ) : typ =
   let go = expand env ~seen in
   match t with
+  | TAdt (n, []) when named_builtin env n <> None ->
+      Option.get (named_builtin env n)
   | TAdt (n, args) ->
       let args = List.map go args in
       (match Hashtbl.find_opt env.aliases n with
@@ -173,7 +190,8 @@ let rec expand env ?(seen = []) (t : typ) : typ =
   | TMat (t, a, b) -> TMat (go t, a, b)
   | TTuple ts -> TTuple (List.map go ts)
   | TFun (ps, r) -> TFun (List.map go ps, go r)
-  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ | TParam _ -> t
+  | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ | TParam _ -> t
 
 (* A type written in an expression. As in OCaml, 'a there is one unknown
    type for the whole top-level definition, which typing may solve. *)
@@ -191,7 +209,8 @@ let annotation env (t : typ) : typ =
         check t
     | TTuple ts -> List.iter check ts
     | TFun (ts, r) -> List.iter check (r :: ts)
-    | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ | TParam _ -> () in
+    | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ | TParam _ -> () in
   check t;
   let rec names acc = function
     | TParam p -> if List.mem p acc then acc else p :: acc
@@ -199,7 +218,8 @@ let annotation env (t : typ) : typ =
         names acc t
     | TTuple ts | TAdt (_, ts) -> List.fold_left names acc ts
     | TFun (ps, r) -> List.fold_left names acc (r :: ps)
-    | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> acc in
+    | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ -> acc in
   match names [] t with
   | [] -> t
   | ps ->
@@ -266,10 +286,14 @@ let bit env op a b =
 
 let note_ctor env c = if c = "None" || c = "Some" then env.uses_option <- true
 
+let check_text s =
+  if not (String.is_valid_utf_8 s) then error "this string is not valid UTF-8"
+
 let rec pattern env (p : pattern) : pattern =
   let r = pattern env in
   match p with
-  | PWild | PVar _ | PInt _ | PNil -> p
+  | PWild | PVar _ | PInt _ | PChar _ | PNil -> p
+  | PStr s -> check_text s; p
   | PCtor (c, ps) when c = list_ctor ->
       List.fold_right (fun p l -> PCons (p, l)) (List.map r ps) PNil
   | PCtor (c, ps) ->
@@ -341,6 +365,8 @@ let rec ends_in_unit (e : expr) : bool =
   | Unit | Command _ | RefSet _ | For _ | IndexSet1 _ | FieldSet _
   | Sugar (IfThen _ | While _ | Downto _) -> true
   | Annot (_, TUnit) -> true
+  | App (f, _) when f = Builtins.print_format
+                    || String.starts_with ~prefix:"Stdlib.print_" f -> true
   | Sugar (Assert (_, c)) -> strip_loc c <> Bool false
   | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) | When (_, e)
   | LetAnd (_, e) ->
@@ -387,6 +413,7 @@ let operators : (string * operator) list =
     bit "land" Land; bit "lor" Lor; bit "lxor" Lxor; bit "lsl" Lsl;
     bit "lsr" Lsr; bit "asr" Asr;
     "@", Two (None, fun a b -> Sugar (Append (a, b)));
+    "^", Two (Some TString, fun a b -> Sugar (Concat (a, b)));
     "|>", Two (None, fun a f -> Sugar (Pipe (a, f)));
     "@@", Two (None, fun f a -> Sugar (AppRight (f, a)));
     "!", One (None, fun a -> Deref a);
@@ -408,6 +435,13 @@ let apply_operator op (es : expr list) : expr =
               k (Var "__l") (Var "__r"))
   | One (_, k), a :: rest -> app (k a) rest
   | One (t, k), [] -> Lambda ([ ("__l", operand t) ], k (Var "__l"))
+
+(* `( && ) a b` evaluates b only if it decides, but `b |> ( && ) a` has
+   b's value before. *)
+let is_logical f =
+  let op f = match strip_loc f with
+    | Sugar (Operator ("&&" | "||")) -> true | _ -> false in
+  match strip_loc f with Apply (f, [ _ ]) -> op f | _ -> op f
 
 let is_open = function TVar { contents = None } -> true | _ -> false
 
@@ -473,20 +507,45 @@ and split_value_fun env ps t body =
        | _ -> error "the value is a function, but the type given to it is not")
   | _ -> (ps, t, body)
 
+(* A function of the compiler's, by the name the user wrote: one that can
+   fail gets the number of its failure here. *)
+let builtin env (f : string) : string =
+  if f = "int_of_string_opt" || f = "Stdlib.int_of_string_opt" then
+    env.uses_option <- true;
+  if f = "String.concat" then begin
+    use env "__string_concat";
+    Srcloc.rename_use ~src:f "__string_concat"
+  end
+  else if Builtins.is_format f then
+    error "%s needs its format right after it, written out as a string" f
+  else
+    match List.assoc_opt f Builtins.failing with
+    | None -> f
+    | Some kind ->
+        let loc = Option.value (Srcloc.loc_of_name f) ~default:Srcloc.none in
+        Srcloc.rename_use ~src:f
+          (Printf.sprintf "%s@%d" f (Assertion.register (String kind) loc))
+
 let rec ex env (e : expr) : expr =
   let r = ex env in
   let params = List.map (fun (p, t) -> (p, annotation env t)) in
   let arm (p, b) = let p = pattern env p in (p, r b) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
-  | Var x -> note_ctor env x; Var (library env x)
-  | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
+  | Var x -> note_ctor env x; Var (builtin env (library env x))
+  | Str s -> check_text s; e
+  | Int _ | Float _ | Bool _ | Char _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
-  | App (f, es) -> note_ctor env f; App (library env f, List.map r es)
+  | App (f, es) -> note_ctor env f; App (builtin env (library env f), List.map r es)
   | Apply (f, es)
     when (match strip_loc f with Sugar (Operator _) -> true | _ -> false) ->
       (match strip_loc f with
        | Sugar (Operator op) -> r (apply_operator op es)
+       | _ -> assert false)
+  | Apply (f, es)
+    when (match strip_loc f with Var f -> Builtins.is_format f | _ -> false) ->
+      (match strip_loc f, es with
+       | Var f, fmt :: args -> format env f fmt args
        | _ -> assert false)
   | Apply (f, es) ->
       let es' = List.map r es in
@@ -567,14 +626,37 @@ let rec ex env (e : expr) : expr =
        | Function arms ->
            Lambda ([ ("__fn", TVar (ref None)) ],
                    Match (Var "__fn", List.map arm arms))
+       | Concat (a, b) -> let a = r a in App ("String.cat", [a; r b])
        | Append (a, b) ->
            use env "__append";
            let a = r a in App ("__append", [a; r b])
        | Bit (op, a, b) -> let a = r a in bit env op a (r b)
        | Operator op -> r (apply_operator op [])
        | Lnot a -> BinOp (Sub, Int (-1), r a)
+       | (Pipe (x, f) | AppRight (f, x)) when is_logical f ->
+           r (Let ("__x", x, apply_last f (Var "__x")))
        | Pipe (x, f) | AppRight (f, x) -> r (apply_last f x)
        | Assert (l, c) -> assert_ l (r c))
+
+(* printf / sprintf: `App (f, Str format :: arguments)`, all of them; with
+   some missing, a function that takes those. *)
+and format env f fmt args =
+  let s = match strip_loc fmt with Str s -> s | _ -> ignore (builtin env f); "" in
+  check_text s;
+  let holes = Builtins.holes (Builtins.parse_format s) in
+  let given = List.length args and wanted = List.length holes in
+  if given > wanted then
+    error "this format takes %d argument(s), but %d are given" wanted given;
+  let args = List.map (ex env) args in
+  if given = wanted then App (f, Str s :: args)
+  else
+    let name i = Printf.sprintf "__f%d" i in
+    let missing =
+      List.filteri (fun i _ -> i >= given) holes
+      |> List.mapi (fun i h -> (name (given + i), Builtins.hole_typ h)) in
+    let call = App (f, Str s :: List.init wanted (fun i -> Var (name i))) in
+    List.fold_right (fun (i, a) e -> Let (name i, a, e))
+      (List.mapi (fun i a -> (i, a)) args) (Lambda (missing, call))
 
 and call_field a f es =
   (* Named after the field for messages, unless an argument
@@ -616,6 +698,7 @@ let rec def env (d : def) : def =
        | Some p -> error "duplicate type parameter '%s in declaration of %s" p n
        | None -> ());
       let rec check = function
+        | TAdt (m, []) when named_builtin env m <> None -> ()
         | TAdt (m, ts) ->
             (match Hashtbl.find_opt env.arity m with
              | None -> error "type %s: unknown type '%s'" n m
@@ -629,15 +712,16 @@ let rec def env (d : def) : def =
             check t
         | TTuple ts -> List.iter check ts
         | TFun (ts, r) -> List.iter check (r :: ts)
-        | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> () in
+        | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ -> () in
       check t;
       ignore (ty (TAdt (n, List.map (fun p -> TParam p) ps)));
       d
   | TypeRec ds -> TypeRec (List.map (def env) ds)
 
-let parse_prelude (src : string) : def =
+let parse_prelude env (src : string) : def =
   match Parser.prog Lexer.read (Lexing.from_string src) with
-  | [d] -> strip_locs_def d
+  | [d] -> def env (strip_locs_def d)
   | _ -> assert false
 
 let rec without_aliases (ds : def list) : def list =
@@ -701,7 +785,7 @@ let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
   let program = gather_main (without_aliases (each (def env) program)) in
   let helpers =
     List.filter_map (fun (n, _, src) ->
-      if List.mem n env.used then Some (parse_prelude src) else None) prelude in
+      if List.mem n env.used then Some (parse_prelude env src) else None) prelude in
   List.iter (fun f ->
     Option.iter (Hashtbl.replace Typing_core.shown_as f) (source_name f))
     env.used;

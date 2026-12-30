@@ -18,6 +18,7 @@ open Cfg
    the program's most expensive closure: Closure_layout.max_overhead, set
    once by main.ml before Phase 3. 0 in a program without closures. *)
 let apply_overhead = ref 0
+let string_cost : (Str_op.t -> int) ref = ref (fun _ -> 0)
 
 (* The command-chain limit (vanilla's maxCommandChainLength) of the world
    the output will run in: `--chain-limit N` / MCAML_CHAIN_LIMIT, set
@@ -80,6 +81,7 @@ let estimate (i : instr) : int =
   | IArrayGet _                 -> 4
   | IArraySet _                 -> 4
   | IArrayLen _                 -> 3
+  | IString (_, op)             -> !string_cost op
   | IArrayLit (_, _, vs)        -> 3 + List.length vs
   (* Phase B cons ops per §5.1–5.2: ICons is the 5-command inline
      sequence; IHead/ITail each lower to 3 commands via a per-field

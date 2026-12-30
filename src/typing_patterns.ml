@@ -12,6 +12,10 @@ let rec string_of_pattern (p : pattern) : string =
   | PWild -> "_"
   | PVar x -> x
   | PInt i -> string_of_int i
+  | PChar c when c >= 32 && c < 127 && c <> 39 && c <> 92 ->
+      Printf.sprintf "'%c'" (Char.chr c)
+  | PChar c -> Printf.sprintf "'\\%03d'" c
+  | PStr s -> "\"" ^ s ^ "\""
   | PCtor (c, []) -> c
   | PCtor (c, ps) ->
       c ^ "(" ^ String.concat ", " (List.map string_of_pattern ps) ^ ")"
@@ -36,7 +40,7 @@ let rec string_of_pattern (p : pattern) : string =
 let matrix_rows (p : pattern) : pattern list list =
   let rec plain p =
     match p with
-    | PWild | PVar _ | PInt _ | PNil -> p
+    | PWild | PVar _ | PInt _ | PChar _ | PStr _ | PNil -> p
     | PCtor (c, ps) -> PCtor (c, List.map plain ps)
     | PTuple ps -> PTuple (List.map plain ps)
     | PRecord fs -> PRecord (List.map (fun (f, p) -> (f, plain p)) fs)
@@ -76,6 +80,14 @@ let rec check_pattern (t : typ) (p : pattern) : (string * typ) list =
       unify_msg t TInt (Printf.sprintf
         "int literal pattern %s requires an int scrutinee"
         (string_of_pattern p));
+      []
+  | PChar _ ->
+      unify_msg t TChar (Printf.sprintf "pattern %s requires a char"
+                           (string_of_pattern p));
+      []
+  | PStr _ ->
+      unify_msg t TString (Printf.sprintf "pattern %s requires a string"
+                             (string_of_pattern p));
       []
   | PNil ->
       (* E4b: element-generic — a tvar scrutinee pins to a fresh list. *)
@@ -197,7 +209,7 @@ let rec check_tuple_elem (ty : typ) : unit =
          only resolve to a single-int type — every one a representable
          cell field. This is what keeps a tuple-polymorphic swap
          (E8) typeable without a representability hole. *)
-  | TInt | TFloat | TBool -> ()
+  | TInt | TFloat | TBool | TChar | TString -> ()
   | TList _ | TArray _ | TRef _ -> ()
   | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter check_tuple_elem ts
@@ -232,13 +244,15 @@ let specialize_ctor (c : string) (ar : int) (matrix : pattern list list) =
     match row with
     | PCtor (c', ps) :: rest -> if c' = c then Some (ps @ rest) else None
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
+    | (PInt _ | PChar _ | PStr _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
-let specialize_int (i : int) (matrix : pattern list list) =
+(* [lit]: an int, char or string pattern. *)
+let specialize_literal (lit : pattern) (matrix : pattern list list) =
   List.filter_map (fun row ->
     match row with
-    | PInt j :: rest -> if i = j then Some rest else None
+    | (PInt _ | PChar _ | PStr _ as p) :: rest ->
+        if p = lit then Some rest else None
     | (PWild | PVar _) :: rest -> Some rest
     | (PCtor _ | PNil | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
@@ -250,7 +264,7 @@ let specialize_tuple (ar : int) (matrix : pattern list list) =
     match row with
     | PTuple ps :: rest -> Some (ps @ rest)
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PCtor _ | PNil | PCons _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
+    | (PInt _ | PChar _ | PStr _ | PCtor _ | PNil | PCons _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 (* D8: expand a record pattern's field list to a full decl-order
@@ -270,7 +284,7 @@ let specialize_record (decl : (string * typ) list)
     match row with
     | PRecord fields :: rest -> Some (record_row decl fields @ rest)
     | (PWild | PVar _) :: rest -> Some (wilds ar @ rest)
-    | (PInt _ | PCtor _ | PNil | PCons _ | PTuple _ | POr _ | PAs _ | PAnnot _) :: _ -> None
+    | (PInt _ | PChar _ | PStr _ | PCtor _ | PNil | PCons _ | PTuple _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 (* D6: TList column specializations. The list signature is the fixed
@@ -281,7 +295,7 @@ let specialize_nil (matrix : pattern list list) =
     match row with
     | PNil :: rest -> Some rest
     | (PWild | PVar _) :: rest -> Some rest
-    | (PInt _ | PCtor _ | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
+    | (PInt _ | PChar _ | PStr _ | PCtor _ | PCons _ | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 let specialize_cons (matrix : pattern list list) =
@@ -289,7 +303,7 @@ let specialize_cons (matrix : pattern list list) =
     match row with
     | PCons (ph, pt) :: rest -> Some (ph :: pt :: rest)
     | (PWild | PVar _) :: rest -> Some (PWild :: PWild :: rest)
-    | (PInt _ | PCtor _ | PNil | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
+    | (PInt _ | PChar _ | PStr _ | PCtor _ | PNil | PTuple _ | PRecord _ | POr _ | PAs _ | PAnnot _) :: _ -> None
     | [] -> None) matrix
 
 let default_matrix (matrix : pattern list list) =
@@ -347,9 +361,9 @@ let rec useful (tys : typ list) (matrix : pattern list list)
            rebuild ar (fun wf -> PCtor (c, wf))
              (useful (fields @ trest)
                 (specialize_ctor c ar matrix) (ps @ qrest))
-       | PInt i ->
-           (match useful trest (specialize_int i matrix) qrest with
-            | Some w -> Some (PInt i :: w)
+       | PInt _ | PChar _ | PStr _ ->
+           (match useful trest (specialize_literal qh matrix) qrest with
+            | Some w -> Some (qh :: w)
             | None -> None)
        | PTuple ps ->
            let ts =
@@ -515,19 +529,28 @@ let rec useful (tys : typ list) (matrix : pattern list list)
                   (match useful trest (default_matrix matrix) qrest with
                    | Some w -> Some (PWild :: w)
                    | None -> None)
-            | TInt ->
-                (* the int signature is never complete *)
+            | TInt | TChar | TString ->
+                (* these signatures are never complete *)
                 (match useful trest (default_matrix matrix) qrest with
                  | Some w ->
-                     let ints =
-                       List.filter_map (fun row ->
-                         match row with
-                         | PInt i :: _ -> Some i
+                     let heads =
+                       List.filter_map (function
+                         | (PInt _ | PChar _ | PStr _ as p) :: _ -> Some p
                          | _ -> None) matrix
                      in
+                     let rec first p next =
+                       if List.mem p heads then first (next p) next else p in
                      let head =
-                       if ints = [] then PWild
-                       else PInt (1 + List.fold_left max (List.hd ints) ints)
+                       match List.sort compare heads |> List.rev with
+                       | PInt i :: _ -> PInt (i + 1)
+                       | PChar _ :: _
+                         when List.length (List.sort_uniq compare heads) < 256 ->
+                           first (PChar (Char.code 'a')) (function
+                             | PChar c -> PChar ((c + 1) land 255) | p -> p)
+                       | PStr _ :: _ ->
+                           first (PStr "") (function
+                             | PStr s -> PStr (s ^ "a") | p -> p)
+                       | _ -> PWild
                      in
                      Some (head :: w)
                  | None -> None)

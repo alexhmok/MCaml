@@ -1,5 +1,7 @@
 type coord_part = Abs of float | Rel of float option | Local of float option
 type typ = TInt | TFloat | TBool | TUnit | TSelector | TPos
+         | TChar                      (* a UTF-16 code unit; see string_rt.ml *)
+         | TString                    (* immutable; the index of a heap cell *)
          | TArrStatic of typ * int    (* static array: element type, compile-time length *)
          | TArray of typ             (* `t array`: a heap value, one int handle *)
          | TMat of typ * int * int    (* element type, rows, cols *)
@@ -22,6 +24,8 @@ type pattern =
   | PWild                              (* _ *)
   | PVar of string                     (* binds the scrutinee (sub)value *)
   | PInt of int                        (* integer literal pattern *)
+  | PChar of int
+  | PStr of string
   | PCtor of string * pattern list     (* constructor pattern, possibly nested *)
   (* D6: builtin-list patterns. Dedicated variants, NOT PCtor with magic
      names — Nil/Cons must stay out of ctor_info so they can never leak
@@ -57,7 +61,8 @@ type expr =
   | Int of int
   | Float of float
   | Bool of bool
-  | Str of string
+  | Char of int                            (* erase.ml makes it an Int *)
+  | Str of string                          (* UTF-8 *)
   | Var of string
   | Selector of string
   | Coord of coord_part * coord_part * coord_part
@@ -149,6 +154,7 @@ and sugar =
   | Update of expr * (string * expr) list       (* { r with f = e; ... } *)
   | Function of (pattern * expr) list           (* function p -> e | ... *)
   | Append of expr * expr                       (* a @ b *)
+  | Concat of expr * expr                       (* a ^ b *)
   | Bit of bitop * expr * expr
   | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
@@ -233,7 +239,7 @@ let rec tail_expr (e : expr) : expr =
 (* Direct subexpressions, in source order. *)
 let sub_exprs (e : expr) : expr list =
   match e with
-  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> []
   | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
   | Let (_, a, b) | FieldSet (a, _, b) -> [a; b]
@@ -252,7 +258,8 @@ let sub_exprs (e : expr) : expr list =
   | Annot (a, _) -> [a]
   | Sugar s ->
       (match s with
-       | IfThen (a, b) | While (a, b) | Append (a, b) | Bit (_, a, b)
+       | IfThen (a, b) | While (a, b) | Append (a, b) | Concat (a, b)
+       | Bit (_, a, b)
        | Pipe (a, b) | AppRight (a, b) -> [a; b]
        | Downto (_, a, b, c) -> [a; b; c]
        | Update (a, fs) -> a :: List.map snd fs
@@ -275,7 +282,7 @@ let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
    speaks for all (alpha checks that they agree). *)
 let rec pattern_binders (p : pattern) : string list =
   match p with
-  | PWild | PInt _ | PNil -> []
+  | PWild | PInt _ | PChar _ | PStr _ | PNil -> []
   | PVar x -> [x]
   | PCtor (_, ps) | PTuple ps -> List.concat_map pattern_binders ps
   | PRecord fs -> List.concat_map (fun (_, p) -> pattern_binders p) fs
@@ -294,7 +301,7 @@ let rec expand_or (p : pattern) : pattern list =
         List.concat_map (fun q -> List.map (fun r -> q :: r) rest) (expand_or p)
   in
   match p with
-  | PWild | PVar _ | PInt _ | PNil -> [p]
+  | PWild | PVar _ | PInt _ | PChar _ | PStr _ | PNil -> [p]
   | PCtor (c, ps) -> List.map (fun ps -> PCtor (c, ps)) (all ps)
   | PTuple ps -> List.map (fun ps -> PTuple ps) (all ps)
   | PRecord fs ->
@@ -312,7 +319,7 @@ let rec expand_or (p : pattern) : pattern list =
 let map_sub ?(pat = fun (p : pattern) -> p) (r : expr -> expr) (e : expr) : expr =
   match e with
   | Loc (l, e) -> Loc (l, r e)
-  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
   | BinOp (op, a, b) -> BinOp (op, r a, r b)
   | Let (x, a, b) -> Let (x, r a, r b)
@@ -350,6 +357,7 @@ let map_sub ?(pat = fun (p : pattern) -> p) (r : expr -> expr) (e : expr) : expr
          | IfThen (a, b) -> IfThen (r a, r b)
          | While (a, b) -> While (r a, r b)
          | Append (a, b) -> Append (r a, r b)
+         | Concat (a, b) -> Concat (r a, r b)
          | Pipe (a, b) -> Pipe (r a, r b)
          | Bit (op, a, b) -> Bit (op, r a, r b)
          | Downto (i, a, b, c) -> Downto (i, r a, r b, r c)

@@ -107,7 +107,7 @@ let rec use_helpers (e : expr) : expr =
        | None -> e
        | Some l -> Closure (l.helper, List.map (fun (n, _) -> Var n) l.caps))
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
-  | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
   | BinOp (op, a, b) -> let a = r a in BinOp (op, a, r b)
   | Let (x, a, b) -> let a = r a in Let (x, a, r b)
@@ -149,7 +149,8 @@ let stand_in (t : typ) : typ =
         ground t
     | TTuple ts | TAdt (_, ts) -> List.for_all ground ts
     | TFun (ps, r) -> List.for_all ground (r :: ps)
-    | TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ -> true in
+    | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _ -> true in
   if ground t then t
   else begin
     let r = ref None in
@@ -174,7 +175,7 @@ let is_synthetic_name (name : string) : bool =
 (* Simple free-variable collector. Ignores [bound] names. *)
 let rec free_vars (bound : S.t) (e : expr) : S.t =
   match e with
-  | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Selector _ | Coord _
   | Command _ | Unit -> S.empty
   | Var x -> if S.mem x bound then S.empty else S.singleton x
   | BinOp (_, e1, e2) ->
@@ -282,7 +283,8 @@ let own_tvars (t : typ) : typ =
     | TTuple ts -> TTuple (List.map go ts)
     | TAdt (n, ts) -> TAdt (n, List.map go ts)
     | TFun (ps, r) -> TFun (List.map go ps, go r)
-    | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ | TVar _)
+    | (TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _ | TVar _)
       as t -> t in
   if !stand_ins = [] then t else go t
 
@@ -474,7 +476,7 @@ let rec walk (parent : string) (env : typ M.t) (e : expr)
         ((p, body'), d)) arms
       in
       (Match (e', List.map fst pairs), d0 @ List.concat_map snd pairs)
-  | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Selector _ | Coord _
   | Command _ | Unit | Var _ -> (e, [])
   | Loc (l, e) ->
       Srcloc.with_loc l (fun () -> walk1 parent env (fun e -> Loc (l, e)) e)

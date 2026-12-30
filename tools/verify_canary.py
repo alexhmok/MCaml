@@ -49,6 +49,7 @@ SUITES = [
     (["scripts/tests/test_closures_in_data.mcaml"], "build_clodata", "tools/sim_check_closures_in_data.py"),
     (["scripts/tests/test_everyday_syntax.mcaml"], "build_everyday", "tools/sim_check_everyday_syntax.py"),
     (["scripts/tests/test_arrays.mcaml"], "build_arrays", "tools/sim_check_arrays.py"),
+    (["scripts/tests/test_strings.mcaml"], "build_strings", "tools/sim_check_strings.py"),
     (["scripts/tests/test_mutable.mcaml"], "build_mutable", "tools/sim_check_mutable.py"),
 ]
 
@@ -271,15 +272,90 @@ BROKEN = [
      "global val 'g': a top-level val must be an array literal"),
     ("unbound function", b"let f (x : int) : int =\n  1 + g x\n",
      "<stdin>:2:7: Type Error: unbound function 'g'"),
-    ("string literal", b"let f (x : int) : int =\n  let s = \"hi\" in x\n",
-     "<stdin>:2:3: Type Error: string literals are not supported"),
+    # Strings and chars.
+    ("string plus", b"let f () =\n  \"a\" + \"b\"\n",
+     "<stdin>:2:7: Type Error: Type mismatch in binary operation (operands are "
+     "string): strings are joined with `^`"),
+    ("join an int", b"let f () = \"a\" ^ 1\n",
+     "<stdin>:1:16: Type Error: `^` joins strings (got int, expected string)"),
+    ("compare lists", b"let f () = [1] = [2]\n",
+     "only int, float, bool, char and string values can be compared"),
+    ("compare two types", b"let f () = \"a\" < 'b'\n",
+     "<stdin>:1:16: Type Error: Type mismatch in binary operation (left "
+     "operand: string, right operand: char)"),
+    ("comparison of unknown type", b"let eq a b = a = b\nlet g () = eq \"a\" \"b\"\n",
+     "<stdin>:2:12: Type Error: App eq: arg type mismatch (cannot unify string "
+     "with int): eq compares values whose type is not known in it, which makes "
+     "them int. Give its parameters a type: `(x : string)`"),
+    ("string patterns not exhaustive",
+     b"let f s = match s with \"\" -> 1 | \"a\" -> 2\n",
+     "<stdin>:1:11: Type Error: match is not exhaustive"),
+    ("char patterns not exhaustive",
+     b"let f c = match c with 'a' -> 1 | 'c' -> 2\n",
+     "example of an unmatched value: 'b'"),
+    ("string pattern twice",
+     b"let f s = match s with \"a\" -> 1 | \"a\" -> 2 | _ -> 3\n",
+     "<stdin>:1:11: Type Error: match arm 2 (\"a\") is unreachable"),
+    ("string pattern on a char",
+     b"let f (c : char) = match c with \"a\" -> 1 | _ -> 2\n",
+     "pattern \"a\" requires a string (got char, expected string)"),
+    ("string store", b"let f (s : string) = s.[0] <- 'a'\n",
+     "<stdin>:1:28: a string cannot be changed"),
+    ("string subscript of an array", b"let f () = let a = Array.make 3 0 in a.[0]\n",
+     "<stdin>:1:38: Type Error: this is an array: an element is written a.(i)"),
+    ("printf argument", b"let f () = Printf.printf \"%d %s\\n\" 1 2\n",
+     "<stdin>:1:12: Type Error: Printf.printf: argument 2 is printed with %s "
+     "(got int, expected string)"),
+    ("printf arguments", b"let f () = Printf.printf \"%d\\n\" 1 2\n",
+     "<stdin>:1:12: Type Error: this format takes 1 argument(s), but 2 are given"),
+    ("printf width", b"let f () = Printf.printf \"%5d\\n\" 1\n",
+     "<stdin>:1:12: `%5` is not supported in a format"),
+    ("printf format", b"let f s = Printf.printf s\n",
+     "<stdin>:1:11: Type Error: Printf.printf needs its format right after it"),
+    ("builtin argument", b"let f () = print_int \"a\"\n",
+     "<stdin>:1:12: Type Error: print_int: argument type mismatch (got string, "
+     "expected int)"),
+    ("flush", b"let f () = flush 3\n",
+     "<stdin>:1:12: Type Error: flush is only used as `flush stdout`"),
+    ("char literal", "let f () = '\u65e5'\n".encode(),
+     "<stdin>:1:12: Lexer: a character literal is one of the 256 codes"),
+    ("char escape", b"let f () = \"\\300\"\n",
+     "Lexer: illegal escape \\300: a character code has at most 255"),
+    ("string left in an outside ref",
+     b"let f () =\n  let r = ref \"\" in\n"
+     b"  region (fun () -> r := string_of_int 3);\n  !r\n",
+     "<stdin>:3:23: this region stores a heap value (a string, "),
+    ("string left in an outside field",
+     b"type t = { mutable s : string }\nlet f () =\n  let r = { s = \"\" } in\n"
+     b"  region (fun () -> r.s <- string_of_int 3);\n  r.s\n",
+     "<stdin>:4:25: this region stores a heap value (a string, "),
+    ("string left in an outside array",
+     b"let f () =\n  let r = [| \"\" |] in\n"
+     b"  region (fun () -> r.(0) <- string_of_int 3);\n  r.(0)\n",
+     "<stdin>:3:27: this region stores a heap value (a string, "),
+    # Strings made in a run are gone after it, top-level arrays are not.
+    ("store in a top-level string array",
+     b"let names = [| \"a\" |]\nlet f () = names.(0) <- \"b\"\n",
+     "<stdin>:2:22: this may store a string in the top-level array 'names'"),
+    ("store in one through a parameter",
+     b"let names = [| \"a\" |]\nlet put a (s : string) = a.(0) <- s\n"
+     b"let f () = put names \"b\"; put (Array.copy names) \"c\"\n",
+     "<stdin>:2:32: this may store a string in the top-level array 'names'"),
+    ("store in one through data",
+     b"let names = [| \"a\" |]\ntype t = { mutable a : string array }\n"
+     b"let f () = let t = { a = [| \"\" |] } in t.a <- names; t.a.(0) <- \"b\"\n",
+     "<stdin>:3:62: this may store a string in the top-level array 'names'"),
+    ("mixed top-level array", b"let g = [| \"a\"; 1 |]\nlet f () = g.(0)\n",
+     "global val 'g': the elements have different types"),
+    ("string list leaves a region", b"let f () = region (fun () -> [\"a\"])\n",
+     "cannot return a value of type string list"),
     # PRODUCTION_PLAN 1c: every user-reachable pipeline error (knormal,
     # cfg_build, codegen, driver) reads as a plain-language message about
     # the program, not a compiler-internal one, and keeps its location.
     ("val float range", b"let g = [| 100000.0 |]\nlet f () : int = 1\n",
      "global val 'g': float literal 100000 is out of range"),
     ("val computed elem", b"let g = [| 1 + 2 |]\nlet f () : int = 1\n",
-     "global val 'g': every element must be an int or float literal"),
+     "global val 'g': every element must be an int, float, char or string literal"),
     ("float literal range", b"let f () : float =\n  1.0 +. 100000.0\n",
      "<stdin>:2:7: float literal 100000 is out of range"),
     # Arrays: OCaml's syntax, and what may not go into one.
@@ -920,6 +996,18 @@ def run_all() -> bool:
                        capture_output=True)
     print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
           else d.stdout.decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # String runtime (src/string_rt.ml) on hostile strings, in sim.py.
+    d = subprocess.run(["python3", "verify/strings/fuzz.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else (d.stdout + d.stderr).decode()[-3000:])
+    ok = ok and d.returncode == 0
+    # Strings, chars and printing under many builds.
+    d = subprocess.run(["python3", "tools/test_strings.py"],
+                       capture_output=True)
+    print(d.stdout.decode().strip().splitlines()[-1] if d.returncode == 0
+          else (d.stdout + d.stderr).decode()[-3000:])
     ok = ok and d.returncode == 0
     # 6e: tools/repl.py driven by scripted sessions.
     d = subprocess.run(["python3", "tools/test_repl.py"],

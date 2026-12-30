@@ -377,10 +377,27 @@ let string_lit s =
       | '\t' -> Buffer.add_string b "\\t"
       | '\b' -> Buffer.add_string b "\\b"
       | '\012' -> Buffer.add_string b "\\f"
+      | c when c < ' ' || c = '\127' ->
+          Buffer.add_string b (Printf.sprintf "\\%03d" (Char.code c))
       | c -> Buffer.add_char b c)
     s;
   Buffer.add_char b '"';
   Buffer.contents b
+
+let char_lit c =
+  let s =
+    if c = 39 then "\\'"
+    else if c = 34 then "\""
+    else if c < 128 then
+      let s = string_lit (String.make 1 (Char.chr c)) in
+      if s = "\"\\f\"" then "\\012" else String.sub s 1 (String.length s - 2)
+    else if c < 160 then Printf.sprintf "\\%03d" c
+    else begin
+      let b = Buffer.create 2 in
+      Buffer.add_utf_8_uchar b (Uchar.of_int c);
+      Buffer.contents b
+    end in
+  "'" ^ s ^ "'"
 
 let rec typ_s (t : typ) : string =
   match t with
@@ -402,6 +419,8 @@ and typ_atom_s (t : typ) : string =
   | TInt -> "int"
   | TFloat -> "float"
   | TBool -> "bool"
+  | TChar -> "char"
+  | TString -> "string"
   | TUnit -> "unit"
   | TSelector -> "sel"
   | TPos -> "pos"
@@ -451,6 +470,8 @@ and pat_atom_s (p : pattern) : string =
   | PWild -> "_"
   | PVar x -> x
   | PInt i -> string_of_int i
+  | PChar c -> char_lit c
+  | PStr s -> string_lit s
   | PCtor (n, []) -> n
   | PCtor (n, ps) when n = list_ctor ->
       "[" ^ String.concat "; " (List.map pat_s ps) ^ "]"
@@ -476,7 +497,7 @@ let let_pat_s (p : pattern) : string =
   match p with
   | PCtor (n, _) when n = list_ctor -> pat_s p
   | PCtor (_, [ PCtor (n, _) ]) when n = list_ctor -> "(" ^ pat_s p ^ ")"
-  | PCtor (_, [ (PInt _ | PNil) ]) | PAs ((PVar _ | PWild | PCtor (_, [])), _) ->
+  | PCtor (_, [ (PInt _ | PChar _ | PStr _ | PNil) ]) | PAs ((PVar _ | PWild | PCtor (_, [])), _) ->
       "(" ^ pat_s p ^ ")"
   | PCtor _ -> pat_app_s p
   | PAs (p, x) -> pat_atom_s p ^ " as " ^ x
@@ -584,7 +605,7 @@ let prec cx (e : expr) : int =
   | Seq _ -> p_seq
   | Let _ | LetFun _ | LetAnd _ | If _ | Match _ | Lambda _
   | Sugar (IfThen _ | Function _) -> p_open
-  | Sugar (Append _ | AppRight _) -> p_append
+  | Sugar (Append _ | AppRight _ | Concat _) -> p_append
   | Sugar (Bit (op, _, _)) -> let (p, _, _) = bitop_info op in p
   | Sugar (Lnot _ | Assert _) | Ref _ -> p_app
   | RefSet _ | IndexSet1 _ | FieldSet _ -> p_coleq
@@ -593,6 +614,7 @@ let prec cx (e : expr) : int =
        | UNeg -> p_prefix | UFNeg -> p_deref | UNone -> fst (binop_info op))
   | Cons _ -> if list_literal e <> None then p_atom else p_cons
   | Sugar (Pipe _) -> p_pipe
+  | App ("String.get", [ _; _ ]) -> p_postfix      (* s.[i] *)
   | Apply _ | App _ -> p_app
   | Deref _ -> p_deref
   (* Not arguments, and nothing can follow them directly. *)
@@ -618,7 +640,7 @@ let needs_parens cx (c : ctx) (e : expr) : bool =
 
 let is_atom_simple e =
   match strip_loc e with
-  | Int _ | Float _ | Bool _ | Var _ | Unit | Nil | Selector _ | Str _ -> true
+  | Int _ | Float _ | Bool _ | Char _ | Var _ | Unit | Nil | Selector _ | Str _ -> true
   | _ -> false
 
 (* Start offset of an expression, when determinable. *)
@@ -629,8 +651,8 @@ let rec start_of cx (e : expr) : int option =
   | _ when a = None -> None
   | BinOp (_, l, _) when unary_kind cx a ie = UNone -> left_start cx a l 1
   | Cons (l, _) when list_literal ie = None -> left_start cx a l 1
-  | RefSet (l, _) | Index1 (l, _)
-  | Sugar (Append (l, _) | AppRight (l, _) | Bit (_, l, _)) ->
+  | RefSet (l, _) | Index1 (l, _) | App ("String.get", [ l; _ ])
+  | Sugar (Append (l, _) | AppRight (l, _) | Concat (l, _) | Bit (_, l, _)) ->
       left_start cx a l 1
   | Field (l, _) -> left_start cx a l 2
   | Sugar (Pipe (l, _)) -> left_start cx a l 2
@@ -728,6 +750,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | Float f -> text (float_lit f)
   | Bool b -> text (if b then "true" else "false")
   | Str s -> text (string_lit s)
+  | Char c -> text (char_lit c)
   | Var x -> text x
   | Selector s -> text s
   | Unit -> text "()"
@@ -807,6 +830,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       dl ^^ text (match ie with RefSet _ -> " :=" | _ -> " <-")
       ^^ group (nest 2 (line ^^ dr))
   | Sugar (Append (l, r)) -> infix cx c p_append true "@" l r
+  | Sugar (Concat (l, r)) -> infix cx c p_append true "^" l r
   | Sugar (AppRight (l, r)) ->
       infix ~right_lvl:(last_arg_lvl r p_append) cx c p_append true "@@" l r
   | Sugar (Bit (op, l, r)) ->
@@ -875,6 +899,10 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       let dx = postfix_left cx c x in
       let di = pp cx (sub p_open FEnd) i in
       dx ^^ text ".(" ^^ di ^^ text ")"
+  | App ("String.get", [ x; i ]) ->
+      let dx = postfix_left cx c x in
+      let di = pp cx (sub p_open FEnd) i in
+      dx ^^ text ".[" ^^ di ^^ text "]"
   | Field (x, f) ->
       let dx = postfix_left cx c x in
       dx ^^ text ("." ^ f)
@@ -1047,7 +1075,7 @@ and postfix_left cx c x =
   (* `1.(0)` would lex as the float `1.`. *)
   let rec literal_end e =
     match strip_loc e with
-    | Int _ | Float _ | Bool _ | Str _ -> true
+    | Int _ | Float _ | Bool _ -> true
     | Deref e | BinOp (FSub, Float 0.0, e) -> literal_end e
     | _ -> false in
   let needs = literal_end x || prec cx x < p_postfix in

@@ -152,6 +152,31 @@ let located e = match !here with Some l -> Loc (l, e) | None -> e
    a call is the builtin `__not`, and the name alone a function. *)
 let is_not f = f = "not" && not (Hashtbl.mem toplevel f)
 
+(* Every top-level name the program defines. *)
+let own : (string, unit) Hashtbl.t = Hashtbl.create 16
+
+(* The full name of a function in builtins.ml and its number of arguments. *)
+let builtin f =
+  let g =
+    if Builtins.is_dotted f then Some f
+    else if Hashtbl.mem own f then None
+    else Builtins.full f in
+  Option.bind g (fun g ->
+    Option.map (fun n -> (Srcloc.rename_use ~src:f g, n)) (Builtins.arity g))
+
+(* A comparison works on values of several types and compiles to different
+   code for strings, so typing notes the type of the operands in an
+   annotation around the first (Typing_infer.comparable); erase.ml reads it. *)
+let compared a = Annot (a, TVar (ref None))
+
+let is_comparison = function
+  | Eq | Neq | Lt | Leq | Gt | Geq -> true
+  | _ -> false
+
+let builtin_call g args =
+  match Builtins.base g, args with
+  | "Stdlib.compare", a :: rest -> App (g, compared a :: rest)
+  | _ -> App (g, args)
 (* So are `incr` and `decr`. Written out, so that `incr r` changes a ref
    in place. *)
 let is_step f = (f = "incr" || f = "decr") && not (Hashtbl.mem toplevel f)
@@ -161,6 +186,8 @@ let step f r =
 
 let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
   match e with
+  | (Var f | App (f, _)) when builtin f <> None -> rw_builtin m f e
+  | Apply (Var f, args) when builtin f <> None -> rw m (App (f, args))
   | App (f, [ a ]) when is_not f -> App (Srcloc.rename_use ~src:f "__not", [ rw m a ])
   | Var f when is_not f ->
       Lambda ([ ("__b", TBool) ], App (Srcloc.rename_use ~src:f "__not", [ Var "__b" ]))
@@ -251,8 +278,10 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
                            located (App (f, List.map (fun v -> Var v)
                                               (temps @ rest)))))
             | _ -> App (f, args)))
-  | Int _ | Float _ | Bool _ | Str _ | Var _ | Selector _ | Coord _
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Var _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
+  | BinOp (op, a, b) when is_comparison op ->
+      let a = rw m a in BinOp (op, compared a, rw m b)
   | BinOp (op, a, b) -> BinOp (op, rw m a, rw m b)
   | Let (x, a, b) ->
       let a = rw m a in
@@ -296,7 +325,36 @@ let rec rw (m : (string, typ list) Hashtbl.t) (e : expr) : expr =
       here := outer;
       Loc (l, a)
 
+(* The name of a builtin function, or a call of it. *)
+and rw_builtin m f e =
+  let g, n = Option.get (builtin f) in
+  let args = match e with App (_, args) -> List.map (rw m) args | _ -> [] in
+  match g, List.map strip_loc args, e with
+  | "Stdlib.flush", [ Var "stdout" ], _ -> App (g, [])
+  | "Stdlib.flush", _, _ ->
+      raise (Typing_core.Error "flush is only used as `flush stdout`")
+  | _, [ Unit ], _ when n = 0 -> App (g, [])
+  | _, [], Var _ when n = 0 -> Lambda ([], App (g, []))
+  | _ ->
+      let given = List.length args in
+      if given >= n then builtin_call g args
+      else begin
+        incr counter;
+        let id = !counter in
+        let name k i = Printf.sprintf "__pa%d_%s%d" id k (i + 1) in
+        let temps = List.mapi (fun i _ -> name "a" i) args in
+        let rest = List.init (n - given) (fun i -> name "p" (i + given)) in
+        List.fold_right2 (fun t a e -> Let (t, a, e)) temps args
+          (Lambda (List.map (fun p -> (p, TVar (ref None))) rest,
+                   located (builtin_call g
+                              (List.map (fun v -> Var v) (temps @ rest)))))
+      end
+
 let run (program : def list) : def list =
+  Hashtbl.reset own;
+  List.iter (function
+    | Fun (n, _, _, _) | Val (n, _) -> Hashtbl.replace own n ()
+    | _ -> ()) program;
   here := None;
   let m = build_map program in
   Hashtbl.reset groups;

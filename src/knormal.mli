@@ -25,6 +25,7 @@ type kexpr =
   | KArrayGet of string * string * string
   | KArraySet of string * string * string
   | KArrayLen of string * string
+  | KString of string option * Str_op.t
   | KArrayLit of string * int list * (int * string) list
   | KCons of string * string * string
   | KHead of string * string

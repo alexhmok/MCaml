@@ -1,7 +1,7 @@
 """Reference evaluator for fuzzer programs (mcast trees).
 
 Models MCaml's intended semantics directly in Python: int32 wrap on every
-arithmetic result, floor `/` and `%`, strict `&&`/`||`, left-to-right
+arithmetic result, floor `/` and `%`, lazy `&&`/`||`, left-to-right
 evaluation, refs (one-element lists), records and arrays by reference,
 `for i = lo to hi` exclusive of hi with bounds evaluated once, Q16.16
 floats as wrapped ints with the codegen's `*.` / `/.` rounding.
@@ -39,9 +39,29 @@ class Partial:
         self.fname, self.supplied = fname, supplied
 
 
+def show(x, hole):
+    if hole == "b":
+        return "true" if x else "false"
+    return str(x)
+
+
+def fill(fmt, args):
+    """printf's text."""
+    out, args, i = "", list(args), 0
+    while i < len(fmt):
+        if fmt[i] == "%":
+            i += 1
+            out += "%" if fmt[i] == "%" else show(args.pop(0), fmt[i])
+        else:
+            out += fmt[i]
+        i += 1
+    return out
+
+
 class Eval:
     def __init__(self, prog, budget=200_000):
         self.p = prog
+        self.chat = ""
         self.funcs = {f.name: f for f in prog.funcs}
         self.globals = {n: [wrap(x) for x in v] for n, v in prog.globals}
         self.says = []
@@ -89,6 +109,31 @@ class Eval:
             return None
         if k == "var":
             return self.lookup(env, a[0])
+        if k in ("str", "chr"):
+            return a[0]
+        if k == "sget":
+            s, i = E(c[0], env), E(c[1], env)
+            if not 0 <= i < len(s):
+                raise IndexError(f"{s!r}.[{i}]")
+            return s[i]
+        if k == "parse":
+            s, d = E(c[0], env), None
+            if s.lstrip("-").isdigit() and s.isascii() and s.count("-") == s.startswith("-"):
+                return int(s)
+            return E(c[1], env)
+        if k == "sprintf":
+            return self.small(fill(a[0], [E(x, env) for x in c]))
+        if k == "print":
+            xs = [E(x, env) for x in c]
+            fmt = {"print_string": "%s", "print_int": "%d", "print_char": "%c",
+                   "print_endline": "%s\n", "print_newline": "\n"}.get(a[0], a[0])
+            self.chat += fill(fmt, xs)
+            return None
+        if k == "strop":
+            return self.strop(a[0], [E(x, env) for x in c])
+        if k == "bin" and a[0] in ("&&", "||"):
+            x = bool(E(c[0], env))
+            return x if x == (a[0] == "||") else bool(E(c[1], env))
         if k == "bin":
             x = E(c[0], env)
             y = E(c[1], env)
@@ -125,10 +170,8 @@ class Eval:
                 return x == y
             if op == "!=":
                 return x != y
-            if op == "&&":
-                return bool(x) and bool(y)
-            if op == "||":
-                return bool(x) or bool(y)
+            if op == "^":
+                return self.small(x + y)
             raise ValueError(op)
         if k == "if":
             return E(c[1], env) if E(c[0], env) else E(c[2], env)
@@ -260,6 +303,35 @@ class Eval:
             raise RuntimeError("match failure")
         raise ValueError(k)
 
+    def small(self, s):
+        if len(s) > 5000:
+            raise Budget()
+        return s
+
+    def strop(self, f, xs):
+        if f == "String.length":
+            return len(xs[0])
+        if f == "String.sub":
+            s, i, n = xs
+            if i < 0 or n < 0 or i + n > len(s):
+                raise IndexError(f"String.sub {xs}")
+            return s[i:i + n]
+        if f == "String.make":
+            return self.small(xs[1] * xs[0])
+        if f == "String.concat":
+            return self.small(xs[0].join(xs[1]))
+        if f == "Char.code":
+            return ord(xs[0])
+        if f == "Char.chr":
+            return chr(xs[0])
+        if f == "string_of_int":
+            return str(xs[0])
+        if f == "string_of_bool":
+            return show(xs[0], "b")
+        if f == "compare":
+            return (xs[0] > xs[1]) - (xs[0] < xs[1])
+        raise ValueError(f)
+
     def pmatch(self, p, v, b):
         tag = p[0]
         if tag == "w":
@@ -267,7 +339,7 @@ class Eval:
         if tag == "v":
             b[p[1]] = v
             return True
-        if tag == "i":
+        if tag in ("i", "s", "ch"):
             return v == p[1]
         if tag == "c":
             if v[0] != p[1]:
@@ -290,4 +362,5 @@ def run(prog, entry, args, budget=200_000):
     ret = ev.call(entry, [wrap(x) for x in args])
     if isinstance(ret, bool):
         ret = int(ret)
-    return ret, ev.says, {n: list(v) for n, v in ev.globals.items()}, ev.steps
+    return (ret, ev.says, {n: list(v) for n, v in ev.globals.items()}, ev.steps,
+            ev.chat)

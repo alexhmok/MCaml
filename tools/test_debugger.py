@@ -320,6 +320,29 @@ let rec ntc (n : int) (acc : int) (flag : bool) : int =
             "break ntc.mcaml:3", "run", "bt", "up", "info locals", "c"])
         ok &= expect_in_order("caller of a closure", out, [
             "#1  ntc at ntc.mcaml:7", "n = 1", "ntc returned $ret = 0"])
+        # Strings and chars print as text, not as their numbers.
+        st = os.path.join(work, "st")
+        src = os.path.join(work, "text.mcaml")
+        with open(src, "w") as fh:
+            fh.write("""\
+let rec shout (n : int) (name : string) (c : char) : string =
+  let line = "hi \\"" ^ name ^ "\\"" in
+  let kept = ref "" in
+  print_endline line;
+  kept := line ^ String.make n c;
+  if n = 0 then !kept
+  else shout (n - 1) !kept c
+
+let go (n : int) : int = String.length (shout n "bo" '!')
+""")
+        compile_(src, st)
+        out = drive(st, ["go", "1"], [
+            "break text.mcaml:4", "run", "info locals", "next", "next",
+            "print !kept", "delete", "c"])
+        ok &= expect_in_order("strings", out, [
+            "c = '!'", 'line = "hi \\"bo\\""', '[chat] hi "bo"',
+            '!kept = "hi \\"bo\\"!"', '[chat] hi "hi "bo"!"',
+            "[program exited] go returned $ret = 13"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("PASS debugger scripted sessions" if ok else "FAIL debugger")

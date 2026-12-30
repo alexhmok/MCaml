@@ -9,7 +9,7 @@ This is the gate that catches what `sim.py` cannot:
 
 - Macro expansion (`function … with storage`, `$(key)` substitution)
   edge cases — Minecraft's parser is the source of truth.
-- `pack_format` mismatches — silent at compile time, fatal at load.
+- Pack format mismatches — silent at compile time, fatal at load.
 - Storage type coercion — `sim.py` is loosely typed; the real runtime
   distinguishes int/long/string and may reject NBT we get away with.
 - Command-length and per-tick execution caps for very long unrolled
@@ -17,7 +17,7 @@ This is the gate that catches what `sim.py` cannot:
 
 ## Pre-reqs
 
-- Minecraft Java Edition 1.21 or later (data formats 48-121, tested
+- Minecraft Java Edition 1.21.11 or later (data formats 94-121, tested
   through 26.3; see tools/README.md).
 - A creative-mode test world. A fresh flat world is fine; the test
   suites don't touch blocks or entities. (Exception: the graph
@@ -68,7 +68,7 @@ This is the gate that catches what `sim.py` cannot:
    ```
 
    No errors should appear in chat. If the pack failed to load,
-   Minecraft prints the reason here — most commonly a `pack_format`
+   Minecraft prints the reason here — most commonly a pack format
    mismatch or a malformed JSON file.
 
 4. **Confirm `init` ran.** The `#minecraft:load` tag should have
@@ -83,8 +83,7 @@ This is the gate that catches what `sim.py` cannot:
    packed datapack. Also confirm the chain limit was raised:
 
    ```
-   /gamerule max_command_sequence_length      (1.21.11 and later)
-   /gamerule maxCommandChainLength            (1.21.10 and older)
+   /gamerule max_command_sequence_length
    ```
 
    should print 10000000 (the packer default), not 65536. At the
@@ -226,13 +225,12 @@ This is the gate that catches what `sim.py` cannot:
    returns 0 on the server, default and `MCAML_O0=1` builds).
 
    To re-check on a game client instead: `/gamerule
-   max_command_sequence_length <N>` (`maxCommandChainLength` before
-   1.21.11), set inputs, `/function mcaml:<entry>`, compare with N-1;
+   max_command_sequence_length <N>`, set inputs, `/function mcaml:<entry>`, compare with N-1;
    restore the rule to 10000000 afterwards.
 
 9. **Nested file layout (`MCAML_NESTED_FILES=1`).** Measured on headless
-   vanilla servers on 2026-12-28 (26.3, 1.21.11, 1.21.6, 1.21.5, 1.21.4;
-   data formats 121, 94, 80, 71, 61): no failures. To repeat it:
+   vanilla servers on 2026-12-28 (26.3, 1.21.11 and three older
+   versions the packer supported then): no failures. To repeat it:
 
    ```
    MCAML_NESTED_FILES=1 MCAML_OUTLINE_ARMS=1 MCAML_CANARY_DIR=DIR \
@@ -243,8 +241,8 @@ This is the gate that catches what `sim.py` cannot:
    python3 verify/server/mcserver.py stop
    ```
 
-   (`--mc 1.21.4` before `packed` picks another version; stop that one with
-   `MCVERIFY_MC_VERSION=1.21.4`.) `packed` packs each canary build as a
+   (`--mc 1.21.11` before `packed` picks another version; stop that one with
+   `MCVERIFY_MC_VERSION=1.21.11`.) `packed` packs each canary build as a
    user would, loads it, runs its entry points to their end across real
    game ticks, compares scores and `say` lines with sim.py, and lists the
    kinds of nested path that ran.

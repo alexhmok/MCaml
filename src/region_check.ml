@@ -6,8 +6,8 @@
    handle of a freed cell. Such stores are rejected, in the region's body and in every
    function it can reach.
 
-   A store is fine if the value is a plain int / float / bool / unit, or if
-   the ref, array or record is itself made inside (by `let x = ref ..`,
+   A store is fine if the value is a plain int / float / bool / char / unit,
+   or if the ref, array or record is itself made inside (by `let x = ref ..`,
    `Array.make ..`, `{ .. }` in the body or in a reached function). A reached
    function may also have run before the region, so what it makes does not
    count if a closure that captures it can outlive that run
@@ -88,7 +88,7 @@ let scan env (e : expr) : scan =
 
 let plain (t : typ option) : bool =
   match Option.map Typing_unify.resolve t with
-  | Some (TInt | TFloat | TBool | TUnit) -> true
+  | Some (TInt | TFloat | TBool | TChar | TUnit) -> true
   | _ -> false
 
 let check (program : program) : unit =
@@ -136,11 +136,11 @@ let check (program : program) : unit =
         (List.rev s.stores) in
     let fail loc what =
       let raise_it () = failwith (Printf.sprintf
-        "%s stores a heap value (a list, array, record, ...) in a ref, \
-         array or record made outside the region: a region frees everything \
-         allocated in it when it ends, so the stored value would be gone. Do \
-         the store after the region, or make the ref, array or record inside \
-         it" what) in
+        "%s stores a heap value (a string, list, array, record, ...) in a \
+         ref, array or record made outside the region: a region frees \
+         everything allocated in it when it ends, so the stored value would \
+         be gone. Do the store after the region, or make the ref, array or \
+         record inside it" what) in
       match loc with
       | Some l -> Srcloc.with_loc l raise_it
       | None -> raise_it () in

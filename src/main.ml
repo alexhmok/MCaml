@@ -171,6 +171,24 @@ let type_user_funs =
     ~each:(fun f ds -> ignore (per_def_errors f ds))
     ~is_loop:For_lift.is_synthetic_name
 
+(* For debuginfo.json: which variables hold a string or a char. *)
+let text_type program =
+  let types = Hashtbl.copy Typing_core.bind_types in
+  List.iter (function
+    | Ast.Fun (_, params, _, _) ->
+        List.iter (fun (x, t) -> Hashtbl.replace types x t) params
+    | _ -> ()) program;
+  let text = function
+    | Ast.TString -> Some "string" | Ast.TChar -> Some "char" | _ -> None in
+  let find x = Option.map Typing_unify.resolve (Hashtbl.find_opt types x) in
+  fun x ->
+    match String.split_on_char ' ' x with
+    | [ "ref"; r ] ->
+        (match find r with
+         | Some (Ast.TRef t) -> text (Typing_unify.resolve t)
+         | _ -> None)
+    | _ -> Option.bind (find x) text
+
 (* Phase 1b (E6): zonk every def — residual tvars are bound to TInt
    (§13.10 decision 5) — so knormal and everything below see fully
    resolved, concrete typs. All typing (including for_lift's oracle)
@@ -332,9 +350,11 @@ let run_dump_hooks fn_table fn_order =
    against the pre-Phase-A baseline — reset is a no-op when no
    heap op ever fires. Returns (any_dyn_heap_use, is_public_entry). *)
 let compute_entry_info fn_table closure_layout
-  : bool * (string -> bool) =
+  : bool * bool * (string -> bool) =
   let called_by_other : (string, unit) Hashtbl.t = Hashtbl.create 16 in
   let any_dyn_heap_use = ref (!Storage.globals_on_heap <> []) in
+  let any_string = ref (Str_op.literals () <> []) in
+  let any_closure = ref false in
   Hashtbl.iter (fun _ (cfg : Cfg.cfg_func) ->
     if not cfg.Cfg.is_template then
       Array.iter (fun (b : Cfg.block) ->
@@ -353,6 +373,13 @@ let compute_entry_info fn_table closure_layout
            | Cfg.IAdtAlloc _ | Cfg.ITagGet _ | Cfg.IFieldGet _
            | Cfg.IFieldSet _ ->
                any_dyn_heap_use := true
+           | Cfg.IClosureMake _ -> any_closure := true
+           | Cfg.IString (_, op) ->
+               any_string := true;
+               if Str_op.allocates op then any_dyn_heap_use := true;
+               (match op with
+                | Print ps when Str_op.leaves_open ps -> String_gen.held := true
+                | _ -> ())
            | _ -> ())
         ) b.Cfg.instrs
       ) cfg.Cfg.blocks
@@ -423,56 +450,70 @@ let compute_entry_info fn_table closure_layout
               calls) — move the region into the caller"
              (Srcloc.user_fun name))
     end) fn_table;
-  (!any_dyn_heap_use, is_public_entry)
+  (* A program whose only cells are closures has never had them freed;
+     one with strings does. *)
+  if !any_string && !any_closure then any_dyn_heap_use := true;
+  (!any_dyn_heap_use, !any_string, is_public_entry)
 
-(* Reset block from DYNMEM_PLAN.md §4.4. *)
-let reset_cmds = ref [
-  "data modify storage mcaml:objpool cells set value []";
-  "scoreboard players set $objpool_next vars 0";
-]
+(* The heap between runs is a list of cells that stay, at the same numbers:
+   `mcaml:rt lits` holds a copy of them. First the top-level arrays that are
+   used as values, then the string literals. Arrays come first because their
+   numbers are needed when their uses are lowered (Storage.permanent), and
+   the literals are counted only when all code is generated: the optimizer
+   makes new ones by joining. *)
+type permanent = {
+  cells : string list;                  (* the arrays, as first made *)
+  save : string list;                   (* bring their copies up to date *)
+}
 
-(* Top-level arrays that are used as values are cells 0, 1, .. of the pool,
-   and keep their contents between runs like the fixed ones: `mcaml:rt lits`
-   holds a copy of these cells, brought up to date before the pool is
-   emptied and put back after. Their elements are ints and floats, so no
-   copy can mention a cell that is gone. Returns the commands that make
-   them, for __globals_init. *)
+(* These arrays keep their contents between runs like the fixed ones. Their
+   elements are ints, floats, bools, chars or string literals (Storage), so
+   no copy can mention a cell that is gone. *)
 let permanent_cells fn_table (globals : (string * typ * int list) list)
-  : string list =
-  match !Storage.globals_on_heap with
-  | [] -> []
-  | names ->
-      let stores =
-        Hashtbl.fold (fun _ (cfg : Cfg.cfg_func) found ->
-          found || Array.exists (fun (b : Cfg.block) ->
-            List.exists (function Cfg.IArraySet _ -> true | _ -> false)
-              b.Cfg.instrs) cfg.Cfg.blocks) fn_table false in
-      let restore =
-        [ "data modify storage mcaml:objpool cells set from storage mcaml:rt lits";
-          Printf.sprintf "scoreboard players set $objpool_next vars %d"
-            (List.length names) ] in
-      let save =
+  : permanent =
+  let stores =
+    Hashtbl.fold (fun _ (cfg : Cfg.cfg_func) found ->
+      found || Array.exists (fun (b : Cfg.block) ->
+        List.exists (function Cfg.IArraySet _ -> true | _ -> false)
+          b.Cfg.instrs) cfg.Cfg.blocks) fn_table false in
+  let cell g =
+    let (_, _, ints) = List.find (fun (n, _, _) -> n = g) globals in
+    "{a:[" ^ String.concat "," (List.map string_of_int ints) ^ "]}" in
+  { cells = List.map cell !Storage.globals_on_heap;
+    save =
+      if not stores then []
+      else
         List.mapi (fun i _ ->
           Printf.sprintf
             "data modify storage mcaml:rt lits[%d] set from storage \
-             mcaml:objpool cells[%d]" i i) names in
-      reset_cmds := (if stores then save else []) @ restore;
-      let cell g =
-        let (_, _, ints) = List.find (fun (n, _, _) -> n = g) globals in
-        "{a:[" ^ String.concat "," (List.map string_of_int ints) ^ "]}" in
-      ("data modify storage mcaml:rt lits set value ["
-       ^ String.concat "," (List.map cell names) ^ "]")
-      :: restore
+             mcaml:objpool cells[%d]" i i) !Storage.globals_on_heap }
+
+(* What a public entry does last: show text still waiting for its newline
+   and empty the heap but for the [permanent] cells (DYNMEM_PLAN.md §4.4).
+   With strings, that is a file: how many literals stay is known only after
+   all code is generated. *)
+let reset_cmds ~any_dyn_heap_use ~any_string permanent =
+  if not any_dyn_heap_use then []
+  else if any_string then ["function mcaml:" ^ String_rt.reset_file]
+  else if permanent.cells <> [] then permanent.save @ Codegen_helpers.restore_pool permanent.cells
+  else [
+    "data modify storage mcaml:objpool cells set value []";
+    "scoreboard players set $objpool_next vars 0";
+  ]
+
+let epilogue_cmds ~any_dyn_heap_use ~any_string permanent =
+  (if !String_gen.held then String_rt.flush else [])
+  @ reset_cmds ~any_dyn_heap_use ~any_string permanent
 
 (* Target: the body file if LICM split fired (else the main file).
    Append must happen before tick_split so reset commands ride into
    the terminal __cont slice naturally. *)
-let append_reset (name : string)
+let append_epilogue epilogue (name : string)
     (files : (string * string list) list)
     : (string * string list) list =
   let target = Tick_budget.entry_file_name files name in
   List.map (fun (f, cmds) ->
-    if f = target then (f, cmds @ !reset_cmds) else (f, cmds)
+    if f = target then (f, cmds @ epilogue) else (f, cmds)
   ) files
 
 (* ---- Phase 3: optimize, regalloc, codegen ---- *)
@@ -622,14 +663,14 @@ let pre_optimize ~fn_table ~closure_layout ~fn_order ~user_fns
   end
 
 let emit_functions ~fn_table ~closure_layout ~fn_order
-    ~any_dyn_heap_use ~is_public_entry
+    ~epilogue_cmds ~is_public_entry
   : (string * string list) list * (string * int) list =
   let all_files : (string * string list) list ref = ref [] in
   (* Each entry is (function_name, per_iter_body_cost_in_commands).
      The scheduler's checkpoints charge at least this cost, so that
      the generated chain stays under MCAML_TICK_COMMANDS per tick. *)
   let guarded_funs : (string * int) list ref = ref [] in
-  let epilogue name = any_dyn_heap_use && is_public_entry name in
+  let epilogue name = epilogue_cmds <> [] && is_public_entry name in
   (* 3b call windows: optimize + regalloc EVERY function first, then lay
      out the slot windows over the whole call graph, then emit. With
      MCAML_NO_CALL_WINDOWS=1 the old per-function interleaving
@@ -662,8 +703,7 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
     in
     Layout.register_function_files name files;
     let files =
-      if any_dyn_heap_use && is_public_entry name
-      then append_reset name files
+      if epilogue name then append_epilogue epilogue_cmds name files
       else files
     in
     let files =
@@ -715,8 +755,9 @@ let emit_functions ~fn_table ~closure_layout ~fn_order
    per global val. Only emitted when the program has at least one
    val, so canary byte-diffs on programs without globals are
    unaffected. *)
-let globals_init_files ~main ~permanent globals : (string * string list) list =
-  if globals = [] && permanent = [] && not main then []
+let globals_init_files ~main ~strings ~permanent globals
+  : (string * string list) list =
+  if globals = [] && permanent.cells = [] && not main && not strings then []
   else
     let cmds =
       List.map (fun (name, _ty, ints) ->
@@ -726,7 +767,12 @@ let globals_init_files ~main ~permanent globals : (string * string list) list =
     (* The top-level `let () = e`: the file runs at datapack load, once
        the arrays above have their values. *)
     [("__globals_init",
-      cmds @ permanent @ if main then ["return run function mcaml:" ^ Desugar.main_name]
+      (if strings then ["function mcaml:" ^ String_rt.init_file]
+       else [])
+      @ cmds
+      @ (if strings || permanent.cells = [] then []
+         else Codegen_helpers.keep_cells permanent.cells :: Codegen_helpers.restore_pool permanent.cells)
+      @ if main then ["return run function mcaml:" ^ Desugar.main_name]
              else [])]
 
 (* Phase F5: shared apply-dispatch runtime. Emitted once per program
@@ -902,7 +948,7 @@ let () =
        forgot to see through a Loc wrapper. *)
     let program =
       if Sys.getenv_opt "MCAML_NO_LOCS" = Some "1"
-      then (Srcloc.forget_names (); List.map Ast.strip_locs_def program)
+      then (Srcloc.forget_names ~keep:Builtins.is_dotted; List.map Ast.strip_locs_def program)
       else program
     in
     check_reserved_names program;
@@ -960,7 +1006,8 @@ let () =
 
     type_user_funs program;
     Region_check.check program;
-    let program = Storage.run (zonk_program program) in
+    let program = Storage.run (Short_circuit.run (zonk_program program)) in
+    let globals = Global_vals.after_permanent globals in
 
     let fn_table, fn_order = build_fn_table program in
     let closure_layout = run_whole_program_passes fn_table in
@@ -1006,13 +1053,14 @@ let () =
       end
     in
 
-    let any_dyn_heap_use, is_public_entry =
+    let any_dyn_heap_use, any_string, is_public_entry =
       compute_entry_info fn_table closure_layout in
     let fn_order =
       pre_optimize ~fn_table ~closure_layout ~fn_order ~user_fns in
     let all_files, guarded_funs =
       emit_functions ~fn_table ~closure_layout ~fn_order
-        ~any_dyn_heap_use ~is_public_entry
+        ~epilogue_cmds:(epilogue_cmds ~any_dyn_heap_use ~any_string permanent)
+        ~is_public_entry
     in
     let all_files = dead_get_filter all_files in
 
@@ -1026,7 +1074,8 @@ let () =
     Closure_spec.print_report
       ~extra:(Closure_layout.extra_per_call ?live:is_live closure_layout);
 
-    let globals_files = globals_init_files ~main:has_main ~permanent globals in
+    let globals_files =
+      globals_init_files ~main:has_main ~strings:any_string ~permanent globals in
     let dispatch_files =
       apply_dispatch_files
         ?live:is_live
@@ -1036,15 +1085,36 @@ let () =
     Layout.register_shared dispatch_files;
     let all_files = all_files @ globals_files @ dispatch_files in
     let all_files =
-      let asserts =
-        List.exists (fun (_, c) ->
-          List.exists (fun l ->
-            List.exists (fun (x, _) -> Assertion.is_file x) (Cost.refs l)) c)
-          all_files in
-      if not asserts then all_files
+      let run = Hashtbl.create 16 in
+      List.iter (fun (_, c) ->
+        List.iter (fun l ->
+          List.iter (fun (x, _) ->
+            if Assertion.is_file x then Hashtbl.replace run x ())
+            (Cost.refs l)) c) all_files;
+      if Hashtbl.length run = 0 then all_files
       else begin
         let files =
-          Assertion.files ~heap:(if any_dyn_heap_use then !reset_cmds else []) in
+          Assertion.files
+            ~heap:(reset_cmds ~any_dyn_heap_use ~any_string permanent)
+            ~held:!String_gen.held ~used:(Hashtbl.mem run) in
+        Layout.register_shared files;
+        all_files @ files
+      end
+    in
+    (* Last: only now is it known which literals and helpers there are. *)
+    let all_files =
+      if not any_string then all_files
+      else begin
+        let cells = permanent.cells @ String_rt.literal_cells () in
+        let restore = Codegen_helpers.restore_pool cells in
+        let budget =
+          if not (Tick_budget.disabled ())
+          then Some "$budget" else None in
+        let files =
+          (String_rt.init_file,
+           String_rt.init () @ (Codegen_helpers.keep_cells cells :: restore))
+          :: (String_rt.reset_file, permanent.save @ restore)
+          :: String_rt.files ~budget in
         Layout.register_shared files;
         all_files @ files
       end
@@ -1120,7 +1190,7 @@ let () =
     (* MCAML_DEBUG_INFO: variable map sidecar (no "Generated" line, so
        stdout matches a default build). *)
     if Srcloc.debug_info then
-      Debuginfo.write ?keep:debuginfo_keep out_dir
+      Debuginfo.write ?keep:debuginfo_keep ~text_type:(text_type program) out_dir
   with
   | Lexer.SyntaxError m ->
       Printf.eprintf "%sLexer: %s\n" (at (lex_loc ())) m; exit 2

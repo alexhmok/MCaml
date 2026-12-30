@@ -1,5 +1,7 @@
 (* Dispatch cost of a closure call (Closure_layout.max_overhead). *)
 val apply_overhead : int ref
+(* Chain cost of a string operation, its helpers included (string_gen.ml). *)
+val string_cost : (Str_op.t -> int) ref
 val estimate_block : Cfg.block -> int
 val estimate_func : Cfg.cfg_func -> int
 

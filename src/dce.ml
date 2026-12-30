@@ -60,6 +60,7 @@ let is_side_effecting (i : instr) : bool =
      IApply to an ordinary ICall, dropping the last use) actually
      zero-cost: the abandoned IClosureMake gets removed here for free. *)
   | IApply _ -> true
+  | IString (_, op) -> not (Str_op.is_pure op)
   | IConst _ | ICopy _ | IBinOp _ | IClosureMake _ -> false
 
 let run (cfg : cfg_func) : bool =

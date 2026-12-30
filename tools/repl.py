@@ -17,6 +17,7 @@ function `__repl_eval`, the whole accumulated program is recompiled with
 
     - : int = 3          int, bool and float (Q16.16) print as values
     (nothing)            unit
+    - : string = "abc"
     - : int list = <not shown: heap value>
 
 The result type is learned by compiling the expression once as
@@ -83,8 +84,8 @@ _NAME = [
 ]
 # `let () = e` and `let _ = e` run at once, like an expression.
 _STATEMENT = re.compile(r"^let\s*(?:\(\s*\)|_(?![\w']))\s*[=:]")
-_ASSERTION = re.compile(r"(\[MCaml\] Assertion failed: )" + re.escape(SRC_NAME)
-                        + r":(\d+)$")
+_ASSERTION = re.compile(r"(\[MCaml\] (?:Assertion failed: )?)"
+                        + re.escape(SRC_NAME) + r":(\d+)(.*)$", re.S)
 _INCLUDE_LINE = re.compile(r'^(\s*include\s+")([^"]*)(".*)$')
 _UNIT_MISMATCH = re.compile(
     r"declared return type unit does not match body type (.+?)\s*$")
@@ -236,7 +237,7 @@ class Repl:
             line = int(m.group(2))
             for start, n, label, line0 in segs:
                 if start <= line < start + n:
-                    return f"{m.group(1)}{label}:{line - start + line0}"
+                    return f"{m.group(1)}{label}:{line - start + line0}{m.group(3)}"
         return text
 
     @staticmethod
@@ -353,8 +354,11 @@ class Repl:
             if not build.ok:
                 self.say(build.message)
                 return
-        res = (self.server.run(build.outdir, ENTRY) if self.server
-               else self.run(build.outdir))
+        text_at = TEXT_AT.get(ty)
+        if text_at:
+            keep_strings(build.outdir)
+        res = (self.server.run(build.outdir, ENTRY, text_at) if self.server
+               else self.run(build.outdir, text_at))
         for kind, text in res.get("log", []):
             self.say(f"[{kind}] {self.relocate_assertion(text, build.segs)}")
         for note in res.get("notes", []):
@@ -383,13 +387,15 @@ class Repl:
         if res.get("ticks"):
             self.say(f"(note: yielded across {res['ticks']} tick(s); $ret is "
                      "the last value written)")
-        shown = render(ty, res["ret"])
+        shown = render(ty, res["ret"], res.get("text"))
         if shown:
             self.say(shown)
 
-    def run(self, outdir: str) -> dict:
+    def run(self, outdir: str, text_at: str | None = None) -> dict:
         cmd = [sys.executable, os.path.abspath(__file__), "--run-sim",
                outdir, ENTRY, "--max-ticks", str(self.max_ticks)]
+        if text_at:
+            cmd += ["--text-at", text_at]
         if self.chain_limit is not None:
             cmd += ["--chain-limit", str(self.chain_limit)]
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -523,9 +529,29 @@ HELP = """\
   :quit             exit"""
 
 
-def render(ty: str | None, ret: int) -> str:
+def keep_strings(outdir: str) -> None:
+    """Leave out the entry point's last step, which empties the heap: the
+    result is a string in it."""
+    for folder, _, names in os.walk(outdir):
+        if "__str_reset.mcfunction" in names:
+            open(os.path.join(folder, "__str_reset.mcfunction"), "w").close()
+
+
+# Where the text of a result is, given $ret.
+TEXT_AT = {"string": "mcaml:objpool cells[%d].s", "char": "mcaml:rt tab[%d].s"}
+
+
+def render(ty: str | None, ret: int, text: str | None = None) -> str:
     if ty == "unit":
         return ""
+    if ty == "char" and text is None and 0 <= ret < 256:
+        text = chr(ret)         # no string operations, so no table
+    if ty in ("string", "char") and text is not None:
+        quote = '"' if ty == "string" else "'"
+        out = "".join("\\" + c if c in (quote, "\\") else
+                      {"\n": "\\n", "\t": "\\t"}.get(c, c) if c >= " " or c in "\n\t"
+                      else f"\\{ord(c):03d}" for c in text)
+        return f"- : {ty} = {quote}{out}{quote}"
     if ty == "int" or ty is None:
         return f"- : {ty or 'int'} = {ret}"
     if ty == "bool":
@@ -536,33 +562,8 @@ def render(ty: str | None, ret: int) -> str:
     return f"- : {ty} = <not shown: heap value>"
 
 
-def tellraw_text(cmd: str) -> str:
-    """The plain text of `tellraw <target> <json>` where it is easy to
-    get (a string, or a component / list of components with `text`)."""
-    parts = cmd.split(None, 2)
-    if len(parts) < 3:
-        return cmd
-    try:
-        comp = json.loads(parts[2])
-    except ValueError:
-        return parts[2]
-
-    def flat(c):
-        if isinstance(c, str):
-            return c
-        if isinstance(c, list):
-            return "".join(flat(x) for x in c)
-        if isinstance(c, dict) and "text" in c:
-            return str(c["text"]) + "".join(flat(x) for x in c.get("extra", []))
-        raise ValueError
-    try:
-        return flat(comp)
-    except ValueError:
-        return parts[2]
-
-
 def run_sim(outdir: str, entry: str, chain_limit: int | None,
-            max_ticks: int) -> dict:
+            max_ticks: int, text_at: str | None = None) -> dict:
     """Child-process side: run [entry] in a fresh world, ticks included."""
     sys.path.insert(0, os.path.join(REPO, "sim"))
     import sim
@@ -576,11 +577,10 @@ def run_sim(outdir: str, entry: str, chain_limit: int | None,
             log.append(("say", text))
             super().append(text)
 
-    class Viz(list):
-        def append(self, c):
-            if c.startswith("tellraw "):
-                log.append(("tellraw", tellraw_text(c)))
-            super().append(c)
+    class Chat(list):
+        def append(self, text):
+            log.append(("tellraw", str(text)))
+            super().append(text)
 
     if os.path.exists(os.path.join(outdir, "__globals_init.mcfunction")):
         sim.run_function(w, "__globals_init")
@@ -590,7 +590,7 @@ def run_sim(outdir: str, entry: str, chain_limit: int | None,
             for name in todo:
                 sim.run_function(w, name)
     w.scores["$ret"] = 0        # a failed assertion unsets it
-    w.say, w.viz = Say(), Viz()
+    w.say, w.chat = Say(), Chat()
     w.scheduled.clear()
     log.clear()
     res: dict = {}
@@ -611,6 +611,9 @@ def run_sim(outdir: str, entry: str, chain_limit: int | None,
     elif "$ret" not in w.scores:
         res["stopped"] = True
     res.update(ret=w.scores.get("$ret", 0), log=log, ticks=ticks)
+    if text_at and "$ret" in w.scores:
+        found = sim.storage_get(w, *(text_at % res["ret"]).split())
+        res["text"] = None if found is None else str(found)
     return res
 
 
@@ -641,9 +644,11 @@ def main() -> int:
                     help="compiler binary (default: ./mcaml of the repo)")
     ap.add_argument("--run-sim", nargs=2, metavar=("OUTDIR", "ENTRY"),
                     help=argparse.SUPPRESS)
+    ap.add_argument("--text-at", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.run_sim:
-        res = run_sim(a.run_sim[0], a.run_sim[1], a.chain_limit, a.max_ticks)
+        res = run_sim(a.run_sim[0], a.run_sim[1], a.chain_limit, a.max_ticks,
+                      a.text_at)
         print(json.dumps(res))
         return 0
     mcaml = os.path.abspath(a.mcaml)

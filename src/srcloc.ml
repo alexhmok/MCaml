@@ -89,7 +89,8 @@ let rename_use ~(src : string) (name : string) : string =
       note_name s l;
       s
 
-let forget_names () : unit = Hashtbl.reset names
+let forget_names ~keep : unit =
+  Hashtbl.filter_map_inplace (fun s l -> if keep s then Some l else None) names
 
 (* [with_loc] at a name's own position, looked up only if [f] raises. *)
 let at_name (s : string) (f : unit -> 'a) : 'a =

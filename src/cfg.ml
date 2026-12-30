@@ -77,6 +77,7 @@ type instr =
   | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
   | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
   | IArrayLen       of vreg * vreg                     (* d := length of a *)
+  | IString         of vreg option * Str_op.t
   | IArrayLit       of vreg * int list * (int * vreg) list
       (* d := new array of these constants, then element i := v for each pair *)
   (* Phase B cons-list ops. Cons cells live in the unified objpool
@@ -236,6 +237,7 @@ let instr_def (i : instr) : vreg option =
   | IArrayConst (d, _, _) | IArrayMake (d, _, _)
   | IArrayGet (d, _, _) | IArrayLen (d, _) | IArrayLit (d, _, _) -> Some d
   | IArraySet _ | IFieldSet _ -> None
+  | IString (d, _)          -> d
   | ICons (d, _, _)         -> Some d
   | IHead (d, _)            -> Some d
   | ITail (d, _)            -> Some d
@@ -268,6 +270,7 @@ let instr_uses (i : instr) : vreg list =
   | IArrayMake (_, x, y) | IArrayGet (_, x, y) -> [x; y]
   | IArraySet (a, i, v)     -> [a; i; v]
   | IArrayLen (_, a)        -> [a]
+  | IString (_, op)         -> Str_op.vregs op
   | IArrayLit (_, _, vs)    -> List.map snd vs
   | ICons (_, h, t)         -> [h; t]
   | IHead (_, c)            -> [c]
@@ -312,6 +315,7 @@ let map_instr_operands ~(def : vreg -> vreg) ~(use : vreg -> vreg)
   | IArrayGet (d, a, i)     -> IArrayGet (def d, use a, use i)
   | IArraySet (a, i, v)     -> IArraySet (use a, use i, use v)
   | IArrayLen (d, a)        -> IArrayLen (def d, use a)
+  | IString (d, op)         -> IString (Option.map def d, Str_op.map_vregs use op)
   | IArrayLit (d, ks, vs)   ->
       IArrayLit (def d, ks, List.map (fun (i, v) -> (i, use v)) vs)
   | ICons (d, h, t)          -> ICons (def d, use h, use t)
@@ -467,6 +471,8 @@ let string_of_instr (i : instr) : string =
   | IArrayGet (d, a, i)   -> Printf.sprintf "%s := %s.(%s)" d a i
   | IArraySet (a, i, v)   -> Printf.sprintf "%s.(%s) <- %s" a i v
   | IArrayLen (d, a)      -> Printf.sprintf "%s := array_length %s" d a
+  | IString (None, op)    -> Str_op.to_string op
+  | IString (Some d, op)  -> Printf.sprintf "%s := %s" d (Str_op.to_string op)
   | IArrayLit (d, ks, vs) ->
       Printf.sprintf "%s := array [|%s|]" d
         (String.concat "; " (List.mapi (fun i k ->

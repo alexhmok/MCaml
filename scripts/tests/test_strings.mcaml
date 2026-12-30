@@ -1,0 +1,544 @@
+(* Strings, chars and printing, and what is seen best by printing: the order
+   and the laziness of `&&` and `||`. This file is also an OCaml program: every
+   function prints, and test_strings.expected is what OCaml prints
+   (tools/sim_check_strings.py). *)
+
+let t_hello () = print_endline "Hello, world!"
+
+let t_literals () =
+  print_endline "quote \" backslash \\ dollar $ $(x) tab\tend";
+  print_endline "\065\x42 \u{43}\u{e9}\u{1F600} é 日本 \
+                 joined";
+  print_string "one\ntwo\n\nfour\n";
+  print_endline ""
+
+let t_like_commands () =
+  let s = "function mcaml:t_hello" in
+  print_endline "run function mcaml:t_hello";
+  print_endline s;
+  print_endline (s ^ " if score $ret vars matches 1 run return fail");
+  Printf.printf "return run schedule function mcaml:%s 1t\n" "x";
+  print_endline "{\"text\":\"json\"} [1,2] '\\' @a param_0 $r0 #comment"
+
+let t_concat () =
+  let a = "ab" and b = "c\"d\\" in
+  let c = a ^ b in
+  let d = c ^ c ^ "-" ^ a in
+  print_endline d;
+  print_endline (d ^ "|" ^ d ^ "|" ^ "" ^ a);
+  print_endline ("" ^ "");
+  print_endline (("x" ^ "y") ^ ("z" ^ a));
+  print_int (String.length d);
+  print_newline ()
+
+let t_length () =
+  Printf.printf "%d %d %d %d\n" (String.length "") (String.length "abc")
+    (String.length ("abc" ^ "de")) (String.length "a\"\\\n\t")
+
+let yes b = print_string (if b then "yes " else "no ")
+
+let same (a : string) b = a = b
+
+let t_equal () =
+  let a = "abc" in
+  let b = "ab" ^ "c" in
+  let c = String.sub "xabcx" 1 3 in
+  yes (a = b); yes (b = c); yes (c <> a); yes (a = "abd"); yes (a <> "abd");
+  yes (same "" ""); yes (same "a" "a "); yes (same "A" "a");
+  yes (same "\"" "\\"); yes (same "é" "e");
+  print_newline ()
+
+let sign n = if n < 0 then -1 else if n > 0 then 1 else 0
+
+let cmp (a : string) b =
+  Printf.printf "%d%b%b%b%b " (sign (compare a b)) (a < b) (a <= b) (a > b) (a >= b)
+
+let t_compare () =
+  cmp "" ""; cmp "" "a"; cmp "a" ""; cmp "abc" "abd"; cmp "abd" "abc";
+  print_newline ();
+  cmp "ab" "abc"; cmp "abc" "ab"; cmp "Z" "a"; cmp "a\"" "a\\"; cmp "10" "9";
+  print_newline ();
+  cmp "the quick brown fox" "the quick brown fix"; cmp "x\n" "x "; cmp "~" "é";
+  print_newline ()
+
+let t_compare_others () =
+  Printf.printf "%d %d %d " (compare 1 2) (compare 2 2) (compare 3 2);
+  Printf.printf "%d %d " (compare 'a' 'b') (compare 'b' 'a');
+  Printf.printf "%d %d %d " (compare true false) (compare 1.5 1.25)
+    (compare (-1.0) 2.0);
+  Printf.printf "%b %b %b %b\n" ('a' < 'b') ('a' = 'a') (true > false) (1.5 <> 1.5)
+
+let t_get () =
+  let s = "h\"\\$ z" in
+  let i = ref 0 in
+  while !i < 5 do print_char s.[!i]; i := !i + 1 done;
+  print_char s.[String.length s - 1];
+  print_char "abc".[1];
+  print_int (Char.code s.[1]);
+  print_newline ()
+
+let t_sub () =
+  let s = "hello \"world\\" in
+  Printf.printf "[%s] [%s] [%s] [%s]\n" (String.sub s 0 5) (String.sub s 6 7)
+    (String.sub s 13 0) (String.sub s 0 (String.length s));
+  let n = String.length s in
+  let rec tails i =
+    if i < 4 then begin
+      print_string (String.sub s i (n - i));
+      print_char '|';
+      tails (i + 1)
+    end in
+  tails 0;
+  print_newline ()
+
+let t_make () =
+  let bar c n = String.make n c in
+  Printf.printf "[%s] [%s] [%s] %d\n" (bar '=' 10) (bar '"' 3) (bar '\\' 2)
+    (String.length (bar 'x' 1000));
+  Printf.printf "[%s] [%s]\n" (String.make 1 'q') (String.make 0 'q')
+
+let t_chars () =
+  let c = Char.chr (Char.code 'a' + 2) in
+  Printf.printf "%c %d %c%c %c\n" c (Char.code '\n') '\'' '"' '\\';
+  print_int (Char.code '\255' + Char.code '\x41' + Char.code ' ');
+  print_newline ()
+
+let upper c =
+  if c >= 'a' && c <= 'z' then Char.chr (Char.code c - 32) else c
+
+let map f s =
+  let rec go i acc =
+    if i >= String.length s then acc
+    else go (i + 1) (acc ^ String.make 1 (f s.[i])) in
+  go 0 ""
+
+let rev s =
+  let r = ref "" and i = ref 0 in
+  while !i < String.length s do
+    r := String.make 1 s.[!i] ^ !r;
+    i := !i + 1
+  done;
+  !r
+
+let t_loops () =
+  print_endline (map upper "Hello, \"World\"!");
+  print_endline (rev "stressed \\");
+  let n = ref 0 in
+  String.length "abc" |> (fun k -> n := k);
+  while !n > 0 do print_int !n; print_string ", "; n := !n - 1 done;
+  print_endline "done"
+
+let t_of_values () =
+  print_endline (string_of_int 0 ^ " " ^ string_of_int (-45) ^ " "
+                 ^ string_of_int 2147483647);
+  let n = 6 * 7 in
+  let s = string_of_int n in
+  Printf.printf "%s %d %s %s\n" s (String.length s) (string_of_bool (n > 1))
+    (string_of_bool (n < 1));
+  print_int (-7); print_char ' '; print_int n; print_newline ()
+
+let show_parse s =
+  match int_of_string_opt s with
+  | Some n -> Printf.printf "%d;" n
+  | None -> print_string "none;"
+
+let t_parse () =
+  show_parse "0"; show_parse "42"; show_parse "-17"; show_parse "";
+  show_parse "x"; show_parse "4x"; show_parse " 4"; show_parse "2.5";
+  show_parse "1" ; show_parse ("1" ^ "2" ^ "3"); show_parse "\"";
+  print_newline ()
+
+let classify = function
+  | "" -> 0
+  | "one" | "un" -> 1
+  | "two" -> 2
+  | "\"" -> 34
+  | s when String.length s > 5 -> 100
+  | _ -> -1
+
+let kind = function
+  | 'a' | 'e' | 'i' | 'o' | 'u' -> "vowel"
+  | '0' -> "zero"
+  | '"' -> "quote"
+  | c when c >= 'a' && c <= 'z' -> "letter"
+  | _ -> "other"
+
+let t_patterns () =
+  let show s = print_int (classify s); print_char ' ' in
+  show ""; show "one"; show ("u" ^ "n"); show "two"; show "\"";
+  show "a longer one"; show "three"; show "One";
+  print_newline ();
+  let s = "ab0\"!" in
+  let rec go i =
+    if i < String.length s then begin
+      print_string (kind s.[i]);
+      print_string " ";
+      go (i + 1)
+    end in
+  go 0;
+  print_newline ();
+  match ("k", 'c', 3) with
+  | ("k", 'd', _) -> print_endline "no"
+  | (k, 'c', 3) -> print_endline k
+  | _ -> print_endline "neither"
+
+type person = { name : string; initial : char; age : int }
+
+type token = Word of string | Num of int | Sym of char | End
+
+let show_token = function
+  | Word w -> "<" ^ w ^ ">"
+  | Num n -> string_of_int n
+  | Sym c -> String.make 1 c
+  | End -> "."
+
+let is_letter c = c >= 'a' && c <= 'z'
+let is_digit c = c >= '0' && c <= '9'
+
+(* the end of the run of characters [f] accepts that starts at [i] *)
+let rec run_end f s i =
+  if i < String.length s && f s.[i] then run_end f s (i + 1) else i
+
+let rec tokens s i =
+  if i >= String.length s then [ End ]
+  else
+    let c = s.[i] in
+    if c = ' ' then tokens s (i + 1)
+    else if is_letter c then
+      let j = run_end is_letter s i in
+      Word (String.sub s i (j - i)) :: tokens s j
+    else if is_digit c then
+      let j = run_end is_digit s i in
+      let n = match int_of_string_opt (String.sub s i (j - i)) with
+        | Some n -> n
+        | None -> 0 in
+      Num n :: tokens s j
+    else Sym c :: tokens s (i + 1)
+
+let rec iter f l = match l with [] -> () | h :: t -> f h; iter f t
+
+let t_tokens () =
+  iter (fun t -> print_string (show_token t ^ " ")) (tokens "let x1 = (40+2)*y" 0);
+  print_newline ()
+
+let rec fold f acc l = match l with [] -> acc | h :: t -> fold f (f acc h) t
+
+let t_data () =
+  let p = { name = "Ada" ^ "!"; initial = 'A'; age = 36 } in
+  let q = { p with name = "Bob" } in
+  Printf.printf "%s %c %d; %s %d\n" p.name p.initial p.age q.name q.age;
+  let words = [ "a"; "b" ^ "c"; "" ] @ [ "d" ] in
+  print_endline (fold (fun acc w -> acc ^ "," ^ w) "" words);
+  print_endline (String.concat ", " words);
+  print_endline ("[" ^ String.concat "; " [] ^ "]");
+  let (a, b) = ("left", 'r') in
+  Printf.printf "%s %c\n" a b;
+  let o = Some "thing" in
+  (match o with Some s -> print_endline s | None -> print_endline "nothing");
+  let cells = Array.make 3 "-" in
+  cells.(1) <- "mid" ^ "dle";
+  print_endline (cells.(0) ^ cells.(1) ^ cells.(2));
+  let r = ref "start" in
+  r := !r ^ "ed";
+  r := !r ^ "!";
+  print_endline !r
+
+let rec sort cmp l =
+  let rec insert x l =
+    match l with
+    | [] -> [ x ]
+    | h :: t -> if cmp x h <= 0 then x :: l else h :: insert x t in
+  match l with [] -> [] | h :: t -> insert h (sort cmp t)
+
+let t_sort () =
+  let l = sort (fun (a : string) b -> compare a b)
+      [ "pear"; "fig"; "apple"; "figs"; "Zoo"; "" ] in
+  print_endline (String.concat " " l)
+
+let id x = x
+let first (a, _) = a
+let rec length l = match l with [] -> 0 | _ :: t -> 1 + length t
+
+let t_generic () =
+  print_endline (id "same");
+  print_int (id 5); print_char (id 'c');
+  print_endline (first ("f", 1));
+  print_int (length [ "a"; "b" ] + length [ 1 ] + length [ 'c' ]);
+  print_newline ()
+
+let t_functions () =
+  let join = ( ^ ) in
+  print_endline (join "a" "b");
+  print_endline (fold ( ^ ) ">" [ "x"; "y" ]);
+  iter print_int [ 1; 2; 3 ];
+  iter print_string [ "x"; "y" ];
+  iter print_endline [ "z" ];
+  let greet = Printf.printf "%s is %d\n" in
+  greet "Ann" 3;
+  let ann = greet "Ann" in
+  ann 4;
+  let show = Printf.sprintf "%d+%d" 1 in
+  print_endline (show 2);
+  iter (Printf.printf "(%d)") [ 7; 8 ];
+  let len = String.length in
+  let sub = String.sub "abcdef" in
+  let two = sub 2 in
+  Printf.printf " %d %s\n" (len "four") (two 3);
+  let prefix = ( ^ ) "pre" in
+  "fix" |> prefix |> print_endline;
+  print_endline @@ "a" ^ "b"
+
+let t_printf () =
+  Printf.printf "%d%% %i %s %c %b %B|\n" 5 (-3) "s" 'c' true false;
+  Printf.printf "no arguments\n";
+  Printf.printf "%s%s%s\n" "a" ("b" ^ "c") (Printf.sprintf "%d-%s" 4 "d");
+  print_string "held "; print_string "back"; print_int 1; print_newline ();
+  let s = Printf.sprintf "%s=%d;" "x" 10 in
+  print_endline (s ^ s);
+  Printf.printf "two\nlines %d\nand a half" 2;
+  print_endline "."
+
+let order s = print_string s; s
+
+let t_effects () =
+  let a = order "1" in
+  let b = order "2" in
+  let _ = a ^ b in
+  let n = String.length (order "3") in
+  print_int n;
+  print_newline ()
+
+let count n =
+  let rec go i acc =
+    if i > n then acc else go (i + 1) (acc ^ string_of_int i ^ " ") in
+  go 1 ""
+
+let t_long () =
+  let s = count 60 in
+  print_endline s;
+  print_int (String.length s);
+  print_newline ()
+
+let rec hanoi n a b c =
+  if n = 0 then 0
+  else begin
+    let k = hanoi (n - 1) a c b in
+    Printf.printf "%s->%s " a b;
+    k + 1 + hanoi (n - 1) c b a
+  end
+
+let t_hanoi () =
+  let n = hanoi 4 "A" "B" "C" in
+  Printf.printf "\n%d moves\n" n
+
+let rec digits n = if n < 10 then string_of_int n else digits (n / 10) ^ "." ^ string_of_int (n mod 10)
+
+let t_recursion () = print_endline (digits 12345)
+
+(* ---- refs, mutable fields and arrays of strings ---- *)
+
+type account = { mutable owner : string; id : int; mutable notes : string list }
+
+let names = [| "ann"; "bob"; "cy\"d" |]
+let marks = [| 'x'; '"'; '\\' |]
+let counts = [| 1; 2; 3 |]
+let weights = [| 5; 6 |]
+
+(* An old string stays as it was, whatever changes after it was read. *)
+let t_old_values () =
+  let r = ref ("a" ^ string_of_int 1) in
+  let old = !r in
+  let alias = r in
+  r := !r ^ "b";
+  alias := !alias ^ "c";
+  let l = [ old; !r ] in
+  r := "";
+  let acc = { owner = old; id = 7; notes = l } in
+  acc.owner <- acc.owner ^ "!";
+  acc.notes <- acc.owner :: acc.notes;
+  let a = [| old; acc.owner |] in
+  a.(0) <- a.(0) ^ a.(1);
+  acc.owner <- "new";
+  Printf.printf "%s [%s] %s %s %s %s\n" old !r acc.owner a.(0) a.(1)
+    (String.concat "," acc.notes)
+
+let append r s = r := !r ^ s
+
+let t_string_refs () =
+  let r = ref "x" in
+  append r "y"; append r (string_of_int 3);
+  let two = [ r; ref "other" ] in
+  iter (fun q -> append q "."; print_string (!q ^ " ")) two;
+  print_endline !r;
+  let first = ref r in
+  append !first "?";
+  first := ref "z";
+  append !first "!";
+  print_endline (!r ^ !(!first))
+
+let t_steps () =
+  let n = ref 0 and s = ref "" in
+  incr n; print_int !n; incr n; print_char '-'; print_int !n;
+  decr n;
+  s := !s ^ string_of_int !n;
+  incr n; print_string !s; decr n; decr n;
+  Printf.printf " %d %s\n" !n (!s ^ string_of_int !n)
+
+let t_join_as_value () =
+  let r = ref "<" in
+  iter (fun s -> r := ( ^ ) !r s) [ "a"; "b" ];
+  let f = ref ( ^ ) in
+  r := !f !r ">";
+  f := (fun a b -> b ^ a);
+  print_endline (!f !r "swapped ")
+
+let logger () =
+  let log = ref "log:" in
+  let add s = log := !log ^ " " ^ s in
+  let get () = !log in
+  (add, get)
+
+let t_closures () =
+  let (add1, get1) = logger () in
+  let (add2, get2) = logger () in
+  add1 "one"; add2 "two"; add1 "three";
+  let before = get1 () in
+  add1 "four";
+  print_endline before;
+  print_endline (get1 () ^ " / " ^ get2 ())
+
+(* Every level has a ref of its own. *)
+let rec nest n =
+  let r = ref (string_of_int n) in
+  if n > 0 then begin
+    let inner = nest (n - 1) in
+    r := !r ^ "(" ^ inner ^ ")"
+  end;
+  !r
+
+let rec walk n r =
+  if n > 0 then begin
+    let mine = ref (!r ^ string_of_int n) in
+    walk (n - 1) mine;
+    r := !mine ^ "|"
+  end
+
+let t_recursive_refs () =
+  print_endline (nest 5);
+  let r = ref "" in
+  walk 4 r;
+  print_endline !r
+
+let t_copies () =
+  let a = { owner = "a" ^ "nn"; id = 1; notes = [ "first" ] } in
+  let b = { a with owner = a.owner ^ "a" } in
+  let c = { b with id = 2 } in
+  b.owner <- "B";
+  a.notes <- "second" :: a.notes;
+  c.owner <- c.owner ^ c.owner;
+  let show x = Printf.printf "%s %d %s\n" x.owner x.id (String.concat "+" x.notes) in
+  show a; show b; show c
+
+let t_string_arrays () =
+  let a = [| "a"; "b" ^ "c"; "" |] in
+  let old = a.(1) in
+  a.(1) <- a.(1) ^ "d";
+  a.(2) <- old;
+  let show a = Array.iter (fun s -> print_string s; print_char ' ') a in
+  show a;
+  let b = Array.copy a in
+  b.(0) <- "B";
+  show a; show b; show (Array.init 3 string_of_int); show [| "lit" |];
+  print_int (Array.length [| "x"; "y" |]);
+  let grid = [| [| "p"; "q" |]; [| "r"; "s" |] |] in
+  grid.(1).(0) <- grid.(0).(1) ^ grid.(1).(0);
+  print_endline (" " ^ grid.(1).(0) ^ grid.(1).(1));
+  Array.fill a 0 2 (old ^ "f");
+  print_endline (a.(0) ^ a.(1) ^ a.(2))
+
+let t_top_level () =
+  Array.iter (fun s -> print_string (s ^ ";")) names;
+  Printf.printf "%s %d %c%c " names.(2) (Array.length names) marks.(1) marks.(2);
+  let c = counts and w = weights in
+  c.(0) <- c.(0) + String.length names.(0);
+  w.(1) <- c.(0) * w.(1);
+  Printf.printf "%d %d %d %d\n" counts.(0) counts.(2) weights.(0) weights.(1)
+
+let t_arms () =
+  let f = function
+    | 0 -> print_string "zero"; print_char ' '; 0
+    | n -> print_int n; print_string ", "; n + 1 in
+  let n = f (f (f 0)) in
+  let g = fun s -> print_string s; print_string s; String.length s in
+  let k = g ("a" ^ string_of_int n) in
+  (match int_of_string_opt "12" with
+   | Some n when n > k -> let m = n - k in print_int m; print_string " left"
+   | Some _ | None -> print_string "?"; print_string "!");
+  print_newline ()
+
+(* ---- && and ||: the right side runs only if it decides ---- *)
+
+let loud s b = print_string s; b
+
+let t_lazy () =
+  let no = loud "a" false && loud "b" true in
+  let yes = loud "c" true || loud "d" false in
+  let mix = (loud "e" false && loud "f" true) || (loud "g" true && loud "h" false)
+            || loud "i" true in
+  Printf.printf " %b %b %b\n" no yes mix
+
+let t_lazy_stores () =
+  let r = ref 0 and a = [| 0; 0 |] in
+  let acc = { owner = "x"; id = 1; notes = [] } in
+  let small n = n < 3 && (r := !r + n; a.(0) <- n; acc.owner <- acc.owner ^ "y"; true) in
+  let s1 = small 5 in
+  let s2 = small 2 in
+  let s3 = a.(0) = 2 || (incr r; false) in
+  let s4 = a.(1) = 2 || (incr r; false) in
+  Printf.printf "%b%b%b%b %d %d %s\n" s1 s2 s3 s4 !r a.(0) acc.owner
+
+let rec all_pos l = match l with [] -> true | h :: t -> h > 0 && all_pos t
+let rec any_neg l = match l with [] -> false | h :: t -> h < 0 || any_neg t
+let rec odd n = n <> 0 && even (n - 1)
+and even n = n = 0 || odd (n - 1)
+let rec down n l = if n = 0 then l else down (n - 1) (n :: l)
+
+(* Recursion on the right is a tail call. *)
+let t_lazy_recursion () =
+  let l = down 200 [] in
+  Printf.printf "%b %b %b %b %b %b\n" (all_pos l) (any_neg l) (all_pos (0 :: l))
+    (any_neg (-1 :: l)) (odd 201) (even 201)
+
+let t_lazy_conditions () =
+  let i = ref 0 in
+  while !i < 9 && loud (string_of_int !i) (!i <> 3) do incr i done;
+  if !i = 3 && loud "?" false then print_string "no" else print_string "else";
+  if !i = 3 || loud "!" true then print_string " then";
+  let kind n = match n with
+    | n when n > 5 && loud "x" (n > 7) -> "big"
+    | n when n < 0 || loud "z" (n = 0) -> "low"
+    | _ -> "mid" in
+  let a = kind 9 in let b = kind 6 in let c = kind (-1) in
+  Printf.printf " %s %s %s\n" a b c
+
+let t_lazy_values () =
+  let both = ( && ) and either = ( || ) in
+  let show b = print_string (if b then "+" else "-") in
+  let f = loud "f" false in
+  show (both f (loud "1" true));
+  show (either (not f) (loud "2" true));
+  show (( && ) false (loud "3" true));
+  show (loud "4" true |> ( && ) false);
+  let positive = fun l -> l <> 0 && loud "5" (l > 0) in
+  show (positive 0); show (positive 1);
+  let test p q x = p x && q x in
+  let odd_and_big = test (fun x -> x mod 2 = 1) (fun x -> loud "6" (x > 10)) in
+  show (odd_and_big 2); show (odd_and_big 13);
+  let r = ref 7 in
+  let skipped = f && (let c = ref !r in r := 0; !c > 0) in
+  show skipped;
+  print_int !r;
+  print_newline ()
+
+let () =
+  t_hello (); t_literals ()

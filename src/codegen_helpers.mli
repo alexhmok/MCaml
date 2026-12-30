@@ -55,3 +55,7 @@ val cmd_region_exit_list_int : int -> string -> string list
 val region_walker_list_stash_body : string list
 val region_walker_list_rebuild_body : string list
 val region_truncate_objpool_body : int -> string list
+
+(* The cells that stay on the heap between runs: keep a copy, restore it. *)
+val keep_cells : string list -> string
+val restore_pool : string list -> string list

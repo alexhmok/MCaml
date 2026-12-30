@@ -728,3 +728,14 @@ let region_truncate_body (pool : string) (k : int) : string list =
 
 let region_truncate_objpool_body (k : int) : string list =
   region_truncate_body "objpool" k
+
+(* ---- the heap between runs (main.ml) ---- *)
+
+(* The cells that stay: a copy is kept, and the heap starts from it. *)
+let keep_cells cells =
+  "data modify storage mcaml:rt lits set value [" ^ String.concat "," cells ^ "]"
+
+let restore_pool cells =
+  [ "data modify storage mcaml:objpool cells set from storage mcaml:rt lits";
+    Printf.sprintf "scoreboard players set $objpool_next vars %d"
+      (List.length cells) ]

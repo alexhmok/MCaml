@@ -17,6 +17,17 @@
           { pos with pos_lnum = pos.pos_lnum + 1; pos_bol = start + k + 1 })
       s
 
+  let add_char_code buf n = Buffer.add_utf_8_uchar buf (Uchar.of_int n)
+
+  let decimal_code s =
+    let n = int_of_string s in
+    if n > 255 then raise (SyntaxError (Printf.sprintf
+      "illegal escape \\%s: a character code has at most 255" s));
+    n
+
+  let escape = function
+    | 'n' -> 10 | 't' -> 9 | 'r' -> 13 | 'b' -> 8 | c -> Char.code c
+
   (* Formatter side channel (mcamlfmt): when [record_comments] is set,
      every comment is appended to [comments] (reverse order) as
      (start offset, end offset, full text including the delimiters).
@@ -34,6 +45,8 @@ let int = ['0'-'9']+
 let float = ['0'-'9']+ '.' ['0'-'9']*
 let id = ['a'-'z' 'A'-'Z' '_'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
 let selector = '@' ['a' 'e' 'p' 'r' 's'] ('[' [^ ']']* ']')?
+let hex = ['0'-'9' 'a'-'f' 'A'-'F']
+let digit = ['0'-'9']
 let tyvar = '\'' ['a'-'z' 'A'-'Z' '0'-'9' '_']*  (* G4: decl-side type variable, e.g. 'a — §13.11 decision 3 *)
 
 rule token = parse
@@ -120,6 +133,7 @@ rule token = parse
   | "|>"     { PIPE }
   | "[|"     { LBAR }
   | "|]"     { RBAR }
+  | ".["     { DOTBRACK }
   | "["      { LBRACK }
   | "]"      { RBRACK }
   | "("      { LPAREN }
@@ -160,10 +174,24 @@ rule token = parse
   | ":="     { COLEQ }
   | "!"      { BANG }
   | id       { ID (Lexing.lexeme lexbuf) }
-  (* `Array.make` and the other array functions: one name each. *)
-  | "Array." ['a'-'z'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
+  (* `Array.make` and the like: one name each. *)
+  | ("Array." | "String." | "Char." | "Printf." | "Stdlib.") ['a'-'z'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
              { ID (Lexing.lexeme lexbuf) }
   | tyvar    { TYVAR (Lexing.lexeme lexbuf) }
+  (* A char: its code, 0-255. The source is UTF-8, so the ones from 128
+     on are two bytes. *)
+  | '\'' ([^ '\\' '\'' '\n' '\r' '\128'-'\255'] as c) '\''
+             { CHAR (Char.code c) }
+  | '\'' (['\194' '\195'] as a) (['\128'-'\191'] as b) '\''
+             { CHAR ((Char.code a - 192) * 64 + Char.code b - 128) }
+  | "'\\" (['\\' '\'' '"' 'n' 't' 'b' 'r' ' '] as c) '\''
+             { CHAR (escape c) }
+  | "'\\" (digit digit digit as s) '\''  { CHAR (decimal_code s) }
+  | "'\\x" (hex hex as s) '\''  { CHAR (int_of_string ("0x" ^ s)) }
+  | '\'' ['\196'-'\244'] ['\128'-'\191']+ '\''
+             { raise (SyntaxError
+                 "a character literal is one of the 256 codes of Latin-1; \
+                  use a string for other characters") }
   | '"'      { let start = lexbuf.lex_start_p in
                let tok = read_string (Buffer.create 17) lexbuf in
                (* report the literal at its opening quote *)
@@ -183,6 +211,19 @@ and read_string buf = parse
   | '\\' 'n'  { Buffer.add_char buf '\n'; read_string buf lexbuf }
   | '\\' 'r'  { Buffer.add_char buf '\r'; read_string buf lexbuf }
   | '\\' 't'  { Buffer.add_char buf '\t'; read_string buf lexbuf }
+  | '\\' ([' ' '\''] as c)  { Buffer.add_char buf c; read_string buf lexbuf }
+  | '\\' (digit digit digit as s)
+      { add_char_code buf (decimal_code s); read_string buf lexbuf }
+  | "\\x" (hex hex as s)
+      { add_char_code buf (int_of_string ("0x" ^ s)); read_string buf lexbuf }
+  | "\\u{" (hex+ as s) '}'
+      { (match int_of_string_opt ("0x" ^ s) with
+         | Some n when Uchar.is_valid n -> add_char_code buf n
+         | _ -> raise (SyntaxError ("illegal escape \\u{" ^ s ^ "}")));
+        read_string buf lexbuf }
+  (* the line goes on after the next line's indentation *)
+  | '\\' ('\n' | "\r\n") [' ' '\t']*
+      { bump_lines lexbuf; read_string buf lexbuf }
   | [^ '"' '\\']+ { Buffer.add_string buf (Lexing.lexeme lexbuf); bump_lines lexbuf; read_string buf lexbuf }
   | _ { raise (SyntaxError ("Illegal string char: " ^ Lexing.lexeme lexbuf)) }
   | eof { raise (SyntaxError ("String not terminated")) }

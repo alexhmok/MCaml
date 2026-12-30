@@ -8,7 +8,7 @@ Highlights:
 
 - **Keywords** — `let`/`in`, `fun`, `if`/`then`/`else`, `match`/`with`/`of`,
   `type`, `for`/`to`/`do`/`done`, `ref`, `val`, `region`, `cmd!`
-- **Built-in types** — `int`, `float`, `bool`, `unit`, `sel`, `pos`, `arr`,
+- **Built-in types** — `int`, `float`, `bool`, `char`, `string`, `unit`, `sel`, `pos`, `arr`,
   `mat`, `list`, `array`; type variables (`'a`); function-type arrows
   (`int -> int`)
 - **Definitions** — top-level `let name x y = ...` and `type name = ...` names
@@ -16,11 +16,11 @@ Highlights:
   `|`, wildcard `_`, cons `::`
 - **Records** — `{ x = 1; y = 2 }` braces and `.field` access
 - **Operators** — `:=`, `!`, `|>`, `&&`/`||`, comparisons, integer and
-  float-dotted arithmetic (`+.` `-.` `*.` `/.`), `%`, `~`/`^` coordinate
+  float-dotted arithmetic (`+.` `-.` `*.` `/.`), `%`, `^`, `~` coordinate
   prefixes
 - **Literals** — Minecraft selectors (`@a`, `@e[...]`, …), `(* block
-  comments *)`, double-quoted strings with escapes, integer and float
-  numerics
+  comments *)`, strings and chars with escapes, the holes of a `printf`
+  format, integer and float numerics
 
 ## Debugging (debug type `mcaml`)
 

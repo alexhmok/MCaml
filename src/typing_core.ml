@@ -116,6 +116,11 @@ let shown (f : string) : string =
    client installs a hook, so compilation is unaffected. *)
 let on_bind : (string -> typ -> unit) ref = ref (fun _ _ -> ())
 
+(* The function being typed, and the functions with a comparison whose
+   operands had no known type there and so became int. *)
+let current_fun = ref ""
+let compares_unknown : (string, unit) Hashtbl.t = Hashtbl.create 16
+
 (* The same binders' types, by (unique) name: region_check.ml. *)
 let bind_types : (string, typ) Hashtbl.t = Hashtbl.create 64
 let bound x t =
@@ -138,4 +143,5 @@ let reset_tables () : unit =
   general := false;
   Hashtbl.reset shown_as;
   Hashtbl.reset bind_types;
+  Hashtbl.reset compares_unknown;
   sigs_complete := false

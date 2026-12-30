@@ -78,6 +78,8 @@ let rec string_of_typ (t : typ) : string =
   | TInt -> "int"
   | TFloat -> "float"
   | TBool -> "bool"
+  | TChar -> "char"
+  | TString -> "string"
   | TUnit -> "unit"
   | TSelector -> "selector"
   | TPos -> "pos"
@@ -113,7 +115,8 @@ let rec occurs (r : typ option ref) (t : typ) : bool =
   | TTuple ts -> List.exists (occurs r) ts
   | TAdt (_, args) -> List.exists (occurs r) args
   | TFun (ps, ret) -> List.exists (occurs r) ps || occurs r ret
-  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ -> false
+  | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _ -> false
 
 exception Unify_fail of typ * typ
 
@@ -128,7 +131,7 @@ exception Unify_fail of typ * typ
    explicit annotations, exactly as they do today. *)
 let tvar_bindable (t : typ) : string option =
   match t with
-  | TInt | TFloat | TBool | TList _ | TArray _ | TTuple _ | TAdt _ | TVar _
+  | TInt | TFloat | TBool | TChar | TString | TList _ | TArray _ | TTuple _ | TAdt _ | TVar _
   | TFun _ | TUnit | TRef _ -> None
   | TArrStatic _ -> Some "static array"
   | TMat _ -> Some "matrix"
@@ -178,6 +181,7 @@ let rec unify (t1 : typ) (t2 : typ) : unit =
        | None -> ());
       set_tvar r (Some t)
   | TInt, TInt | TFloat, TFloat | TBool, TBool | TUnit, TUnit
+  | TChar, TChar | TString, TString
   | TSelector, TSelector | TPos, TPos -> ()
   | TList a, TList b -> unify a b
   | TArray a, TArray b -> unify a b
@@ -242,7 +246,8 @@ let rec zonk_default (t : typ) : typ =
   | TTuple ts -> TTuple (List.map zonk_default ts)
   | TAdt (n, args) -> TAdt (n, List.map zonk_default args)
   | TFun (ps, ret) -> TFun (List.map zonk_default ps, zonk_default ret)
-  | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
+  | (TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _) as t -> t
 
 (* Like [zonk_default] but leaves unbound tvars in place (shared, not
    copied or defaulted): a snapshot of what a typ currently resolves to,
@@ -258,7 +263,8 @@ let rec zonk_keep (t : typ) : typ =
   | TTuple ts -> TTuple (List.map zonk_keep ts)
   | TAdt (n, args) -> TAdt (n, List.map zonk_keep args)
   | TFun (ps, ret) -> TFun (List.map zonk_keep ps, zonk_keep ret)
-  | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
+  | (TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _) as t -> t
 
 (* ---- Schemes (§13.10 decision 2: env-side, typ stays scheme-free) --- *)
 
@@ -285,7 +291,8 @@ let rec copy_with (mapping : (typ option ref * typ) list) (t : typ) : typ =
   | TAdt (n, args) -> TAdt (n, List.map (copy_with mapping) args)
   | TFun (ps, ret) ->
       TFun (List.map (copy_with mapping) ps, copy_with mapping ret)
-  | (TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _) as t -> t
+  | (TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _) as t -> t
 
 let instantiate (s : scheme) : typ =
   match s.qvars with
@@ -318,7 +325,8 @@ let rec subst_typarams (mapping : (string * typ) list) (t : typ) : typ =
   | TAdt (n, args) -> TAdt (n, List.map (subst_typarams mapping) args)
   | TFun (ps, ret) ->
       TFun (List.map (subst_typarams mapping) ps, subst_typarams mapping ret)
-  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> t
+  | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TVar _ -> t
 
 (* A declared type applied to fresh variables. *)
 let fresh_instance (name : string) : typ =
@@ -346,7 +354,8 @@ let rec free_tvars (acc : typ option ref list) (t : typ)
   | TTuple ts -> List.fold_left free_tvars acc ts
   | TAdt (_, args) -> List.fold_left free_tvars acc args
   | TFun (ps, ret) -> List.fold_left free_tvars acc (ret :: ps)
-  | TInt | TFloat | TBool | TUnit | TSelector | TPos | TParam _ -> acc
+  | TInt | TFloat | TBool | TChar | TString | TUnit | TSelector
+  | TPos | TParam _ -> acc
 
 let scheme_free_tvars (acc : typ option ref list) (s : scheme)
     : typ option ref list =
@@ -380,7 +389,7 @@ let global_free_tvars ~(except : string) () : typ option ref list =
 (* §13.10 decision 3: only syntactic values generalize. *)
 let rec is_value (e : expr) : bool =
   match e with
-  | Int _ | Float _ | Bool _ | Unit | Nil | Var _ -> true
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Unit | Nil | Var _ -> true
   | Loc (_, e) | Annot (e, _) -> is_value e
   | Tuple es -> List.for_all is_value es
   (* A ref, an array and a record with a mutable field are not: each has

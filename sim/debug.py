@@ -194,7 +194,8 @@ class Debugger:
 
     def out(self, s: str = '') -> None:
         if not self.silent:
-            print(s, flush=True)
+            # half of a surrogate pair (a string the program cut) prints as ?
+            print(sim.text(s).encode('utf-8', 'replace').decode(), flush=True)
 
     def read_cmd(self):
         try:
@@ -349,6 +350,29 @@ class Debugger:
 
     # ---- variables ----
 
+    def text(self, value, typ):
+        """[value] as the program sees it: a string is the number of a heap
+        cell, a char its code."""
+        try:
+            if typ == 'string':
+                cells = sim.storage_get(self.world, 'mcaml:objpool', 'cells')
+                return json.dumps(str(cells[value]['s']), ensure_ascii=False)
+            if typ == 'char':
+                tab = sim.storage_get(self.world, 'mcaml:rt', 'tab')
+                c = str(tab[value]['s'])
+                return "'" + {"'": "\\'", '\\': '\\\\', '\n': '\\n'}.get(c, c) + "'"
+        except (TypeError, IndexError, KeyError):
+            pass
+        return value
+
+    def var_value(self, fr: Frame, name: str, slot: str):
+        file, line = fr.marker
+        typ = next((e.get('type') for e in
+                    self.info['functions'][fr.fn]['slots'][slot]
+                    if e['name'] == name and e['file'] == file
+                    and any(lo <= line <= hi for lo, hi in e['lines'])), None)
+        return self.text(self.slot_value(fr, slot), typ)
+
     def visible(self, fr: Frame) -> list[tuple[str, str]]:
         """(source name, slot) pairs live at [fr]'s current line."""
         if self.info is None or fr.marker is None:
@@ -374,7 +398,8 @@ class Debugger:
                 self.print_heap_ref(r, fr)
             for k in hits:
                 suffix = f'  ({k})' if len(hits) > 1 else ''
-                self.out(f'!{r} = {self.world.scores[k]}{suffix}')
+                typ = (self.info or {}).get('refs', {}).get(k)
+                self.out(f'!{r} = {self.text(self.world.scores[k], typ)}{suffix}')
             return
         if name.startswith('$') or name.startswith('param_') \
                 or name in self.world.scores:
@@ -396,7 +421,7 @@ class Debugger:
                 self.out(f'No symbol "{name}" in {fr.fn}.')
             return
         for n, s in hits:
-            self.out(f'{n} = {self.slot_value(fr, s)}  ({s})')
+            self.out(f'{n} = {self.var_value(fr, n, s)}  ({s})')
 
     def print_heap_ref(self, r: str, fr: Frame) -> None:
         """A ref on the heap: the variable holds the index of its cell."""
@@ -550,7 +575,7 @@ class Debugger:
             # Arrived: resume interactive control here.
             self.replay = None
             self.silent = False
-            self.said = len(world.say)
+            self.said, self.chatted = len(world.say), len(world.chat)
             self.mode = 'step'
             if r['msg']:
                 self.out(r['msg'])
@@ -610,11 +635,14 @@ class Debugger:
     def flush_say(self) -> None:
         w = self.world
         if self.silent:
-            self.said = len(w.say)
+            self.said, self.chatted = len(w.say), len(w.chat)
             return
         while self.said < len(w.say):
             self.out(f'[say] {w.say[self.said]}')
             self.said += 1
+        while self.chatted < len(w.chat):       # printed text, tellraw
+            self.out(f'[chat] {w.chat[self.chatted]}')
+            self.chatted += 1
 
     def stop(self, reason, cmd=None, show_src=True, kind='step',
              bp=None) -> None:
@@ -745,7 +773,7 @@ class Debugger:
                 if self.info is not None and not vs:
                     self.out('No locals.')
                 for n, s in vs:
-                    self.out(f'{n} = {self.slot_value(fr, s)}  ({s})')
+                    self.out(f'{n} = {self.var_value(fr, n, s)}  ({s})')
             elif c == 'info' and arg.startswith('f'):
                 fr = self.frames()[self.sel]
                 self.out(f'{self.where(fr)}; files: '
@@ -833,7 +861,7 @@ class Debugger:
         self.next_tail = False
         self.pending_fn_bp = None
         self.quitting = False
-        self.said = 0
+        self.said = self.chatted = 0
         self.sel = 0
         self.ev = 0
         self.cur_ev = 0
@@ -845,6 +873,7 @@ class Debugger:
         if os.path.exists(os.path.join(self.outdir, '__globals_init.mcfunction')):
             sim.run_function(w, '__globals_init')
         w.say.clear()
+        w.chat.clear()
         w.scheduled.clear()
         for i, a in enumerate(self.args):
             w.scores[f'param_{i}'] = a

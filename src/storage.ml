@@ -101,7 +101,7 @@ let kind_of (elems : expr list) : kind =
 
 let rec constant e =
   match strip_loc e with
-  | Int _ | Float _ | Bool _ | Unit | Nil -> true
+  | Int _ | Float _ | Bool _ | Char _ | Str _ | Unit | Nil -> true
   | Array es -> List.for_all constant es
   | _ -> false
 
@@ -291,6 +291,7 @@ let rec value p fl ~def ~store e : S.t =
   | App (f, args) when Hashtbl.mem p.funs f ->
       bind f (List.map r args);
       get fl.result f
+  | App ("Array.length", [ a ]) -> ignore (r a); S.empty
   | App (f, args) ->
       let args = List.map r args in
       let targets = get fl.var f in
@@ -308,11 +309,14 @@ let rec value p fl ~def ~store e : S.t =
           S.union acc (get fl.result g)) targets S.empty
   | Deref a | Field (a, _) -> ignore (r a); fl.stored
   | Index1 (a, i) -> ignore (r a); ignore (r i); fl.stored
-  | Ref _ | RefSet _ | IndexSet1 _ | FieldSet _ | Tuple _ | Record _ | Cons _
+  | IndexSet1 (a, i, v) -> ignore (r a); ignore (r i); keep v; S.empty
+  | RefSet (a, v) | FieldSet (a, _, v) -> ignore (r a); keep v; S.empty
+  | Ref _ | Tuple _ | Record _ | Cons _
   | Array _ -> List.iter keep (sub_exprs e); S.empty
   | e -> List.iter (fun e -> ignore (r e)) (sub_exprs e); S.empty
 
-let flows (p : prog) : flow =
+(* [tables]: arrays that are followed like closures. *)
+let flows ?(tables = []) (p : prog) : flow =
   let fl = { var = Hashtbl.create 64; result = Hashtbl.create 32;
              stored = S.empty; makes = [] } in
   let rec closures e =
@@ -321,7 +325,8 @@ let flows (p : prog) : flow =
      | _ -> ());
     List.iter closures (sub_exprs e) in
   Hashtbl.iter (fun _ (_, b) -> closures b) p.funs;
-  if fl.makes <> [] then begin
+  List.iter (fun g -> Hashtbl.replace fl.var g (S.singleton g)) tables;
+  if fl.makes <> [] || tables <> [] then begin
     let changed = ref true in
     let grow tbl x s =
       let old = get tbl x in
@@ -564,7 +569,7 @@ let name_literals (program : program) : program =
   let literal e = match strip_loc e with Array _ -> true | _ -> false in
   let atom e =
     match strip_loc e with
-    | Int _ | Float _ | Bool _ | Var _ | Unit | Nil -> true
+    | Int _ | Float _ | Bool _ | Char _ | Str _ | Var _ | Unit | Nil -> true
     | _ -> false in
   let rec go e =
     match map_sub go e with
@@ -593,10 +598,36 @@ let name_literals (program : program) : program =
     | Fun (f, ps, t, b) -> Fun (f, ps, t, go b)
     | d -> d) program
 
+(* A top-level array keeps its elements between runs, but the heap is
+   emptied then, down to the string literals. So one of strings must stay as
+   it is written: no store may reach it, whatever name it goes by there. *)
+let check_tables (p : prog) : unit =
+  let tables = Hashtbl.fold (fun g t l ->
+    match t with TArrStatic (TString, _) -> g :: l | _ -> l)
+    Typing_core.global_vals [] in
+  if tables <> [] then begin
+    let fl = flows ~tables p in
+    let store a =
+      match List.find_opt (fun g -> S.mem g (value_of p fl a)) tables with
+      | None -> ()
+      | Some g -> failwith (Printf.sprintf
+          "this may store a string in the top-level array '%s', which cannot \
+           change: strings made in a run are gone after it. Change a copy \
+           (Array.copy %s) instead" (Srcloc.user_var g) (Srcloc.user_var g)) in
+    let rec go e =
+      (match e with
+       | Loc (l, e) -> Srcloc.with_loc l (fun () -> go e)
+       | App ("Array.set", a :: _) | IndexSet1 (a, _, _) -> store a
+       | _ -> ());
+      List.iter go (match e with Loc _ -> [] | e -> sub_exprs e) in
+    List.iter (fun f -> go (snd (Hashtbl.find p.funs f))) p.order
+  end
+
 let run (program : program) : program =
   reset ();
   let program = name_literals program in
   let p = collect program in
+  check_tables p;
   decide p;
   globals_on_heap :=
     List.filter_map (function

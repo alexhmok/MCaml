@@ -101,7 +101,8 @@ let rec g env e =
       Let (x', g env e1, g env' e2)
   
   (* Recursive Boilerplate *)
-  | Int i -> Int i | Float f -> Float f | Bool b -> Bool b | Str s -> Str s
+  | Int i -> Int i | Float f -> Float f | Bool b -> Bool b
+  | Char _ | Str _ -> e
   | Selector s -> Selector s | Coord(x,y,z) -> Coord(x,y,z) | Command c -> Command c
   | BinOp(op, e1, e2) -> BinOp(op, g env e1, g env e2)
   | If(c, e1, e2) -> If(g env c, g env e1, g env e2)
@@ -220,7 +221,7 @@ and check_dup_binders p =
   (* The alternatives of an or-pattern must bind the same names. *)
   let rec check_or p =
     match p with
-    | PWild | PInt _ | PNil | PVar _ -> ()
+    | PWild | PInt _ | PChar _ | PStr _ | PNil | PVar _ -> ()
     | PCtor (_, ps) | PTuple ps -> List.iter check_or ps
     | PRecord fields -> List.iter (fun (_, q) -> check_or q) fields
     | PCons (a, b) -> check_or a; check_or b
@@ -256,7 +257,7 @@ and check_dup_binders p =
 and rename_pattern env p =
   match p with
   | PWild -> (PWild, env)
-  | PInt i -> (PInt i, env)
+  | PInt _ | PChar _ | PStr _ -> (p, env)
   | PVar x ->
       let x' = new_name x in
       (PVar x', M.add x x' env)
@@ -290,7 +291,7 @@ and rename_pattern env p =
       let rec reuse q =
         let use x = Srcloc.rename_use ~src:x (M.find x env') in
         match q with
-        | PWild | PInt _ | PNil -> q
+        | PWild | PInt _ | PChar _ | PStr _ | PNil -> q
         | PVar x -> PVar (use x)
         | PCtor (c, ps) -> PCtor (c, List.map reuse ps)
         | PTuple ps -> PTuple (List.map reuse ps)

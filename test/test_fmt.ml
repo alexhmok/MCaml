@@ -31,7 +31,7 @@ let pick l = List.nth l (Random.State.int rnd (List.length l))
 let chance n = Random.State.int rnd n = 0
 
 let gen_typ () =
-  pick [ TInt; TBool; TFloat; TUnit; TFun ([ TInt ], TBool); TFun ([], TInt);
+  pick [ TInt; TBool; TFloat; TUnit; TAdt ("string", []); TList (TAdt ("char", [])); TFun ([ TInt ], TBool); TFun ([], TInt);
          TFun ([ TInt; TBool ], TInt); TFun ([ TFun ([ TInt ], TInt) ], TInt);
          TTuple [ TInt; TBool ]; TAdt ("t", []); TAdt ("option", [ TInt ]);
          TAdt ("either", [ TInt; TBool ]); TList TInt; TList TFloat;
@@ -43,7 +43,8 @@ let gen_param () =
    if chance 3 then TVar (ref None) else gen_typ ())
 
 let rec gen_pat d =
-  if d = 0 then pick [ PWild; PVar "p"; PInt 3; PInt (-2); PCtor ("A", []); PNil ]
+  if d = 0 then pick [ PWild; PVar "p"; PInt 3; PInt (-2); PCtor ("A", []); PNil;
+                       PStr ""; PStr "a \"b\"\n"; PChar 97; PChar 39; PChar 10 ]
   else
     match Random.State.int rnd 12 with
     | 11 -> PCtor (list_ctor, List.init (1 + Random.State.int rnd 3)
@@ -64,7 +65,10 @@ let rec gen_pat d =
 let atom () =
   pick [ Int 0; Int 7; Int (-3); Float 0.5; Float (-1.25); Float 2.7182769775390625;
          Bool true; Var "x"; Var "zz"; Unit; Nil; Command "say \"hi\" \\o/";
-         Selector "@a"; Selector "@e[type=cow]"; Str "s\tq";
+         Selector "@a"; Selector "@e[type=cow]"; Str "s\tq"; Str "";
+         Str "back\\slash \"q\" 'c' (* no comment *) \xc3\xa9 $(x) \001";
+         Char 97; Char 39; Char 34; Char 92; Char 0; Char 233; Char 255;
+         Var "String.length"; Var "print_endline"; Var "Printf.printf";
          Coord (Abs 1.0, Rel None, Local (Some (-2.5)));
          Coord (Rel (Some 3.0), Abs (-4.0), Local None) ]
 
@@ -75,7 +79,10 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 48 with
+    match Random.State.int rnd 51 with
+    | 50 -> Sugar (Concat (g (), g ()))
+    | 48 -> App ("String.get", [ g (); g () ])
+    | 49 -> Apply (Var "Printf.sprintf", [ Str "%d %s%%\n"; g (); g () ])
     | 44 | 45 -> Sugar (Operator (fst (pick Desugar.operators)))
     | 46 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
                             (fun _ -> gen_value g), g ())

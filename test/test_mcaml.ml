@@ -10,4 +10,5 @@ let () =
     @ Test_closure_spec.suite @ Test_fmt.suite @ Test_cli.suite
     @ Test_tick_budget.suite @ Test_call_windows.suite @ Test_yield_unwind.suite
     @ Test_cost.suite @ Test_rewrites.suite
-    @ Test_cell_share.suite @ Test_storage.suite)
+    @ Test_cell_share.suite @ Test_string_rt.suite @ Test_str_op.suite
+    @ Test_storage.suite @ Test_short_circuit.suite)

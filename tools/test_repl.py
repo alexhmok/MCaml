@@ -227,6 +227,31 @@ not (1 <> 2)
       "<input 7>:1:1: Type Error: this must be of type unit (got int, expected unit)",
       "- : bool = false"]))
 
+SESSIONS.append(
+    ("strings", [], """\
+let greet (name : string) : string = "Hello, " ^ name ^ "!"
+greet "World"
+'x'
+(greet "a\\"b\\\\").[7]
+String.make 3 (greet "zed").[7] ^ "\\n\\233"
+let c = 'a' in if c = 'b' then "no" else ""
+print_endline (greet "you")
+[greet "you"]
+"abc".[3]
+""",
+     ["defined greet",
+      '- : string = "Hello, World!"',
+      "- : char = 'x'",
+      (None, "(note: tellraw output goes to players only; ..."),
+      "- : char = 'a'",
+      '- : string = "zzz\\n\u00e9"',
+      '- : string = ""',
+      ("[tellraw] Hello, you!", None),
+      "- : string list = <not shown: heap value>",
+      ("[tellraw] [MCaml] <input 9>:1: position 3 is outside the string "
+       "(length 3)", None),
+      STOPPED]))
+
 SERVER_SESSIONS = [
     ("vanilla", [], """\
 cmd! "bogus command"; 3
@@ -333,6 +358,11 @@ class FakeServer:
         elif a[0] == "gamerule":
             w.chain_limit = int(a[2])
             return "Gamerule is now set to"
+        elif c.startswith("data get storage") and len(a) > 4:
+            v = self.sim.storage_get(w, a[3], a[4])
+            return ("Found no elements" if v is None else
+                    f"Storage {a[3]} has the following contents: "
+                    + json.dumps(str(v), ensure_ascii=False))
         elif c.startswith("data get storage"):
             return f"Storage has: {json.dumps(w.storage.get(a[3], {}))}"
         elif c.startswith("data remove storage"):

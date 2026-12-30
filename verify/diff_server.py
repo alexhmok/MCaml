@@ -67,8 +67,10 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -177,12 +179,8 @@ class Ground:
         return lines[b + 1:e]
 
     def set_chain_limit(self, n):
-        """Set maxCommandChainLength under this version's rule name."""
-        new, old, _ = next(r for r in mcserver.GAMERULES
-                           if r[1] == "maxCommandChainLength")
-        out = self.s.cmd(f"gamerule {new} {n}")
-        if "now set" not in out and "set to" not in out:
-            self.s.cmd(f"gamerule {old} {n}")
+        """Set the command-chain limit."""
+        self.s.cmd(f"gamerule max_command_sequence_length {n}")
 
     def run_limited(self, fn, n):
         """Run fn with maxCommandChainLength n; return (say lines, whether
@@ -611,7 +609,7 @@ def packed_run(a, g, build_root, ref_root):
                     if "ERROR" in l or "Failed to" in l or "Couldn't" in l
                     or "missing following references" in l]
             enabled = g.s.cmd("datapack list enabled")
-            rule = g.s.gamerule("max_command_sequence_length", "maxCommandChainLength")
+            rule = g.s.cmd("gamerule max_command_sequence_length")
             m = re.search(r"(-?\d+)\s*$", rule.strip())
             checks = {
                 "pack enabled": f"file/{packed_id}" in enabled,
@@ -801,11 +799,36 @@ def mode_chain(a, g):
     return rc
 
 
+def chat_copies(files):
+    """zc/<name> -> [files] with each `tellraw @a X` line replaced by one
+    that puts X in a boss bar's name if it is the $__want-th run so far."""
+    out = {}
+    for name, text in files.items():
+        text = re.sub(r"function mcaml:", "function mcaml:zc/", text)
+        out["zc/" + name] = re.sub(
+            r"^(\$?)tellraw @a ",
+            r"scoreboard players add $__k vars 1\n"
+            r"\1execute if score $__k vars = $__want vars run "
+            r"bossbar set mcaml:chat name ", text, flags=re.M)
+    return out
+
+
 def mode_semantics(a, g):
     sys.path.insert(0, os.path.join(REPO, "tools"))
     import test_sim_semantics as tss
     d = os.path.abspath(a.cases_dir)
-    files = g.install(d)
+    files = load_dir(d)
+    tmp = tempfile.mkdtemp(prefix="mcv_sem_")
+    try:
+        for name, text in {**files, **chat_copies(files)}.items():
+            path = os.path.join(tmp, name + ".mcfunction")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        g.install(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    g.s.cmd('bossbar add mcaml:chat ""')
     bad = runs = 0
 
     def prep(n):
@@ -813,6 +836,23 @@ def mode_semantics(a, g):
         g.s.cmd("kill @e[type=!player]")
         for i in range(n):
             g.s.cmd(tss.summon_line(i))
+
+    def chat(fn, n):
+        """The text of each `tellraw` line the case runs. Nobody is online
+        to receive it, so a copy of the files under zc/ puts the k-th one
+        in a boss bar's name (same argument type, resolved the same way),
+        which `bossbar list` shows; one run per message."""
+        out = []
+        while True:
+            prep(n)
+            g.s.cmd('bossbar set mcaml:chat name ""')
+            g.s.cmd("scoreboard players set $__k vars 0")
+            g.s.cmd(f"scoreboard players set $__want vars {len(out) + 1}")
+            g.run("zc/" + fn)
+            if g.get("$__k") <= len(out):
+                return out
+            shown = g.s.cmd("bossbar list")
+            out.append(re.search(r"active: \[(.*)\]$", shown, re.S).group(1))
 
     def measure(fn, n):
         prep(n)
@@ -829,7 +869,10 @@ def mode_semantics(a, g):
                 lo = mid + 1
             else:
                 hi = mid
-        return {"cost": lo - 1, "ents": ents, "scores": scores, "say": says}
+        got = {"cost": lo - 1, "ents": ents, "scores": scores, "say": says}
+        if fn.startswith("t_c_"):
+            got["chat"] = chat(fn, n)
+        return got
 
     for c in tss.load_cases(d):
         if a.only and c["name"] not in a.only:
@@ -840,7 +883,10 @@ def mode_semantics(a, g):
             got = measure(c["name"], n)
             recs[n] = got
             want = c["rec"].get(n)
-            simr = tss.sim_case(sim, d, c["name"], n)
+            try:
+                simr = tss.sim_case(sim, d, c["name"], n)
+            except Exception as e:  # noqa: BLE001 -- reported below
+                simr = f"crash {type(e).__name__}: {e}"
             if not a.record and want != got:
                 bad += 1
                 print(f"SERVER != RECORDED {c['name']}@{n}: server={got} "
@@ -855,9 +901,12 @@ def mode_semantics(a, g):
                        if l.startswith("# entities:")), 0)
             new = [f"# @{n}: cost={r['cost']} ents={r['ents']} "
                    f"scores={json.dumps(r['scores'], sort_keys=True)} "
-                   f"say={json.dumps(r['say'])}" for n, r in recs.items()]
+                   f"say={json.dumps(r['say'])}"
+                   + (f" chat={json.dumps(r['chat'])}" if "chat" in r else "")
+                   for n, r in recs.items()]
             with open(c["path"], "w") as f:
                 f.write("\n".join(keep[:at] + new + keep[at:]) + "\n")
+    g.s.cmd("bossbar remove mcaml:chat")
     g.s.cmd("kill @e[type=!player]")
     print(f"semantics: {runs} case runs on the server, {bad} mismatches"
           + (" (recorded)" if a.record else ""))

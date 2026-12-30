@@ -220,6 +220,19 @@ let rewrite_instr (m : int M.t) (i : instr) : instr * int M.t * bool =
        | Some k -> (IArrSetStatic (id, k, v), m, true)
        | None -> (i, m, false))
 
+  | IString (d, op) ->
+      let known = function
+        | Str_op.V v as a ->
+            (match get m v with Some k -> Str_op.K k | None -> a)
+        | a -> a in
+      let kill_dest () = match d with Some d -> kill m d | None -> m in
+      (match Str_op.fold (Str_op.map_args known op), d with
+       | (`Const k | `Copy (K k)), Some d ->
+           (IConst (d, k), set_const m d k, true)
+       | `Copy (V v), Some d -> (ICopy (d, v), kill m d, true)
+       | `Op op', _ -> (IString (d, op'), kill_dest (), op' <> op)
+       | (`Const _ | `Copy _), None -> (i, m, false))
+
   (* Every other instruction is left as-is and only touches the map via
      its def (if any). Call results, static-array reads, dynamic-heap /
      cons / ADT reads (runtime pool indices or NBT values), and closure

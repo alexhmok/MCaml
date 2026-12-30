@@ -4,8 +4,8 @@
 open Ast
 
 (* Phase G: collect top-level `val` definitions as globals. v1 scope:
-   each val's RHS must be an `Array [...]` literal with int-constant
-   elements (no runtime computation). The val's stable aid is
+   each val's RHS must be an `Array [...]` literal of constants (no
+   runtime computation). The val's stable aid is
    `__g_<name>`; typing and knormal are seeded with the binding
    before Phase 1 runs so every function body that references the
    name resolves through the global env. The concatenated init
@@ -13,27 +13,38 @@ open Ast
    that real Minecraft runs at datapack load (wired by
    tools/pack_datapack.py), and that sim test harnesses must run
    explicitly before the function under test. *)
+let rec bare = function Loc (_, e) | Annot (e, _) -> bare e | e -> e
+
 let collect program : (string * typ * int list) list =
   let globals : (string * typ * int list) list =
     List.filter_map (fun d ->
       match (match d with
-             | Val (n, e) -> Val (n, Ast.strip_loc (Erase.expr e))
+             | Val (n, e) -> Val (n, bare e)
              | d -> d) with
       | Val (name, Array elems) ->
-          (* Infer element type from the literals: if any element is
-             a Float literal, the val is TArrStatic(TFloat, n);
-             otherwise TArrStatic(TInt, n). The runtime representation
-             is identical per §12.1 — 32-bit ints in storage — but
-             the declared element type matters for typing downstream,
-             because TFloat subscripts return TFloat which can flow
-             into fmul/fdiv/etc. without an explicit coercion. *)
-          let has_float = List.exists (fun e ->
-            match e with Float _ -> true | _ -> false) elems
-          in
-          let elt_ty = if has_float then TFloat else TInt in
+          (* One float makes it a float array: only the type says so, the
+             elements are 32-bit ints in storage either way. *)
+          let elems = List.map bare elems in
+          let has p = List.exists p elems in
+          let elt_ty =
+            if has (function Float _ -> true | _ -> false) then TFloat
+            else match elems with
+              | Str _ :: _ -> TString
+              | Char _ :: _ -> TChar
+              | _ -> TInt in
+          let same e =
+            match e with
+            | Str _ -> elt_ty = TString
+            | Char _ -> elt_ty = TChar
+            | _ -> elt_ty = TInt || elt_ty = TFloat in
           let ints = List.map (fun e ->
+            if not (same e) then
+              Srcloc.at_name name (fun () -> failwith (Printf.sprintf
+                "global val '%s': the elements have different types" name));
             match e with
             | Int i -> i
+            | Char c -> c
+            | Str s -> Str_op.literal s
             | Float f ->
                 (* Apply the same Q16.16 encoding knormal uses for
                    float literals so a `let lut = [| 1.5; 2.5 |]`
@@ -50,9 +61,9 @@ let collect program : (string * typ * int list) list =
                 Ast.at_expr e @@ fun () ->
                 failwith
                   (Printf.sprintf
-                     "global val '%s': every element must be an int or \
-                      float literal — computed elements are not \
-                      supported in a top-level val" name)
+                     "global val '%s': every element must be an int, \
+                      float, char or string literal — computed elements \
+                      are not supported in a top-level val" name)
           ) elems in
           let ty = TArrStatic (elt_ty, List.length ints) in
           let rec annotated e =
@@ -71,8 +82,8 @@ let collect program : (string * typ * int list) list =
           failwith
             (Printf.sprintf
                "global val '%s': a top-level val must be an array \
-                literal `[| ... |]` of int or float literals — for any \
-                other value, use a function" name)
+                literal `[| ... |]` of int, float, char or string \
+                literals — for any other value, use a function" name)
       | Do _ | Fun _ | TypeDecl _ | RecordDecl _ | TypeAlias _ | TypeRec _ -> None
     ) program
   in
@@ -83,3 +94,13 @@ let collect program : (string * typ * int list) list =
     Knormal.register_global_array name aid length
   ) globals;
   globals
+
+(* The literals come after the top-level arrays that Storage put on the
+   heap, so the numbers in [globals] move with them. *)
+let after_permanent globals =
+  let n = List.length !Storage.globals_on_heap in
+  Str_op.start_at n;
+  List.map (fun (g, t, ints) ->
+    match t with
+    | TArrStatic (TString, _) -> (g, t, List.map (( + ) n) ints)
+    | _ -> (g, t, ints)) globals

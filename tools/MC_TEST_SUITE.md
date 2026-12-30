@@ -1,7 +1,7 @@
 # MCaml in-game test suite
 
 Full-functionality acceptance test for the MCaml compiler, run inside
-real Minecraft (Java Edition, 1.21.x). The suite is self-checking: every
+real Minecraft (Java Edition, 1.21.11 or later). The suite is self-checking: every
 check bumps `$pass` or `$fail` on the `vars` objective and prints a
 `[FAIL] <test name>` chat line on failure. Passing checks stay silent.
 

@@ -103,6 +103,7 @@ let is_helper_file (name : string) : bool =
   || is_prefix_then_digits name "obj_set_f"
   || is_prefix_then_digits name "apply_dispatch_"
   || has_prefix name "region_truncate_"
+  || has_prefix name "__str_"
   || (match name with
       | "apply" | "apply_jump" | "array_cell_make" | "array_cell_fill"
       | "array_cell_len" | "obj_cell" | "cons_head" | "cons_tail" | "obj_tag"

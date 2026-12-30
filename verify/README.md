@@ -436,15 +436,15 @@ Results (2026-12-08):
   used `gamerule maxCommandChainLength`, renamed to
   `max_command_sequence_length` in 1.21.11; the line failed to parse, so
   `init` and the `#minecraft:load` tag failed to load (no `vars`
-  objective, no `$c256`). The packer now uses the new name and an overlay
-  for formats <= 93 with the old one (see tools/README.md).
+  objective, no `$c256`). The packer now uses the new name, and supports
+  1.21.11 and later only.
 
 ### Packed datapacks across versions (`packed` mode)
 
 `diff_server.py --mc <version> packed <build root>` packages every canary
 build with `tools/pack_datapack.py`, loads it into a real server, and
 checks: no load errors; the load tag ran (objective, `$c256`, chain-length
-rule = 10000000 under that version's name); every canary entry point
+rule = 10000000); every canary entry point
 matches sim.py, after a paused run has resumed on real game ticks; both
 cross-tick loops and the graph-viz animations finish. `--zip` packs a
 .zip; `--env K=V …` compiles the suites with extra variables instead of
@@ -457,8 +457,6 @@ packer (2026-12-08):
 |---|---|---|
 | 26.3 (121) | init fails to load | 31/31 |
 | 1.21.11 (94) | init fails to load | 31/31 |
-| 1.21.10 (88) | 31/31 | 31/31 |
-| 1.21.4 (61) | not run | 31/31 |
 
 ## Fuzzing (`fuzz.py`)
 
