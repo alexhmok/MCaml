@@ -710,13 +710,18 @@ tested has a ghost `@set/islist.<L>`, and the test reads the ghost
 entry state "ghost 0, length 0", which the theorem covers. Only the
 compiler's own lists (`ownList`) need no ghost, unless a program tests them. -/
 
+/-- Slots of the runtime's list walkers and array helpers, each set by the
+    helper that starts them (`codegen_helpers.ml`). -/
+def helperSlots : List String :=
+  ["$wr_h", "$wr_cache_h", "$wr_prev", "$wr_tmp_h", "$arr_len", "$arr_bit", "$arr_two"]
+
 /-- Slots compiled code never reads unset (`$r<N>` and other scratch slots
     included). A convention, not checked: a hand-written `cmd!` that creates
     a score with such a name (`add $ref_x_1 vars 0`) is outside the contract.
     Without it no rewrite could drop a read of a `$ref_` constant, since
     `operation $r0 = $ref_licm_0` would count as creating it. -/
 def alwaysSet (n : String) : Bool :=
-  n == retName || (n.startsWith "$r" && n.length > 2 && (n.drop 2).all Char.isDigit) ||
+  n == retName || helperSlots.contains n || (n.startsWith "$r" && n.length > 2 && (n.drop 2).all Char.isDigit) ||
   ["$ret", "$arr_result", "$arr_set_val", "$fmul_t", "$code", "$arr_idx", "$objpool_next",
     "$scratch_next", "$c256"].contains n ||
   ["param_", "$ref_", "$region_save_", "$apply_arg_", "$macro:", "@mcaml:tmp/"].any

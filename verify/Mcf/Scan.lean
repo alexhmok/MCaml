@@ -320,7 +320,7 @@ def existViolations (t : Parse.Tab) (ref cand : Cmds) (bs : Bodies) (like : Stri
 
 /-- Slots compiled code never reads unset. -/
 def compilerSet (n : String) : Bool :=
-  isScratch n || n == "$ret" || n == "$arr_idx" || n == "$objpool_next" || n == "$scratch_next" ||
+  isScratch n || Parse.helperSlots.contains n || n == "$ret" || n == "$arr_idx" || n == "$objpool_next" || n == "$scratch_next" ||
   ["param_", "$ref_", "$region_save_"].any fun (p : String) => n.startsWith p
 
 /-- Slots no condition finds unset: the constant every program sets at load,
