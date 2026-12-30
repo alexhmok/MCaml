@@ -3,28 +3,28 @@
    rewrites next to this file remove or shrink them (see README.md). *)
 
 (* XP to climb from level 0 to `level`: level k costs 5k + 20. *)
-fun xp_for(level: int, acc: int): int =
+let rec xp_for (level : int) (acc : int) : int =
   if level <= 0 then acc
-  else xp_for(level - 1, acc + level * 5 + 20)
+  else xp_for (level - 1) (acc + level * 5 + 20)
 
 (* Time of day of a tick count. *)
-fun time_of_day(t: int): int =
-  if t < 24000 then t else time_of_day(t - 24000)
+let rec time_of_day (t : int) : int =
+  if t < 24000 then t else time_of_day (t - 24000)
 
 (* Price of `n` items at `price` each. *)
-fun bill(n: int, price: int, total: int): int =
-  if n <= 0 then total else bill(n - 1, price, total + price)
+let rec bill (n : int) (price : int) (total : int) : int =
+  if n <= 0 then total else bill (n - 1) price (total + price)
 
 (* Steps until the "hailstone" minigame's number reaches 1: no formula. *)
-fun hailstone(n: int, steps: int): int =
+let rec hailstone (n : int) (steps : int) : int =
   if n <= 1 then steps
-  else if n % 2 = 0 then hailstone(n / 2, steps + 1)
-  else hailstone(3 * n + 1, steps + 1)
+  else if n % 2 = 0 then hailstone (n / 2) (steps + 1)
+  else hailstone (3 * n + 1) (steps + 1)
 
 (* One quest reward: uses all of them. *)
-fun quest(level: int, ticks: int, items: int): int =
-  let xp = xp_for(level, 0) in
-  let tod = time_of_day(ticks) in
-  let cost = bill(items, 12, 0) in
-  let luck = hailstone(level + 1, 0) in
+let quest (level : int) (ticks : int) (items : int) : int =
+  let xp = xp_for level 0 in
+  let tod = time_of_day ticks in
+  let cost = bill items 12 0 in
+  let luck = hailstone (level + 1) 0 in
   xp + tod + cost + luck
