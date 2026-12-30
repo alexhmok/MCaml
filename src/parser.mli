@@ -43,6 +43,7 @@ type token =
   | OR
   | OF
   | NEQ
+  | MUTABLE
   | MOD
   | MINUSDOT
   | MINUS

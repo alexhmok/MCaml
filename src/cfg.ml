@@ -77,6 +77,8 @@ type instr =
   | IArrayGet       of vreg * vreg * vreg              (* d := a.(i) *)
   | IArraySet       of vreg * vreg * vreg              (* a.(i) <- x *)
   | IArrayLen       of vreg * vreg                     (* d := length of a *)
+  | IArrayLit       of vreg * int list * (int * vreg) list
+      (* d := new array of these constants, then element i := v for each pair *)
   (* Phase B cons-list ops. Cons cells live in the unified objpool
      (tag-discriminated compound cells {tag:1, h, t} per §13.5),
      like arrays. ICons bumps $objpool_next
@@ -94,6 +96,9 @@ type instr =
   | IAdtAlloc       of vreg * int * vreg list          (* d := alloc {tag, f0..fn} *)
   | ITagGet         of vreg * vreg                     (* d := cells[c].tag *)
   | IFieldGet       of vreg * vreg * int               (* d := cells[c].f<k> *)
+  (* A ref is a cell with one field. Side-effecting, and any other handle
+     may name the same cell: no field read may move across it. *)
+  | IFieldSet       of vreg * int * vreg               (* cells[c].f<k> := v *)
   (* Phase C region brackets. [IRegionEnter k] snapshots
      $objpool_next into $region_save_<k>_* ; [IRegionExit (k, ret, typ)]
      copies the return value into the parent arena (via a per-[typ]
@@ -229,8 +234,8 @@ let instr_def (i : instr) : vreg option =
   | IArrSetStatic _         -> None
   | IArrSet _               -> None
   | IArrayConst (d, _, _) | IArrayMake (d, _, _)
-  | IArrayGet (d, _, _) | IArrayLen (d, _) -> Some d
-  | IArraySet _             -> None
+  | IArrayGet (d, _, _) | IArrayLen (d, _) | IArrayLit (d, _, _) -> Some d
+  | IArraySet _ | IFieldSet _ -> None
   | ICons (d, _, _)         -> Some d
   | IHead (d, _)            -> Some d
   | ITail (d, _)            -> Some d
@@ -263,12 +268,14 @@ let instr_uses (i : instr) : vreg list =
   | IArrayMake (_, x, y) | IArrayGet (_, x, y) -> [x; y]
   | IArraySet (a, i, v)     -> [a; i; v]
   | IArrayLen (_, a)        -> [a]
+  | IArrayLit (_, _, vs)    -> List.map snd vs
   | ICons (_, h, t)         -> [h; t]
   | IHead (_, c)            -> [c]
   | ITail (_, c)            -> [c]
   | IAdtAlloc (_, _, args)  -> args
   | ITagGet (_, c)          -> [c]
   | IFieldGet (_, c, _)     -> [c]
+  | IFieldSet (c, _, v)     -> [c; v]
   | IRegionEnter _          -> []
   | IRegionExit (_, None, _)   -> []
   | IRegionExit (_, Some r, _) -> [r]
@@ -305,12 +312,15 @@ let map_instr_operands ~(def : vreg -> vreg) ~(use : vreg -> vreg)
   | IArrayGet (d, a, i)     -> IArrayGet (def d, use a, use i)
   | IArraySet (a, i, v)     -> IArraySet (use a, use i, use v)
   | IArrayLen (d, a)        -> IArrayLen (def d, use a)
+  | IArrayLit (d, ks, vs)   ->
+      IArrayLit (def d, ks, List.map (fun (i, v) -> (i, use v)) vs)
   | ICons (d, h, t)          -> ICons (def d, use h, use t)
   | IHead (d, c)             -> IHead (def d, use c)
   | ITail (d, c)             -> ITail (def d, use c)
   | IAdtAlloc (d, tag, args) -> IAdtAlloc (def d, tag, List.map use args)
   | ITagGet (d, c)           -> ITagGet (def d, use c)
   | IFieldGet (d, c, k)      -> IFieldGet (def d, use c, k)
+  | IFieldSet (c, k, v)      -> IFieldSet (use c, k, use v)
   | IRegionEnter _           -> i
   | IRegionExit (_, None, _) -> i
   | IRegionExit (k, Some r, ty) -> IRegionExit (k, Some (use r), ty)
@@ -457,6 +467,12 @@ let string_of_instr (i : instr) : string =
   | IArrayGet (d, a, i)   -> Printf.sprintf "%s := %s.(%s)" d a i
   | IArraySet (a, i, v)   -> Printf.sprintf "%s.(%s) <- %s" a i v
   | IArrayLen (d, a)      -> Printf.sprintf "%s := array_length %s" d a
+  | IArrayLit (d, ks, vs) ->
+      Printf.sprintf "%s := array [|%s|]" d
+        (String.concat "; " (List.mapi (fun i k ->
+           match List.assoc_opt i vs with
+           | Some v -> v
+           | None -> string_of_int k) ks))
   | ICons (d, h, t) -> Printf.sprintf "%s := cons(%s, %s)" d h t
   | IHead (d, c)    -> Printf.sprintf "%s := head(%s)" d c
   | ITail (d, c)    -> Printf.sprintf "%s := tail(%s)" d c
@@ -465,6 +481,7 @@ let string_of_instr (i : instr) : string =
         (String.concat "" (List.map (fun a -> ", " ^ a) args))
   | ITagGet (d, c)      -> Printf.sprintf "%s := tag(%s)" d c
   | IFieldGet (d, c, k) -> Printf.sprintf "%s := %s.f%d" d c k
+  | IFieldSet (c, k, v) -> Printf.sprintf "%s.f%d <- %s" c k v
   | IRegionEnter k  -> Printf.sprintf "region_enter[%d]" k
   | IRegionExit (k, None, _) -> Printf.sprintf "region_exit[%d] ()" k
   | IRegionExit (k, Some r, _) -> Printf.sprintf "region_exit[%d] %s" k r

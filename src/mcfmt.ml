@@ -414,11 +414,10 @@ and typ_atom_s (t : typ) : string =
   | TAdt (n, []) -> n
   | TAdt (n, [ t ]) -> typ_atom_s t ^ " " ^ n
   | TAdt (n, ts) -> "(" ^ String.concat ", " (List.map typ_s ts) ^ ") " ^ n
-  | TRef TInt -> "int ref"
-  | TRef TBool -> "bool ref"
+  | TRef t -> typ_atom_s t ^ " ref"
   | TParam v -> "'" ^ v
   | TFun _ | TTuple _ -> "(" ^ typ_s t ^ ")"
-  | TArrStatic _ | TMat _ | TRef _ ->
+  | TArrStatic _ | TMat _ ->
       raise (Format_error "type has no surface syntax")
 
 let param_s (x, t) =
@@ -588,7 +587,7 @@ let prec cx (e : expr) : int =
   | Sugar (Append _ | AppRight _) -> p_append
   | Sugar (Bit (op, _, _)) -> let (p, _, _) = bitop_info op in p
   | Sugar (Lnot _ | Assert _) | Ref _ -> p_app
-  | RefSet _ | IndexSet1 _ -> p_coleq
+  | RefSet _ | IndexSet1 _ | FieldSet _ -> p_coleq
   | BinOp (op, _, _) ->
       (match unary_kind cx a e with
        | UNeg -> p_prefix | UFNeg -> p_deref | UNone -> fst (binop_info op))
@@ -790,11 +789,12 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let dl = pp cx (sub ?start:c.start (p_cons + 1) FOp) h in
           let dr = pp cx (sub p_cons c.fol) t in
           dl ^^ text " ::" ^^ group (nest 2 (line ^^ dr)))
-  | RefSet (_, r) | IndexSet1 (_, _, r) ->
+  | RefSet (_, r) | IndexSet1 (_, _, r) | FieldSet (_, _, r) ->
       let dl =
         match ie with
         | RefSet (l, _) -> pp cx (sub ?start:c.start (p_coleq + 1) FOp) l
         | IndexSet1 (x, i, _) -> pp cx (sub p_postfix FOp) (Index1 (x, i))
+        | FieldSet (x, f, _) -> pp cx (sub p_postfix FOp) (Field (x, f))
         | _ -> assert false
       in
       (* an open construct on the right of := reads naturally bare *)
@@ -804,7 +804,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         | _ -> p_coleq
       in
       let dr = pp cx (sub rl c.fol) r in
-      dl ^^ text (match ie with IndexSet1 _ -> " <-" | _ -> " :=")
+      dl ^^ text (match ie with RefSet _ -> " :=" | _ -> " <-")
       ^^ group (nest 2 (line ^^ dr))
   | Sugar (Append (l, r)) -> infix cx c p_append true "@" l r
   | Sugar (AppRight (l, r)) ->
@@ -1283,7 +1283,9 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
         List.mapi
           (fun i ((f, t), st) ->
             let sep = brk cx line st in
-            sep ^^ text (f ^ " : " ^ typ_s t ^ if i < nf - 1 then ";" else ""))
+            let m =
+              if List.mem (n, f) !mutable_fields then "mutable " else "" in
+            sep ^^ text (m ^ f ^ " : " ^ typ_s t ^ if i < nf - 1 then ";" else ""))
           (List.combine fs starts)
       in
       group (text (kw ^ " " ^ tyvars_s params ^ n ^ " = {") ^^ nest 2 (concat ds) ^^ line ^^ text "}")

@@ -73,10 +73,6 @@ REJECTS = [
     ("occurs_check_actionable",
      "let f x = if true then x else (x, 1)\n",
      "occurs check failed"),
-    ("tvar_uniform_restriction_static_array",
-     "let f x = (x, 0)\n"
-     "let main () = let a = [| 1; 2 |] in let p = f a in 0\n",
-     "cannot infer a polymorphic type for a static array value"),
     ("float_star_rejected",
      "let f (x : float) = x * 2.0\n",
      "int-only; use `+.`/`-.`/`*.`/`/.` for float arithmetic"),

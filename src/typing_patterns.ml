@@ -198,7 +198,7 @@ let rec check_tuple_elem (ty : typ) : unit =
          cell field. This is what keeps a tuple-polymorphic swap
          (E8) typeable without a representability hole. *)
   | TInt | TFloat | TBool -> ()
-  | TList _ | TArray _ -> ()
+  | TList _ | TArray _ | TRef _ -> ()
   | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter check_tuple_elem ts
   | TAdt (n, args) ->
@@ -208,17 +208,11 @@ let rec check_tuple_elem (ty : typ) : unit =
           "tuple element of unknown type '%s'" n))
       else List.iter check_tuple_elem args
   | TUnit -> ()
+  | TArrStatic _ | TMat _ -> ()   (* only parameters have such a type *)
   | TSelector | TPos ->
       raise (Error
         "tuple element type is not representable as an objpool cell \
          field")
-  | TArrStatic _ | TMat _ ->
-      raise (Error
-        "tuple element: static arrays/matrices are compile-time \
-         storage, not first-class values")
-  | TRef _ ->
-      raise (Error "tuple element: ref fields would break purity — \
-                    rejected")
   | TFun _ -> ()
 
 let wilds n = List.init n (fun _ -> PWild)

@@ -35,7 +35,7 @@ let gen_typ () =
          TFun ([ TInt; TBool ], TInt); TFun ([ TFun ([ TInt ], TInt) ], TInt);
          TTuple [ TInt; TBool ]; TAdt ("t", []); TAdt ("option", [ TInt ]);
          TAdt ("either", [ TInt; TBool ]); TList TInt; TList TFloat;
-         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TArray TInt;
+         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TRef (TList TInt); TArray TInt;
          TFun ([ TTuple [ TInt; TInt ] ], TInt) ]
 
 let gen_param () =
@@ -75,7 +75,7 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 47 with
+    match Random.State.int rnd 48 with
     | 44 | 45 -> Sugar (Operator (fst (pick Desugar.operators)))
     | 46 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
                             (fun _ -> gen_value g), g ())
@@ -99,6 +99,7 @@ let rec gen d =
     | 8 -> Index1 (g (), g ())
     | 9 -> Index1 (Index1 (g (), g ()), g ())
     | 10 -> RefSet (g (), g ())
+    | 47 -> FieldSet (g (), "f", g ())
     | 11 -> Ref (g ())
     | 12 -> Deref (g ())
     | 13 -> For ("i", g (), g (), g ())
@@ -248,6 +249,8 @@ let traps () =
       ("top-level statements", "(* a *) let () = f () (* b *)\nlet _ = 1, 2\n(* c *)\nlet a = [| 1 |] (* d *) and b : arr[int, 1] = [| 2 |]\n\nand h x = (* e *) x\n");
       ("open constructs after an operator", "let f x c l = 1 + match x with 0 -> 1 | _ -> 2\nlet g x c l = (x |> fun a -> a) + (1 + (match x with _ -> 2)) * 3; 1 :: if c then l else []\nlet h c = - if c then 1 else 2 + 3; c && not c || let d = c in d\n");
       ("list patterns", "let f l = match l with [a; (* 1 *) 1 | 2; _ as b;] -> 0 | [[x]; []] | [(x, _)] | Some [x] -> 1 | (a :: b :: []) -> 2\nlet g p = let [a; b] = p in a\n");
+      ("mutable fields and refs", "type 'a t = { mutable a : 'a; b : int list ref; mutable c : 'a array ref }\nlet f r = r.a <- (r.b := [1]; 2); (r.c).a.(0) <- r.a; !(r.b); (!r).a <- 1; r.a.a <- (r.a <- 3)\n");
+      ("ref operators as functions", "let f r = ( ! ) r; ( := ) r 1; g (!) (:=)\n");
       ("operators as functions", "let f a = ( + ) 1 2 + (mod) a 3 |> ( * ) 2; g (-) (<>) (!=) ( *. ) (~-.) (@) (lnot) (lsl) (&&); (( + )); ( - ) (- a) (-1)\n");
       ("let f = fun", "let f = (* 1 *) fun x (* 2 *) -> x (* 3 *)\nlet rec g : int -> int = (* 4 *) function 0 -> 1 | (* 5 *) n -> (* 6 *) g n\nand h = function _ -> 1\npub let i = (fun x -> x : int -> int)\nlet j x = let rec k : int -> int = fun x -> k x and l = function 0 -> 1 in (* 7 *) k x\nlet m = function _ -> 1 and n = fun (a, b) () -> a\n");
       ("nested comments", "(* a (* b *) \"*)\" '\"' c *) let f x = x (* (* *) *)\n");

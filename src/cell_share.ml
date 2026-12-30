@@ -15,7 +15,9 @@
    path stay. The state is lost where the copy may be overwritten or the
    cells may move: any call, `cmd!`, region exit; and at function entry.
    A slot leaves the set when written, except by a copy from a slot in it.
-   Cells are immutable, so an allocation changes nothing.
+   A field store loses it too: the slot stored through may name the copied
+   cell even if it is not in the set. An allocation changes no cell, and an
+   array store none that is read through a copy.
 
    A pause cannot come between a copy and its reads from another run: one
    task runs at a time ($busy). The old tick guard has no such rule, but
@@ -59,7 +61,8 @@ let step ~on_hit site st i =
       else written d { holds = S.singleton c; copies = I.singleton site }
   | None ->
       match i with
-      | ICall _ | IApply _ | ICommand _ | IRegionEnter _ | IRegionExit _ ->
+      | ICall _ | IApply _ | ICommand _ | IRegionEnter _ | IRegionExit _
+      | IFieldSet _ ->
           nothing
       | ICopy (d, s) when S.mem s st.holds ->
           { st with holds = S.add d st.holds }

@@ -65,7 +65,6 @@ let rec root (f : string) : string =
   match Hashtbl.find_opt lambda_parent f with Some p -> root p | None -> f
 
 let run ~(each : (def -> unit) -> def list -> unit)
-    ~(refs : string -> (string * typ) list)
     ~(is_loop : string -> bool) (program : program) : unit =
   let all =
     List.filter_map (function
@@ -81,7 +80,7 @@ let run ~(each : (def -> unit) -> def list -> unit)
         false in
   let type_fn f =
     guard f.name (fun () ->
-      type_fun_def ~extra_env:(refs f.name) f.name f.ps f.result f.code) in
+      type_fun_def f.name f.ps f.result f.code) in
 
   (* The helpers lifted out of a definition follow it. Their bodies can
      still constrain its type, so it is generalized after the last. *)

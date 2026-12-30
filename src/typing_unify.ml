@@ -73,7 +73,8 @@ let named_tvar (name : string) : typ =
   TVar r
 
 let rec string_of_typ (t : typ) : string =
-  match resolve t with
+  let t0 = resolve t in
+  match t0 with
   | TInt -> "int"
   | TFloat -> "float"
   | TBool -> "bool"
@@ -82,11 +83,10 @@ let rec string_of_typ (t : typ) : string =
   | TPos -> "pos"
   | TArrStatic (t, n) -> Printf.sprintf "arr[%s, %d]" (string_of_typ t) n
   | TMat (t, m, n) -> Printf.sprintf "mat[%s, %d, %d]" (string_of_typ t) m n
-  | TArray t -> 
-      (match t with
-       | TFun _ -> "(" ^ string_of_typ t ^ ")"
-       | _ -> string_of_typ t) ^ " array"
-  | TRef t -> "ref " ^ string_of_typ t
+  | TArray t | TRef t ->
+      let elt = string_of_typ t in
+      (match resolve t with TFun _ -> "(" ^ elt ^ ")" | _ -> elt)
+      ^ (match t0 with TRef _ -> " ref" | _ -> " array")
   | TList t -> string_of_typ t ^ " list"
   | TTuple ts ->
       "(" ^ String.concat " * " (List.map string_of_typ ts) ^ ")"
@@ -119,21 +119,19 @@ exception Unify_fail of typ * typ
 
 (* §13.10 amendment (discovered in E2): a tvar may only bind to a type
    whose runtime value is ONE scoreboard int — TInt/TFloat/TBool, the
-   handle types TList/TArray/TTuple/TAdt/TFun (or another tvar), and
+   handle types TList/TArray/TTuple/TAdt/TFun/TRef (or another tvar), and
    TUnit, whose slot holds anything because nothing can look at it.
    Binding to TArrStatic/TMat (compile-time storage, and the monomorphize
-   template trigger), TRef (global slot, second-class), or
-   TSelector/TPos would let a polymorphic function silently
+   template trigger) or TSelector/TPos would let a polymorphic function silently
    miscompile — e.g. a generalized `let pair_up x = (x, 0)` applied to
    a static array would store nothing. Non-uniform params keep requiring
    explicit annotations, exactly as they do today. *)
 let tvar_bindable (t : typ) : string option =
   match t with
   | TInt | TFloat | TBool | TList _ | TArray _ | TTuple _ | TAdt _ | TVar _
-  | TFun _ | TUnit -> None
+  | TFun _ | TUnit | TRef _ -> None
   | TArrStatic _ -> Some "static array"
   | TMat _ -> Some "matrix"
-  | TRef _ -> Some "ref"
   | TSelector -> Some "selector"
   | TPos -> Some "pos"
   (* G4: unreachable in practice — unify's TParam intercept (below)
@@ -385,7 +383,16 @@ let rec is_value (e : expr) : bool =
   | Int _ | Float _ | Bool _ | Unit | Nil | Var _ -> true
   | Loc (_, e) | Annot (e, _) -> is_value e
   | Tuple es -> List.for_all is_value es
-  | Record fs -> List.for_all (fun (_, e) -> is_value e) fs
+  (* A ref, an array and a record with a mutable field are not: each has
+     one type of content, whatever its uses. *)
+  | Record fs ->
+      List.for_all (fun (f, e) ->
+        is_value e
+        && (match Hashtbl.find_opt record_fields f with
+            | Some (owner, _, _) ->
+                not (List.mem_assoc owner !mutable_fields)
+            | None -> true)) fs
+  | Array [] -> true
   | Cons (h, t) -> is_value h && is_value t
   | App (f, args) when Hashtbl.mem ctor_info f -> List.for_all is_value args
   (* A lambda; only the second attempt has typed its body by then. *)

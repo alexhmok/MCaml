@@ -43,6 +43,7 @@ let budget () : int =
                                               (also [array_cell_get]/[_set])
      - [cons_head] / [cons_tail]             cons-cell macro getters
      - [obj_tag] / [obj_f<k>]                ADT/tuple/record macro getters
+     - [obj_set_f<k>]                       field and ref setters
      - [obj_cell]                           copy of a heap cell
      - [apply] / [apply_jump] / [apply_dispatch_<code>]     F5 closure apply-dispatch chain
      - [region_truncate_<k>_objpool]       region-exit bump-counter restore
@@ -99,6 +100,7 @@ let is_helper_file (name : string) : bool =
   || is_call_helper name
   || is_arm_file name
   || is_prefix_then_digits name "obj_f"
+  || is_prefix_then_digits name "obj_set_f"
   || is_prefix_then_digits name "apply_dispatch_"
   || has_prefix name "region_truncate_"
   || (match name with

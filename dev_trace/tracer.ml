@@ -83,6 +83,8 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Index1 (a, i) -> Printf.sprintf "Index1(\n%s)" (children [a; i])
   | IndexSet1 (a, i, v) ->
       Printf.sprintf "IndexSet1(\n%s)" (children [a; i; v])
+  | FieldSet (r, f, v) ->
+      Printf.sprintf "FieldSet(%S,\n%s)" f (children [r; v])
   | Ref e -> Printf.sprintf "Ref(\n%s)" (children [e])
   | Deref e -> Printf.sprintf "Deref(\n%s)" (children [e])
   | RefSet (r, v) -> Printf.sprintf "RefSet(\n%s)" (children [r; v])
@@ -317,7 +319,7 @@ let () =
     | _ -> ()
   ) program;
 
-  Typing_program.run ~each:List.iter ~refs:For_lift.ref_captures_of
+  Typing_program.run ~each:List.iter
     ~is_loop:For_lift.is_synthetic_name program;
   Region_check.check program;
   let program =
@@ -328,6 +330,8 @@ let () =
                Typing.zonk_default ret, Erase.expr body)
       | d -> d) program
   in
+  let program = Storage.run program in
+  dump_program "STAGE 4b: after Storage.run (refs and arrays placed)" program;
   banner "STAGE 4: typing — global fun_sigs table (post-zonk)";
   List.iter (function
     | Fun (name, _, _, _) ->

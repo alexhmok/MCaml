@@ -57,7 +57,7 @@ Commands:
   backtrace (bt, where)  frame N (f)  up  down
   print NAME (p)                     source variable in the selected frame
   print $rN | param_0 | <score>      raw scoreboard value
-  print !r                           ref r (scores $ref_r_<N>)
+  print !r                           ref r (scores $ref_r_<N>, or its cell)
   scores [SUBSTR]                    dump raw scores
   list (l)                           source around the selected frame
   quit (q)
@@ -371,7 +371,7 @@ class Debugger:
             pat = re.compile(r'^\$ref_' + re.escape(r) + r'_\d+$')
             hits = sorted(k for k in self.world.scores if pat.match(k))
             if not hits:
-                self.out(f'No ref "{r}" in the scoreboard.')
+                self.print_heap_ref(r, fr)
             for k in hits:
                 suffix = f'  ({k})' if len(hits) > 1 else ''
                 self.out(f'!{r} = {self.world.scores[k]}{suffix}')
@@ -397,6 +397,18 @@ class Debugger:
             return
         for n, s in hits:
             self.out(f'{n} = {self.slot_value(fr, s)}  ({s})')
+
+    def print_heap_ref(self, r: str, fr: Frame) -> None:
+        """A ref on the heap: the variable holds the index of its cell."""
+        cells = self.world.storage.get('mcaml:objpool', {}).get('cells', [])
+        found = False
+        for n, s in self.visible(fr):
+            i = self.slot_value(fr, s) if n == r else None
+            if isinstance(i, int) and 0 <= i < len(cells) and 'f0' in cells[i]:
+                self.out(f'!{r} = {cells[i]["f0"]}  (heap cell {i})')
+                found = True
+        if not found:
+            self.out(f'No ref "{r}" at this line.')
 
     # ---- source display ----
 

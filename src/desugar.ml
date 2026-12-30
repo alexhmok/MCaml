@@ -46,6 +46,29 @@ open Ast
    wraps to -2^31 for bit 31 and then to 0, which ends the loop. *)
 let prelude : (string * string list * string) list = [
   (* name, helpers it needs, source *)
+  "__array_init", [],
+  "let __array_init (n : int) f =
+     if n <= 0 then [||]
+     else begin
+       let a = Array.make n (f 0) in
+       for i = 1 to n do a.(i) <- f i done;
+       a
+     end";
+  "__array_copy", [],
+  "let __array_copy a =
+     let n = Array.length a in
+     if n = 0 then [||]
+     else begin
+       let b = Array.make n a.(0) in
+       for i = 1 to n do b.(i) <- a.(i) done;
+       b
+     end";
+  "__array_fill", [],
+  "let __array_fill a (first : int) (len : int) x =
+     for i = first to first + len do a.(i) <- x done";
+  "__array_iter", [],
+  "let __array_iter f a =
+     for i = 0 to Array.length a do (f a.(i) : unit) done";
   "__append", [],
   "let rec __append a b = match a with [] -> b | h :: t -> h :: __append t b";
   "__land_go", [],
@@ -70,6 +93,11 @@ let prelude : (string * string list * string) list = [
      else __asr (a / 2 + 1073741824 + 1073741824) (n - 1)";
 ]
 
+(* The prelude functions behind library names. *)
+let library_functions =
+  [ "Array.init", "__array_init"; "Array.copy", "__array_copy";
+    "Array.fill", "__array_fill"; "Array.iter", "__array_iter" ]
+
 let option_decl =
   TypeDecl ("option", ["a"], [("None", []); ("Some", [TParam "a"])])
 
@@ -80,6 +108,8 @@ let bit_name = function
 (* What the user wrote for a prelude function, for error messages. *)
 let source_name (f : string) : string option =
   if f = "__append" then Some "@"
+  else if List.exists (fun (_, g) -> g = f) library_functions then
+    Some (fst (List.find (fun (_, g) -> g = f) library_functions))
   else if List.exists (fun (n, _, _) -> n = f) prelude then
     Some (String.sub f 2 (String.length f - 2))
   else None
@@ -209,6 +239,12 @@ let use env f =
     end in
   add f
 
+(* A library name stands for its function from now on. *)
+let library env f =
+  match List.assoc_opt f library_functions with
+  | Some g -> use env g; Srcloc.rename_use ~src:f g
+  | None -> f
+
 let bit env op a b =
   let call () =
     let f = "__" ^ bit_name op in
@@ -302,7 +338,7 @@ let downto_ i hi lo body =
    unit, so a function whose return type is left out gets it here. *)
 let rec ends_in_unit (e : expr) : bool =
   match e with
-  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _
+  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _ | FieldSet _
   | Sugar (IfThen _ | While _ | Downto _) -> true
   | Annot (_, TUnit) -> true
   | Sugar (Assert (_, c)) -> strip_loc c <> Bool false
@@ -336,7 +372,7 @@ let assert_ loc (c : expr) : expr =
 (* What can stand in `( + )`: the type of its operands where that is
    fixed, and what it means when applied to them. *)
 type operator =
-  | One of typ * (expr -> expr)
+  | One of typ option * (expr -> expr)
   | Two of typ option * (expr -> expr -> expr)
 
 let operators : (string * operator) list =
@@ -353,9 +389,11 @@ let operators : (string * operator) list =
     "@", Two (None, fun a b -> Sugar (Append (a, b)));
     "|>", Two (None, fun a f -> Sugar (Pipe (a, f)));
     "@@", Two (None, fun f a -> Sugar (AppRight (f, a)));
-    "lnot", One (TInt, fun a -> Sugar (Lnot a));
-    "~-", One (TInt, fun a -> BinOp (Sub, Int 0, a));
-    "~-.", One (TFloat, fun a -> BinOp (FSub, Float 0.0, a)) ]
+    "!", One (None, fun a -> Deref a);
+    ":=", Two (None, fun a b -> RefSet (a, b));
+    "lnot", One (Some TInt, fun a -> Sugar (Lnot a));
+    "~-", One (Some TInt, fun a -> BinOp (Sub, Int 0, a));
+    "~-.", One (Some TFloat, fun a -> BinOp (FSub, Float 0.0, a)) ]
 
 (* The operator [op] given the arguments [es]; still to be desugared. *)
 let apply_operator op (es : expr list) : expr =
@@ -369,7 +407,7 @@ let apply_operator op (es : expr list) : expr =
       Lambda ([ ("__l", operand t); ("__r", operand t) ],
               k (Var "__l") (Var "__r"))
   | One (_, k), a :: rest -> app (k a) rest
-  | One (t, k), [] -> Lambda ([ ("__l", t) ], k (Var "__l"))
+  | One (t, k), [] -> Lambda ([ ("__l", operand t) ], k (Var "__l"))
 
 let is_open = function TVar { contents = None } -> true | _ -> false
 
@@ -441,10 +479,10 @@ let rec ex env (e : expr) : expr =
   let arm (p, b) = let p = pattern env p in (p, r b) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
-  | Var x -> note_ctor env x; e
+  | Var x -> note_ctor env x; Var (library env x)
   | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
-  | App (f, es) -> note_ctor env f; App (f, List.map r es)
+  | App (f, es) -> note_ctor env f; App (library env f, List.map r es)
   | Apply (f, es)
     when (match strip_loc f with Sugar (Operator _) -> true | _ -> false) ->
       (match strip_loc f with
@@ -475,6 +513,7 @@ let rec ex env (e : expr) : expr =
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> let a = r a in Index1 (a, r i)
   | IndexSet1 (a, i, v) -> let a = r a in let i = r i in IndexSet1 (a, i, r v)
+  | FieldSet (a, f, v) -> let a = r a in FieldSet (a, f, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> let a = r a in RefSet (a, r b)

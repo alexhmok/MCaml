@@ -63,6 +63,13 @@ CONFIGS = {
     "outline_O0": {"MCAML_OUTLINE_ARMS": "1", "MCAML_O0": "1"},
     "nested": {"MCAML_NESTED_FILES": "1"},
     "debug": {"MCAML_DEBUG_INFO": "1"},
+    # Every ref and array literal on the heap: the compiler's choice of a
+    # fixed place must never show.
+    "no_fixed_refs": {"MCAML_NO_FIXED_REFS": "1"},
+    "no_fixed_refs_O0": {"MCAML_NO_FIXED_REFS": "1", "MCAML_O0": "1"},
+    "no_fixed_refs_tiny": {"MCAML_NO_FIXED_REFS": "1",
+                           "MCAML_TICK_COMMANDS": "60",
+                           "MCAML_TICK_BUDGET": "6"},
     # The scheduler: results arrive after the scheduled resumes;
     # the tiny budget makes nearly every loop pause, at every depth.
     "unwind_tiny": {"MCAML_TICK_COMMANDS": "60"},
@@ -98,6 +105,12 @@ def compile_src(src, env_extra, outdir):
     env.update(env_extra)
     r = subprocess.run([MCAML, "-o", outdir], input=src.encode(), env=env,
                        capture_output=True, timeout=60)
+    # Top-level arrays with a permanent heap cell, in the order of the cells.
+    names = (re.findall(r"^let (\w+) = \[\|", src, re.M)
+             if env_extra.get("MCAML_NO_FIXED_REFS")
+             else re.findall(r"^\[array\] (\w+): ", r.stderr.decode(errors="replace"), re.M))
+    with open(os.path.join(outdir, "permanent.txt"), "w") as f:
+        f.write(" ".join(names))
     err = "\n".join(l for l in r.stderr.decode(errors="replace").splitlines()
                     if not l.startswith("Generated ") and not l.startswith("["))
     return r.returncode, err
@@ -149,6 +162,10 @@ def sim_run(outdir, entry, args):
         ret, ticks = None, 0
     heap = w.storage.get("mcaml:heap", {})
     globs = {k[4:]: v for k, v in heap.items() if k.startswith("__g_")}
+    cells = w.storage.get("mcaml:objpool", {}).get("cells", [])
+    with open(os.path.join(outdir, "permanent.txt")) as f:
+        for i, name in enumerate(f.read().split()):
+            globs[name] = cells[i]["a"] if i < len(cells) else None
     return {"ret": ret, "say": list(w.say), "globals": globs,
             "aborted": bool(w.chain_aborts), "ticks": ticks, "err": err,
             "final_ret": final}

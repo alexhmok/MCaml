@@ -2,7 +2,7 @@
 
 Models MCaml's intended semantics directly in Python: int32 wrap on every
 arithmetic result, floor `/` and `%`, strict `&&`/`||`, left-to-right
-evaluation, arrays by reference (params alias the caller's storage),
+evaluation, refs (one-element lists), records and arrays by reference,
 `for i = lo to hi` exclusive of hi with bounds evaluated once, Q16.16
 floats as wrapped ints with the codegen's `*.` / `/.` rounding.
 
@@ -163,6 +163,21 @@ class Eval:
             return self.call(a[0], args)
         if k == "deref":
             return self.lookup(env, a[0])[0]
+        if k == "newref":
+            return [E(c[0], env)]
+        if k == "arrlit":
+            return [E(x, env) for x in c]
+        if k == "mrow":
+            return self.lookup(env, a[0])[E(c[0], env)]
+        if k == "mrset":
+            i = E(c[0], env)
+            v = E(c[1], env)
+            self.lookup(env, a[0])[i] = v
+            return None
+        if k == "fset":
+            v = E(c[0], env)
+            self.lookup(env, a[0])[1][a[1]] = v
+            return None
         if k == "assign":
             v = E(c[0], env)
             self.lookup(env, a[0])[0] = v
