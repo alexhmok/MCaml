@@ -477,6 +477,9 @@ let rec infer env e =
            unify_pair t tv "ref := value type mismatch"
              ("ref holds", "value is");
            TUnit
+       | tr when (match tr, Ast.strip_loc r with
+                  | TVar _, _ -> false | _, Index1 _ -> true | _ -> false) ->
+           raise (Error "an array element is written with a.(i) <- v")
        | tr -> at_expr r (fun () ->
            unify_msg tr (TRef tv) ":= requires a ref on the left"; TUnit))
 

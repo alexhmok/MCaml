@@ -153,6 +153,10 @@ let t_float_matrix () =
   to_int (m.(1).(0) +. corner m +. corner [| [| 0.0; 0.0 |]; [| 0.0; 0.5 |] |])
 let t_fun_elements () =
   let fs = [| (fun x -> x + 1); (fun x -> x * 2) |] in fs.(1) 5 + fs.(0) 1
+let t_ref_elements () =
+  let same = Array.make 3 (ref 0) in same.(0) := 5;
+  let own = Array.init 3 (fun i -> ref i) in own.(0) := 5;
+  !(same.(2)) * 10 + !(own.(2))
 let make_grid w h = Array.init h (fun _ -> Array.make w 0)
 let t_grid () =
   let g = make_grid 3 2 in

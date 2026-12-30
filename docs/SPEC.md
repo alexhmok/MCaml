@@ -677,6 +677,7 @@ returned, stored and captured, and all its names see its writes:
 (constant and computed indices, read-modify-write, computed literal
 elements `S:t28_arr_lit_dyn`, floats `S:t29_float_arr`).
 `a.(i) <- v` evaluates `a`, `i`, then `v`: `AR:t_order`.
+In an array of refs, `a.(i) := v` writes the ref: `MU:t_ref_elements`.
 
 10.3. **Matrices** are arrays of arrays: `m.(i).(j)`, and `m.(i)` is the
 row itself. `S:t30_mat_static`, `S:t31_mat_dyn`, `MU:t_row`, `MU:t_grid`.

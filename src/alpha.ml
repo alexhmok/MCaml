@@ -189,10 +189,7 @@ let rec g env e =
   | Unit -> Unit
   | Ref e -> Ref (g env e)
   | Deref e -> Deref (g env e)
-  | RefSet (r, v) ->
-      (match Ast.strip_loc r with
-       | Index1 _ -> failwith "an array element is written with a.(i) <- v"
-       | _ -> RefSet (g env r, g env v))
+  | RefSet (r, v) -> RefSet (g env r, g env v)
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, g env e))
   | Nil -> Nil
   | Cons (h, t) -> Cons (g env h, g env t)

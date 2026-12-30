@@ -286,7 +286,7 @@ BROKEN = [
     ("bracket index", b"let f (a : int array) : int =\n  a[0]\n",
      "<stdin>:2:3: Type Error: 'a' is an array: an element is written a.(i)"),
     ("element assigned with :=", b"let f (a : int array) : unit =\n  a.(0) := 1\n",
-     "<stdin>:2:9: an array element is written with a.(i) <- v"),
+     "<stdin>:2:9: Type Error: an array element is written with a.(i) <- v"),
     ("ref assigned with <-", b"let f () : int =\n  let r = ref 1 in r <- 2; !r\n",
      "<stdin>:2:22: only an array element (a.(i) <- v) or a record field"),
     ("array element type", b"let f (a : int array) : unit =\n  a.(0) <- true\n",
