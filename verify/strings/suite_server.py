@@ -58,8 +58,14 @@ class Runner:
         self.s.cmd("tick unfreeze")
         self.s.cmd("tick rate 200")
         self.shown = 0
+        self.clear(100)         # an interrupted run's; the world keeps them
+
+    def clear(self, n):
+        for k in range(n):
+            self.s.cmd(f"bossbar remove mcaml:m{k}")
 
     def close(self):
+        self.clear(self.shown)
         self.s.cmd("gamerule max_command_sequence_length 2147483647")
         self.s.cmd("tick rate 20")
         self.s.cmd("tick freeze")
@@ -89,8 +95,7 @@ class Runner:
                 self.s.cmd(f"data remove storage mcaml:{sid} {key}")
         self.s.cmd("data modify storage mcaml:stk frames set value []")
         self.s.cmd("scoreboard players set $c256 vars 256")
-        for k in range(self.shown):
-            self.s.cmd(f"bossbar remove mcaml:m{k}")
+        self.clear(self.shown)
         self.shown = 0
         self.s.cmd("scoreboard players set $zz vars 0")
         self.s.cmd(f"data modify storage {LOG} k set value 0")
