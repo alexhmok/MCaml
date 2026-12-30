@@ -350,8 +350,9 @@ patterns can be mixed in (`EV:let_and_fun`), a name can be bound once
 3.5b. **Type annotations**: `(e : t)`, `let x : t = e`, `(p : t)` in a
 pattern. The value must have type `t` (`EV:annot`, `EV:let_annot`,
 `EV:annot_match`, `C:annotation`, `C:let annotation`, `C:pattern annotation`,
-`C:top-level annotation`), which costs nothing (`EV:same code`). Type
-variables are not supported there (`C:annotation with a type variable`).
+`C:top-level annotation`), which costs nothing (`EV:same code`). A type
+variable there is one unknown type for the whole definition (§5.8,
+`C:annotations sharing a type variable`).
 
 3.6. **Lists**: `[a; b; c]` is `a :: b :: c :: []`. `S:t36_cons_head`,
 `D:d15_cons_binders`. A `;` may follow the last element of a list, array,
