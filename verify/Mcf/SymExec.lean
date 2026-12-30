@@ -317,6 +317,13 @@ simproc_decl addLitP ((_ : BitVec 32) + (_ : BitVec 32)) := fun e => do
   let z := toExpr (BitVec.ofNat 32 (a.toNat + b.toNat))
   return .done { expr := z, proof? := some (mkApp4 (mkConst ``add_lit_p) x y z (← mkEqRefl (mkConst ``true))) }
 
+/-- A constant factor goes right, whichever side wrote it. -/
+theorem mul_lit_p (x y : Val) : x * y = y * x := BitVec.mul_comm x y
+simproc_decl mulLitP ((_ : BitVec 32) * (_ : BitVec 32)) := fun e => do
+  let_expr HMul.hMul _ _ _ _ x y ← e | return .continue
+  if (← getBitVecValue? x).isNone || (← getBitVecValue? y).isSome then return .continue
+  return .visit { expr := ← mkMul y x, proof? := some (mkApp2 (mkConst ``mul_lit_p) x y) }
+
 /-! Oracle calls (Mcf/Dead.lean), with proof terms for the same reason. -/
 /-- `blend` around a body that has yet to run (`blendR_mk`). -/
 def blendR (n : Nat) (U : List Nat) (r : St) (j : Nat → Val) : St := blend n U r j
@@ -359,7 +366,7 @@ theorem cut_false (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) :
     wrap n nl (P.cut false) O J = wrapN n P O J := rfl
 theorem unf_zero (n nl E u W) : unf n nl E u 0 W = W := by rw [unf]
 theorem unf_hit (n nl E u k W s) :
-    unf n nl E u (k + 1) W u s = tidy n (runList (unf n nl E u k W) true (E u) (norm n nl s)) := by
+    unf n nl E u (k + 1) W u s = tidy n (runList (unf n nl E u k W) (!s.halted) (E u) (norm n nl s)) := by
   simp [unf]
 theorem unf_miss (n nl E u k W g s) (h : (u == g) = false) : unf n nl E u k W g s = W g s := by
   cases k with
@@ -428,7 +435,7 @@ macro_rules
         not_false_p, not_true_p, true_or_p, or_true_p,
         false_or_p, or_false_p, cond_true_p, cond_false_p,
         Nat.reduceAdd, Nat.reduceBEq, String.reduceBEq, answer_none, unf_miss, BitVec.reduceOfInt, BitVec.reduceOfNat,
-        addLitP, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
+        addLitP, mulLitP, BitVec.reduceSLT, BitVec.reduceSLE, BitVec.reduceBEq, BitVec.add_assoc, BitVec.add_zero,
         beq_self_eq_true,
         List.nil_append, List.append_nil])
 
@@ -605,7 +612,8 @@ def substTrivial : TacticM Unit := do
         if d.isImplementationDetail then continue
         let t ← instantiateMVars d.type
         if let some (_, lhs, rhs) := t.eq? then
-          if rhs.isFVar && isAtomic lhs && !lhs.containsFVar rhs.fvarId! then
+          -- (Calls stay named: `oracleCongrDefs` and `splitFlag?` look for them.)
+          if rhs.isFVar && isAtomic lhs && !isOracleApp lhs && !lhs.containsFVar rhs.fvarId! then
             if (← rhs.fvarId!.getUserName).toString.startsWith "v" then
               out := out.push d.fvarId
       return out
@@ -811,7 +819,8 @@ def isBoolEq (g : MVarId) : MetaM Bool := do
 /-- Side proof of `sa = sb` (two explicit callee entry states) in the
     main goal's context: per component, `bv_decide` with `secs`. Leaves the
     goal list as it found it; `none` (state restored) on failure. -/
-def proveStEq (sa sb : Lean.Expr) (secs : Nat) : TacticM (Option Lean.Expr) := do
+def proveStEq (sa sb : Lean.Expr) (secs : Nat) (slow : Option (IO.Ref Bool) := none) :
+    TacticM (Option Lean.Expr) := do
   let g ← getMainGoal
   let saved ← saveState
   let cur ← IO.mkRef ""
@@ -842,6 +851,8 @@ def proveStEq (sa sb : Lean.Expr) (secs : Nat) : TacticM (Option Lean.Expr) := d
         evalTactic (← `(tactic| bv_decide (config := { timeout := $t })))
       pure (some (← instantiateMVars mv))
     catch e =>
+      if let some r := slow then
+        if ((← e.toMessageData.toString).splitOn "timed out").length > 1 then r.set true
       if (← IO.getEnv "MCF_DEBUG_LOG").isSome then
         dbgLog s!"proveStEq failed: {(← e.toMessageData.toString).take 60} on\n{← cur.get}"
       pure none
@@ -909,8 +920,9 @@ def mergeGoalVals (secs : Nat) : TacticM Unit := do
 /-- Ackermann congruence on NAMED oracle results: for defining equations
     `ha : O g sa = va`, `hb : O g sb = vb` (`generalizeState` names every
     oracle result) with `sa = sb` provable as in `oracleCongr`, substitute
-    `vb := va` and drop `hb`. -/
-def oracleCongrDefs (secs : Nat) : TacticM Unit := do
+    `vb := va` and drop `hb`. `slow` is set if some pair was undecided in
+    time. -/
+def oracleCongrDefs (secs : Nat) (slow : IO.Ref Bool) : TacticM Unit := do
   let mut failed : Std.HashSet (FVarId × FVarId) := {}
   -- Pairs whose lists differ in form are tried last, and only until the
   -- failed ones have taken a minute: a program that calls one function many
@@ -946,7 +958,7 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
           failed := failed.insert (ha, hb); continue
         if (sa.getArg! 1 == sb.getArg! 1) != sameLists then continue
         let t0 ← IO.monoMsNow
-        match ← proveStEq sa sb secs with
+        match ← proveStEq sa sb secs slow with
         | some prf => found := some (ha, hb, prf); break
         | none =>
           let mut merged := false
@@ -964,6 +976,7 @@ def oracleCongrDefs (secs : Nat) : TacticM Unit := do
       let g' ← g.withContext do
         let some (_, _, vb) := (← instantiateMVars (← hb.getType)).eq? | throwError "oracleCongrDefs"
         let some (_, a, va) := (← instantiateMVars (← ha.getType)).eq? | throwError "oracleCongrDefs"
+        if va == vb then return ← g.clear hb
         -- vb = O g sb = O g sa = va
         let p1 ← mkEqSymm (mkFVar hb)
         let p2 ← mkCongrArg a.appFn! (← mkEqSymm prf)
@@ -1100,7 +1113,7 @@ def partKey (e : Lean.Expr) : Lean.Expr :=
 partial def splitEffects (g : MVarId) : MetaM (List MVarId) := g.withContext do
   let t ← instantiateMVars (← g.getType)
   let some (ty, a, b) := t.eq? | return [g]
-  unless ty.isAppOf ``List || ty.isAppOf ``Prod || ty.isConstOf ``Ev do return [g]
+  unless ty.isAppOf ``List || ty.isConstOf ``Log || ty.isAppOf ``Prod || ty.isConstOf ``Ev do return [g]
   if a == b then g.assign (← mkEqRefl a); return []
   if a.isAppOfArity ``live 1 && b.isAppOfArity ``live 1 then
     let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq (a.getArg! 0) (b.getArg! 0))
@@ -1123,11 +1136,53 @@ def closeSyntactic (g : MVarId) : MetaM Bool := g.withContext do
     if a == b then g.assign (← mkEqRefl a); return true
   return false
 
+/-- A product of two unknowns. -/
+def hasProduct (e : Lean.Expr) : Bool :=
+  (e.find? fun x => x.isAppOfArity ``HMul.hMul 6 &&
+    (x.getArg! 4).hasFVar && (x.getArg! 5).hasFVar).isSome
+
+/-- An atomic condition inside a boolean term. -/
+partial def atomOf (c : Lean.Expr) : Option Lean.Expr :=
+  if c.isConstOf ``Bool.true || c.isConstOf ``Bool.false then none
+  else if c.isAppOfArity ``Bool.not 1 then atomOf (c.getArg! 0)
+  else if c.isAppOfArity ``Bool.and 2 || c.isAppOfArity ``Bool.or 2 then
+    (atomOf (c.getArg! 0)).orElse fun _ => atomOf (c.getArg! 1)
+  else if c.isAppOfArity ``BEq.beq 4 && (c.getArg! 0).isConstOf ``Bool then
+    (atomOf (c.getArg! 2)).orElse fun _ => atomOf (c.getArg! 3)
+  else some c
+
+/-- Is there one in the context? -/
+def contextHasProduct : TacticM Bool := withMainContext do
+  (← getLCtx).anyM fun d => return !d.isImplementationDetail && hasProduct (← instantiateMVars d.type)
+
+/-- A condition that the condition `a` is computed from: a named flag is
+    traced to its definition, and a test of a value `bif c then … else …` to
+    `c`. -/
+def baseAtom (a : Lean.Expr) : TacticM Lean.Expr := withMainContext do
+  let mut defs : Std.HashMap Lean.Expr Lean.Expr := {}
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? then
+      if rhs.isFVar && !lhs.isFVar then defs := defs.insert rhs lhs
+  let mut cur := a
+  for _ in [0:64] do
+    let next := if cur.isFVar then (defs.get? cur).bind atomOf
+      else if cur.isApp then cur.getAppArgs.findSome? fun x => do
+        let l ← defs.get? x
+        guard (l.isAppOfArity ``cond 4)
+        atomOf (l.getArg! 1)
+      else none
+    let some n := next | return cur
+    cur := n
+  return cur
+
 /-- The flag to split on next, if the two sides call a function under
     different conditions (a loop replaced by its formula in some range, or
     unrolled): calls can only be compared where both happen. With `sure`,
-    only if some call has no partner with a provably equal flag. -/
-def splitFlag? (sure : Bool) : TacticM (Option FVarId) := do
+    only if some call has no partner with a provably equal flag. With `slow`,
+    any call's: on each path the values are easier to compare (no product
+    under a condition). -/
+def splitFlag? (sure : Bool) (slow : Bool := false) : TacticM (Option Lean.Expr) := do
   let calls ← withMainContext do
     let mut calls : Array (Lean.Expr × Lean.Expr) := #[]
     for d in ← getLCtx do
@@ -1138,10 +1193,10 @@ def splitFlag? (sure : Bool) : TacticM (Option FVarId) := do
             let h := (lhs.getArg! 1).getArg! 2
             unless h.isConstOf ``Bool.true do calls := calls.push (lhs.appFn!, h)
     return calls
-  if calls.size < 2 || calls.size > 12 then return none
+  if (calls.size < 2 && !slow) || calls.size > 12 then return none
   for i in [0:calls.size] do
     let (f, h) := calls[i]!
-    let mut other : Option FVarId := if h.isFVar then some h.fvarId! else none
+    let mut other := atomOf h
     let mut alone := true
     for k in [0:calls.size] do
       let (g, h') := calls[k]!
@@ -1149,18 +1204,26 @@ def splitFlag? (sure : Bool) : TacticM (Option FVarId) := do
       if h == h' then
         alone := false
       else
-        if other.isNone && h'.isFVar then other := some h'.fvarId!
+        if other.isNone then other := atomOf h'
         if sure && alone then
           if (← proveValEq h h' 3).isSome then alone := false
-    if alone && other.isSome then return other
+    if let (true, some a) := (alone, other) then
+      return some (← if slow then baseAtom a else pure a)
+  if slow then
+    for (_, h) in calls do
+      if let some a := atomOf h then return some (← baseAtom a)
   return none
+
+/-- `matches c` (`matches c..c`) says what the value is. -/
+theorem pin_p (c x : Val) : (BitVec.sle c x && BitVec.sle x c) = (x == c) := by bv_decide
+
 
 theorem beq_true_p (b : Bool) : (b == true) = b := by cases b <;> rfl
 theorem beq_false_p (b : Bool) : (b == false) = !b := by cases b <;> rfl
 
 /-- After a split: the conditions that hold on this path decide the `bif`s
     on them, so what the two sides computed here looks alike again. -/
-def propagate : TacticM Unit := do
+def propagateOnce : TacticM Unit := do
   let isFact := fun (t : Lean.Expr) => match t.eq? with
     | some (_, _, b) => b.isConstOf ``Bool.true || b.isConstOf ``Bool.false
     | none => false
@@ -1175,11 +1238,13 @@ def propagate : TacticM Unit := do
       else if t.eq?.isSome then os := os.push d.fvarId
     return (fs, os)
   let bools := #[``beq_true_p, ``beq_false_p, ``Bool.not_not, ``true_and_p, ``and_true_p, ``false_and_p,
-    ``and_false_p, ``not_true_p, ``not_false_p, ``cond_true_p, ``cond_false_p, ``cond_self_p]
+    ``and_false_p, ``not_true_p, ``not_false_p, ``cond_true_p, ``cond_false_p, ``cond_self_p, ``pin_p, ``beq_self_eq_true,
+    ``true_or_p, ``or_true_p, ``false_or_p, ``or_false_p]
+  let procs := #[``mulLitP, ``BitVec.reduceSLE, ``BitVec.reduceSLT, ``BitVec.reduceBEq, ``BitVec.reduceOfNat, ``BitVec.reduceOfInt]
   let (fs, os) ← props
-  simpWith (bools ++ #[``Bool.not_eq_true', ``Bool.not_eq_false', ``Bool.and_eq_true]) #[] #[] fs
+  simpWith (bools ++ #[``Bool.not_eq_true', ``Bool.not_eq_false', ``Bool.and_eq_true]) procs #[] fs
   if (← getGoals).isEmpty then return
-  simpWith bools #[] #[] os
+  simpWith bools procs #[] os
   if (← getGoals).isEmpty then return
   -- `a = true ∧ b = true` → two facts.
   for _ in [0:64] do
@@ -1192,22 +1257,46 @@ def propagate : TacticM Unit := do
     let #[c] ← g.cases h | break
     replaceMainGoal [c.mvarId]
   let (fs, os) ← props
-  withMainContext <| simpWith bools #[] fs os
+  withMainContext <| simpWith bools procs fs os
   if (← getGoals).isEmpty then return
   substTrivial
   mergeDefs
 
+/-- … until that tells nothing new (a decided condition fixes a value,
+    which decides the next one). -/
+def propagate : TacticM Unit := do
+  for _ in [0:40] do
+    if (← getGoals).isEmpty then return
+    let before : UInt64 ← withMainContext do (← getLCtx).foldlM (fun n d => return mixHash n (← instantiateMVars d.type).hash) (7 : UInt64)
+    propagateOnce
+    if (← getGoals).isEmpty then return
+    let after : UInt64 ← withMainContext do (← getLCtx).foldlM (fun n d => return mixHash n (← instantiateMVars d.type).hash) (7 : UInt64)
+    if after == before then return
+
 /-- Merge calls, splitting on such flags (at most `n` deep). -/
 partial def mergeCalls (n : Nat) : TacticM Unit := do
-  let first ← if n == 0 then pure none else splitFlag? true
+  let hard ← contextHasProduct
+  let first ← if n == 0 then pure none
+    else if hard then splitFlag? false true else splitFlag? true
+  let slow ← IO.mkRef false
   if first.isNone then
-    oracleCongrDefs 10
+    oracleCongrDefs 10 slow
     oracleCongr 10
     mergeGoalVals 10
   if n == 0 then return
-  let some h ← (if first.isSome then pure first else splitFlag? false) | return
-  dbgLog "finish: case split on a call's guard"
-  let gs := (← (← getMainGoal).cases h).map (·.mvarId)
+  let some c ← (if first.isSome then pure first else do splitFlag? false ((← slow.get) || hard)) | return
+  if (← IO.getEnv "MCF_DEBUG_LOG").isSome then
+    dbgLog s!"finish: case split on {← withMainContext (ppExpr c)}, defined by {← withMainContext do
+      let mut out := #[]
+      for d in ← getLCtx do
+        if let some (_, l, r) := (← instantiateMVars d.type).eq? then
+          if r == c || (r.isFVar && c.containsFVar r.fvarId!) then out := out.push f!"{← ppExpr l} = {← ppExpr r}"
+      return out}"
+  let gs ← withMainContext do
+    if c.isFVar then return ((← (← getMainGoal).cases c.fvarId!).map (·.mvarId)).toList
+    let stx ← Term.exprToSyntax c
+    evalTactic (← `(tactic| cases hq : $stx))
+    getGoals
   let mut out := #[]
   for g in gs do
     -- A combination of paths that cannot happen?
@@ -1367,7 +1456,7 @@ elab "mc_finish" : tactic => do
   if (← getGoals).isEmpty then return
   dbgLog "finish: reads unfolded"
   -- 1b. Merge oracle calls on provably equal states (named results first).
-  mergeCalls 6
+  mergeCalls (if ← contextHasProduct then 10 else 6)
   dbgLog "finish: oracleCongr done"
   let mut out := #[]
   for g in ← getGoals do

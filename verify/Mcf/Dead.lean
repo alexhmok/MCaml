@@ -110,11 +110,12 @@ def wrapC (n nl : Nat) (P : Plan) (O : Oracle) (J : Junk) : Oracle :=
   fun h s => demand (allHold (norm n nl s) (P.con h).pre)
     (blend n (P.dead (P.con h).fn).2 (O (P.con h).fn (dull (P.dead (P.con h).fn).1 s)) (J h s))
 
-/-- `W`, with calls of `u` unrolled `k` times. -/
+/-- `W`, with calls of `u` unrolled `k` times. (A call that is gated off,
+    `halted` on entry, runs nothing: its result is dropped anyway.) -/
 def unf (n nl : Nat) (E : String → Cmds) (u : String) : Nat → Oracle → Oracle
   | 0, W => W
   | k + 1, W => fun g s =>
-      bif u == g then tidy n (runList (unf n nl E u k W) true (E g) (norm n nl s)) else W g s
+      bif u == g then tidy n (runList (unf n nl E u k W) (!s.halted) (E g) (norm n nl s)) else W g s
 
 /-- For termination: calls of `g` end if entered with `pre` and a smaller
     `rank` (unsigned) than `v`; no other call does. -/
@@ -851,7 +852,7 @@ theorem unf_up {d : Nat} {W : Oracle} (hW : NoFail W) (h : Ref RE (oracleN n nl 
   | zero => exact h
   | succ k ih =>
     intro g s hs a b
-    simp only [unf] at b ⊢
+    simp only [unf, hs, Bool.not_false] at b ⊢
     cases hu : u == g with
     | false => rw [hu] at b; exact h g s hs a b
     | true =>
@@ -970,7 +971,7 @@ theorem unf_down {W : Oracle} (hW : NoFail W) (h : Cov RM (oracleN n nl hid E1) 
   | zero => exact h
   | succ k ih =>
     intro g s hs a
-    simp only [unf] at a ⊢
+    simp only [unf, hs, Bool.not_false] at a ⊢
     cases hu : u == g with
     | false => rw [hu] at a; exact h g s hs a
     | true =>

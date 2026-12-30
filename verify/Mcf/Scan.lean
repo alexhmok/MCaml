@@ -164,8 +164,12 @@ partial def walkCmd (clob : String → List Nat) (ctx : List Atom) : Cmd → M (
       return fire
   | .ret _ => do noteExit; return ctx
   | .retRun c | .retCall c => do
+      let s ← get
       let r ← walkCmd clob ctx c
       noteExit
+      -- What follows runs only if this did not: nothing `c` did has happened
+      -- there. (`Mcf.step`: `return run` halts whatever `c` does.)
+      modify ({ · with always := s.always, facts := s.facts, ver := s.ver, sver := s.sver })
       return r
   | .call _ _ binds body => do
       for (h, a) in binds do read true ctx a; write ctx h

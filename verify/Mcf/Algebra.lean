@@ -8,28 +8,10 @@ solver) or impossible (`bv_decide`). -/
 namespace Mcf
 open Lean Meta Elab Tactic
 
-/-- `matches c` (`matches c..c`) says what the value is. -/
-theorem pin_p (c x : Val) : (BitVec.sle c x && BitVec.sle x c) = (x == c) := by bv_decide
-
 /-- Use the entry condition: values it fixes become literals. -/
 macro "mc_pin " h:ident : tactic => `(tactic|
   (try simp only [pin_p, beq_true_p, beq_false_p, Bool.and_eq_true, beq_iff_eq] at $h:ident
    try simp only [$h:ident]))
-
-/-- A product of two unknowns. -/
-def hasProduct (e : Lean.Expr) : Bool :=
-  (e.find? fun x => x.isAppOfArity ``HMul.hMul 6 &&
-    (x.getArg! 4).hasFVar && (x.getArg! 5).hasFVar).isSome
-
-/-- An atomic condition inside a boolean term. -/
-partial def atomOf (c : Lean.Expr) : Option Lean.Expr :=
-  if c.isConstOf ``Bool.true || c.isConstOf ``Bool.false then none
-  else if c.isAppOfArity ``Bool.not 1 then atomOf (c.getArg! 0)
-  else if c.isAppOfArity ``Bool.and 2 || c.isAppOfArity ``Bool.or 2 then
-    (atomOf (c.getArg! 0)).orElse fun _ => atomOf (c.getArg! 1)
-  else if c.isAppOfArity ``BEq.beq 4 && (c.getArg! 0).isConstOf ``Bool then
-    (atomOf (c.getArg! 2)).orElse fun _ => atomOf (c.getArg! 3)
-  else some c
 
 /-- The innermost undecided condition of a `bif` in `e`. -/
 partial def nextSplit (e : Lean.Expr) : Option Lean.Expr := Id.run do
