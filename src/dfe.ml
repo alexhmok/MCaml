@@ -17,7 +17,7 @@
       closure shapes [apply] dispatches to.
 
    2. [sweep_files], over the final flat file list (after tick_split,
-      tick_guard and dedupe, before Layout nesting): a file is kept
+      checkpoints and dedupe, before Layout nesting): a file is kept
       iff it is a root (entry, __globals_init) or some kept file names
       it in a `function mcaml:NAME` token (plain, `with storage`,
       `return run`, `schedule`). This is the authority on files: it
@@ -54,7 +54,7 @@ let is_name_char c =
   || (c >= '0' && c <= '9') || c = '_'
 
 (* Every NAME in a `function mcaml:NAME` token of [cmd]. A macro target
-   (`function mcaml:$(k)`, MCAML_YIELD_UNWIND's resume dispatcher) names
+   (`function mcaml:$(k)`, the scheduler's resume dispatcher) names
    no file statically and is skipped. *)
 let refs_of_cmd (cmd : string) : string list =
   let ln = String.length needle in

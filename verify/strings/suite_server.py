@@ -157,7 +157,7 @@ def main():
                 for name, text in want.items():
                     check(f"{build}, {name}", "\n".join(r.run(name)) + "\n", text)
                     check(f"{build}, {name}, left", r.left(), (0, 0))
-            for name, src, entry, chat, ret, _ in own.PROGRAMS:
+            for name, src, entry, chat, ret in own.PROGRAMS:
                 with tempfile.TemporaryDirectory(prefix="mcstr_") as out:
                     path = os.path.join(out, "p.mcaml")
                     with open(path, "w", encoding="utf-8") as f:
@@ -169,8 +169,7 @@ def main():
                         what = f"{build}, {name}, run {again}"
                         check(what, r.run(entry), chat)
                         check(what + ", left", r.left(), (0, 0))
-                        if ret is not None:
-                            check(what + ", $ret", r.score("$ret"), ret)
+                        check(what + ", $ret", r.score("$ret"), ret)
             print(f"{build}: done", flush=True)
     finally:
         r.close()

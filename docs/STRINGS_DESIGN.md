@@ -12,7 +12,7 @@ and with `--server --mc-version V` on a server, comparing results with Python an
 Seeds 5, 6 and 7 on 26.3 and on 1.21.11: 8285 operations on each, none wrong, no difference between sim and server (in 689 of
 them the scratch storage was too long to read back, so only results, scores and chat were compared).
 Compiled programs: `scripts/tests/test_strings.mcaml`, whose expected output is OCaml's, and the programs of
-`tools/test_strings.py`, under 16 builds in the sim (canary) and four on a server (`verify/strings/suite_server.py`).
+`tools/test_strings.py`, under 15 builds in the sim (canary) and four on a server (`verify/strings/suite_server.py`).
 
 ## 1. Decisions
 
@@ -188,7 +188,7 @@ numbers has one shape file per sequence of constants, shared by all sites. Scrat
 | Typing | The operand type of a comparison is written into the node itself (`Annot (a, TVar r)`), which survives typing twice; `erase.ml` reads it. Chars become ints there. |
 | `str_op.ml` | The one operation type of kexpr and CFG (`KString`, `IString`), constant folding, joining neighbours (`"a" ^ s ^ "b"` is one join), the literal table. |
 | `string_gen.ml` | Operation → commands of `String_rt`, after register allocation; the price through `Cost.string_cost`. |
-| `assertion.ml` | `__assert<N>` for failures, only those used. With `MCAML_YIELD_UNWIND=0` a failure leaves the function it is in, as `assert` does there. |
+| `assertion.ml` | `__assert<N>` for failures, only those used. |
 | Regions | A string result is copied (`__str_keep`); `region_check.ml` rejects stores into outer refs and arrays. |
 | End of a public entry | The flush, if any text in the program may wait for its newline, and `__str_reset`. |
 | Load | `__globals_init` begins with `__strings_init`, so the packager and every tool load a string program like any other. |

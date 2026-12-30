@@ -668,7 +668,7 @@ let run (table : (string, cfg_func) Hashtbl.t) : unit =
    [Loop_detect], not two separate mechanisms: any block in the union
    of every [loop.body] is hot. No need to special-case
    [main.ml]'s own [has_self_tail] here (that check exists for a
-   different purpose — tick_guard's own per-iteration budget slot). *)
+   different purpose — the scheduler's checkpoints). *)
 let check_hot_loop (cfg : cfg_func) : unit =
   let has_any_apply =
     Array.exists (fun (b : block) ->

@@ -26,7 +26,7 @@
    unoptimized-baseline mode for measuring how much the optimizer
    saves. O0 covers optimization passes ONLY: monomorphize (required
    for array-param programs to compile at all), tick_split and
-   tick_guard (server-protection mechanisms, not optimizations) run
+   the scheduler (server-protection mechanisms, not optimizations) run
    regardless and keep their own independent flags. The helper lives
    here because cfg.ml is the one module every pass already depends
    on; it is not otherwise CFG-related. *)
@@ -363,7 +363,6 @@ let param_index (v : vreg) : int option =
    calling convention.
      - $ret         return slot, written by every function on exit
      - $arr_result  macro-getter scratch slot
-     - $tick_iters  tick_guard's per-tick loop budget counter
      - $ref_*       user refs + strength-reduction carriers; SR's
                     preheader temps live outside the blocks regalloc
                     walks, so the whole prefix must stay identity-mapped
@@ -374,10 +373,10 @@ let param_index (v : vreg) : int option =
        digit check) — its clones must never rename anything that even
        looks like a parameter carrier.
      - inline.ml *does* rewrite param_N (to the caller's argument) and
-       only pins $ret/$arr_result/$tick_iters/$ref_*; see
+       only pins $ret/$arr_result/$ref_*; see
        [Inline.make_rewriter]. *)
 let is_reserved (n : vreg) : bool =
-  n = "$ret" || n = "$arr_result" || n = "$tick_iters" ||
+  n = "$ret" || n = "$arr_result" ||
   String.starts_with ~prefix:"$ref_" n ||
   param_index n <> None
 
@@ -385,7 +384,7 @@ let is_reserved (n : vreg) : bool =
    predecessor. This is load-bearing, not cosmetic: after full unrolling,
    unroll.ml leaves the original body block in [cfg.blocks] with a stale
    self-[TTail] terminator and empty [preds]. Any pass that scans
-   terminators (codegen emission, main.ml's has_self_tail → tick_guard,
+   terminators (codegen emission, main.ml's has_self_tail → checkpoints,
    cost estimation) MUST filter through this predicate, or the stale
    TTail is mistaken for a live self-loop. *)
 let block_is_reachable (cfg : cfg_func) (b : block) : bool =

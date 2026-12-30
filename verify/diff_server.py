@@ -26,15 +26,14 @@ server and compare with sim.py and the Lean model.
       --zip packs a .zip instead of a folder. --env compiles the suites
       with these variables into a temporary folder instead of taking
       BUILD_ROOT (e.g. MCAML_NESTED_FILES=1 MCAML_TICK_COMMANDS=2000
-      forces pauses); $ret must then also equal a default build's, unless
-      the build uses the legacy yields. The function paths that ran are
+      forces pauses); $ret must then also equal a default build's. The function paths that ran are
       summarized by shape.
       MCVERIFY_PACKER=<path> tests another packer script (e.g. an old one).
 
   diff_server.py ticks BUILD_DIR --start FN --until SLOT=VAL
                  [--init FN ...] [--set SLOT=VAL ...] [--expect SLOT=VAL ...]
       Run FN, then let the REAL tick scheduler run (20 TPS) until SLOT holds
-      VAL: `schedule … 1t` continuations and tick_guard yields execute as in
+      VAL: `schedule … 1t` continuations and the scheduler's resumes execute as in
       a world. Reports the exact tick count (game time). sim.py has no
       scheduler (its checkers re-enter the loop by hand), so this is the
       only end-to-end test of cross-tick behaviour.
@@ -89,7 +88,7 @@ EDGE = [0, 1, -1, 2, -2, 3, 7, 10, 100, 255, 256, 65536,
 SAY_RE = re.compile(r"\[Not Secure\] \[[^\]]+\] (.*)$|\[Rcon\] (.*)$")
 
 
-# Slots holding a game-time reading (MCAML_YIELD_UNWIND's budget clock):
+# Slots holding a game-time reading (the scheduler's budget clock):
 # the server's real game time vs sim.py's one-tick-per-top-level-run
 # model, so they differ by construction and are not compared.
 CLOCK_SLOTS = {"$budget_now", "$budget_tick"}
@@ -393,7 +392,7 @@ MAX_ROUNDS = 3000
 
 def run_out(w, files, max_rounds=MAX_ROUNDS):
     """Run what a sim run left scheduled for the next tick (a pause's
-    resume, legacy yields and split chunks), round by round. Returns the
+    resume), round by round. Returns the
     number of ticks, None if there are more than max_rounds. Longer delays are a cmd!'s animation: left alone."""
     soon = set(re.findall(r"schedule function mcaml:(\S+) 1t\b",
                           "\n".join(files.values())))
@@ -506,11 +505,7 @@ def mode_packed(a, g):
     with tempfile.TemporaryDirectory(prefix="mcaml_packed_") as td:
         root, ref = os.path.join(td, "build"), os.path.join(td, "default")
         compile_suites(root, env)
-        # A legacy yield leaves its caller's $ret meaningless.
-        if env.get("MCAML_YIELD_UNWIND") == "0":
-            ref = None
-        else:
-            compile_suites(ref, {})
+        compile_suites(ref, {})
         return packed_run(a, g, root, ref)
 
 
@@ -924,7 +919,7 @@ def gametime(g) -> int:
 
 def mode_ticks(a, g):
     """Run an entry, then let the REAL tick scheduler run (unfrozen, 20 TPS)
-    until SLOT=VAL; scheduled continuations (`schedule … 1t`) and tick_guard
+    until SLOT=VAL; scheduled continuations (`schedule … 1t`) and
     yields execute exactly as in a world."""
     d = os.path.abspath(a.build_dir)
     files = g.install(d)

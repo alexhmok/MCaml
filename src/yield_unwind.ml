@@ -1,19 +1,17 @@
-(* yield_unwind.ml — the tick scheduler (default; MCAML_YIELD_UNWIND=0
-   keeps the legacy tick_guard): budget checkpoints that may pause at ANY call depth, by unwinding the whole
-   Minecraft call stack and resuming it on a later tick.
+(* yield_unwind.ml — the tick scheduler: budget checkpoints that may
+   pause at ANY call depth, by unwinding the whole Minecraft call stack
+   and resuming it on a later tick.
 
-   The problem. A tick_guard yield (`schedule <loop> 1t`, return) leaves
+   The problem. A plain yield (`schedule <loop> 1t`, return) leaves
    only the loop's own function: Minecraft resumes the immediate caller
-   at once, which then runs on with a partial result (the README's
-   "calling a long-running loop from a wrapper" hazard, PRODUCTION_PLAN
-   2b). And each loop's budget is its own, so nested loops can still run
-   past the per-tick budget in one chain: the cost model charges a call
+   at once, which then runs on with a partial result (PRODUCTION_PLAN
+   2b). And with a budget per loop, nested loops can still run past the per-tick budget in one chain: the cost model charges a call
    as a few commands whatever the callee loops.
 
    The mechanism, post-codegen at FILE level (after tick_split and
    dedupe, before Layout):
 
-   1. Checkpoints replace tick_guard at the same loop entries. One global
+   1. Checkpoints sit at every loop entry (and more: see below). One global
       [$budget] counts down: every iteration subtracts its own cost
       (body + 2), and at [..0] the slow path [__budget_out] decides:
       a new game tick (or a budget reset by a finished entry point)
@@ -74,10 +72,6 @@
    Limits: a scheduled resume runs as the server, so code using
    `@s`/`~` from a `cmd!` loses its executor across a pause; one task at
    a time ([U]/[R] are global). *)
-
-(* On by default; MCAML_YIELD_UNWIND=0 keeps the legacy tick_guard (a
-   per-loop counter whose yield returns one level) for A/B. *)
-let enabled () = Sys.getenv_opt "MCAML_YIELD_UNWIND" <> Some "0"
 
 let starts_with ~prefix s =
   let lp = String.length prefix in
@@ -153,7 +147,7 @@ let release_cmds =
    the busy guard then refuses), and that write must not reach the
    paused loop. *)
 let runtime_files ~nparams =
-  let n = Tick_guard.tick_commands () in
+  let n = Tick_budget.tick_commands () in
   let refill_lines =
     [ Printf.sprintf "scoreboard players operation %s vars = %s vars"
         budget_tick budget_now;
@@ -283,15 +277,15 @@ let busy_guard =
   Printf.sprintf "execute if score %s vars matches 1 run return run function \
                   mcaml:%s" busy busy_file
 
-(* ---- 1. checkpoints (replace Tick_guard.run) ---- *)
+(* ---- 1. checkpoints ---- *)
 
 let checkpoint_prefix = Printf.sprintf "scoreboard players remove %s vars " budget
 
 (* Commands one iteration of a loop with this body costs. *)
 let iter_cost ~body_cost =
-  match Tick_guard.legacy_iter_limit_override () with
-  | Some l -> max 1 (Tick_guard.tick_commands () / l)
-  | None -> max 1 (body_cost + Tick_guard.guard_overhead)
+  match Tick_budget.iter_limit_override () with
+  | Some l -> max 1 (Tick_budget.tick_commands () / l)
+  | None -> max 1 (body_cost + Tick_budget.checkpoint_overhead)
 
 (* Step 6 knobs. A loop whose iteration costs at most [tight_iter] is
    chained through K copies of itself so its checkpoint runs once per K
@@ -308,7 +302,7 @@ let max_k () =
 
 let tight_iter = 64
 
-let unit_cap () = max 1 (Tick_guard.tick_commands () / 20)
+let unit_cap () = max 1 (Tick_budget.tick_commands () / 20)
 
 (* The slow path lets a unit run without paying in two cases: a new
    tick's refill overwrites $budget (the asking unit's charge included),
@@ -331,7 +325,7 @@ let charged_file target = target ^ "__b0"
 let charged_files ~target ~cost =
   if cost <= unit_cap () then []
   else
-    let spent = Tick_guard.tick_commands () - head_start () - cost - 1 in
+    let spent = Tick_budget.tick_commands () - head_start () - cost - 1 in
     [ (charged_file target,
        [ "execute if function mcaml:__budget_out run return 1";
          Printf.sprintf "execute if score %s vars matches ..%d run return 1"
@@ -529,13 +523,13 @@ let static_loops_disabled () =
 let checkpoints ?(static_trips : (string * int) list = [])
     ~(guarded : (string * int) list)
     (files : (string * string list) list) : (string * string list) list =
-  if Tick_guard.disabled () then files
+  if Tick_budget.disabled () then files
   else
-    let legacy = Tick_guard.legacy_iter_limit_override () <> None in
+    let fixed_price = Tick_budget.iter_limit_override () <> None in
     let tbl = Hashtbl.create 256 in
     List.iter (fun (n, c) -> Hashtbl.replace tbl n c) files;
     let heads = cut_heads files in
-    let target_of f = Tick_guard.entry_file_name files f in
+    let target_of f = Tick_budget.entry_file_name files f in
     let all_entries = List.map (fun (f, _) -> target_of f) guarded in
     let ck_cost =
       List.fold_left (fun a l -> a + cmd_cost l) 0
@@ -567,7 +561,7 @@ let checkpoints ?(static_trips : (string * int) list = [])
        such loop): that unit's price then includes the whole loop.
        Iterated to a fixed point for nested constant loops. *)
     let skip = Hashtbl.create 16 in
-    if not (static_loops_disabled ()) && not legacy then begin
+    if not (static_loops_disabled ()) && not fixed_price then begin
       let changed = ref true in
       while !changed do
         changed := false;
@@ -627,11 +621,11 @@ let checkpoints ?(static_trips : (string * int) list = [])
     let copies = ref [] in
     let files, ys =
       List.fold_left (fun (acc, ys) (fname, body_cost) ->
-        let target = Tick_guard.entry_file_name acc fname in
+        let target = Tick_budget.entry_file_name acc fname in
         if Hashtbl.mem skip target then (acc, ys)
         else begin
           let iter =
-            if legacy then iter_cost ~body_cost
+            if fixed_price then iter_cost ~body_cost
             else max (iter_cost ~body_cost) (file_price target)
           in
           (* Step 6: K chained copies for a tight loop. *)
@@ -642,7 +636,7 @@ let checkpoints ?(static_trips : (string * int) list = [])
               (try List.assoc target acc with Not_found -> [])
           in
           let k =
-            if legacy || not self_loop || Hashtbl.mem heads target
+            if fixed_price || not self_loop || Hashtbl.mem heads target
                || iter > tight_iter then 1
             else max 1 (min (max_k ()) (unit_cap () / iter))
           in

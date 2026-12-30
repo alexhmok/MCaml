@@ -38,64 +38,61 @@ CONFIGS = {
     "cuts 40": {"MCAML_TICK_COMMANDS": "400", "MCAML_TICK_BUDGET": "40"},
     "no windows": {"MCAML_NO_CALL_WINDOWS": "1"},
     "no inline2": {"MCAML_NO_INLINE2": "1", "MCAML_NO_CALL_WINDOWS": "1"},
-    "legacy": {"MCAML_YIELD_UNWIND": "0"},
 }
 
-# (name, source, entry, chat, $ret or None, stops). `stops`: the run ends in
-# a failure. With MCAML_YIELD_UNWIND=0 a failure only leaves the function it
-# is in, as `assert` does, so there only the first messages are compared.
+# (name, source, entry, chat, $ret or None if the run ends in a failure)
 PROGRAMS = [
     ("flush", """let f () =
   print_string "held "; flush stdout;
   print_string "back"; print_int 1; print_newline ();
   Printf.printf "a%!b%!\\n%!"
-""", "f", ["held ", "back1", "a", "b", ""], 0, False),
+""", "f", ["held ", "back1", "a", "b", ""], 0),
     ("open line at the end", """let g () = print_string "x"; print_int 5
 let f () = g (); print_char '!'
-""", "f", ["x5!"], 0, False),
+""", "f", ["x5!"], 0),
     ("load", """let r () = String.concat "-" ["a"; "b"]
 let () = print_endline "hi"
 let () = print_string (r ()); print_string (string_of_int 3)
 let f () = String.length (r ())
-""", "f", [], 3, False),
+""", "f", [], 3),
     ("get", """let at s i = s.[i]
 let f () =
   print_string "open ";
   let c = at "abc" 3 in
   print_char c; 7
 """, "f", ["open ", "[MCaml] p.mcaml:1: position 3 is outside the string (length 3)"],
-     None, True),
+     None),
     ("get negative", """let at (s : string) i = s.[i]
 let f () = Char.code (at ("ab" ^ "c") (-1))
 """, "f", ["[MCaml] p.mcaml:1: position -1 is outside the string (length 3)"],
-     None, True),
+     None),
     ("get constant", """let f () =
   let c = ""
     .[0] in
   Char.code c
 """, "f", ["[MCaml] p.mcaml:3: position 0 is outside the string (length 0)"],
-     None, True),
+     None),
     ("sub", """let cut s i n = String.sub s i n
 let f () = print_endline (cut "hello" 1 3); print_endline (cut "hello" 3 3)
 """, "f", ["ell", "[MCaml] p.mcaml:1: String.sub: positions 3 to 6 are not in "
-           "the string (length 5)"], None, True),
+           "the string (length 5)"], None),
     ("sub negative", """let cut s i n = String.sub s i n
 let f () = print_endline (cut "hello" 5 0); print_endline (cut "hello" 2 (-1))
 """, "f", ["", "[MCaml] p.mcaml:1: String.sub: positions 2 to 1 are not in "
-           "the string (length 5)"], None, True),
+           "the string (length 5)"], None),
     ("make", """let m n = String.make n 'x'
 let f () = print_endline (m 3); print_endline (m (-2))
-""", "f", ["xxx", "[MCaml] p.mcaml:1: String.make: bad length -2"], None, True),
+""", "f", ["xxx", "[MCaml] p.mcaml:1: String.make: bad length -2"], None),
     ("chr", """let c n = Char.chr n
 let f () = Printf.printf "%c\\n" (c 65); Printf.printf "%c\\n" (c 256)
-""", "f", ["A", "[MCaml] p.mcaml:1: Char.chr: 256 is not in 0..255"], None, True),
+""", "f", ["A", "[MCaml] p.mcaml:1: Char.chr: 256 is not in 0..255"], None),
     ("assert after output", """let check n = assert (n < 2)
 let f () = print_string "n = "; print_int 2; check 2; print_endline "no"
-""", "f", ["n = 2", "[MCaml] Assertion failed: p.mcaml:1"], None, True),
+""", "f", ["n = 2", "[MCaml] Assertion failed: p.mcaml:1"], None),
     ("fail deep", """let rec down s i = if i < 0 then 0 else Char.code s.[i] + down s (i + 1)
 let f () = let l = ["a"] in down (String.concat "" l) 0
 """, "f", ["[MCaml] p.mcaml:1: position 1 is outside the string (length 1)"],
-     None, True),
+     None),
     ("region", """let build n =
   let rec go i acc = if i = 0 then acc else go (i - 1) (acc ^ string_of_int i) in
   go n ""
@@ -107,7 +104,7 @@ let f () =
   let c = region (fun () -> (build 4).[1]) in
   let n = region (fun () -> print_string (build 3); String.length (build 10)) in
   Printf.printf " %s %s %s %c %d %s\\n" s t u c n (s ^ keep)
-""", "f", ["321 121110987654321 k1 lit 3 11 121110987654321k1"], 0, False),
+""", "f", ["321 121110987654321 k1 lit 3 11 121110987654321k1"], 0),
     ("short circuit", """let at s i c = s.[i] = c
 let skip s = let rec go i = if i < String.length s && s.[i] = ' ' then go (i + 1) else i in go 0
 let loud b = print_string "?"; b
@@ -119,7 +116,7 @@ let f () =
   let c = true || loud true in
   let d = loud false && loud true in
   Printf.printf "%d %b %b %b %b\\n" (skip s) b c d (all (fun c -> c = ' ') s)
-""", "f", ["?2 false true false true"], 0, False),
+""", "f", ["?2 false true false true"], 0),
     ("other units", """let f () =
   let s = "a\\u{1F600}\\u{20ac}" in
   let c = s.[3] in
@@ -127,7 +124,7 @@ let f () =
     (String.sub s 1 2) (String.make 2 c);
   print_int (Char.code "\\u{e9}".[0]); print_newline ()
 """, "f", ["4 \\u20actrue \\U0001f600|\\u20ac\\u20ac".encode().decode("unicode_escape"),
-           "233"], 0, False),
+           "233"], 0),
     ("heavy", """let rec sum s i acc =
   if i >= String.length s then acc else sum s (i + 1) (acc + Char.code s.[i])
 let rec join l = match l with [] -> "" | h :: t -> h ^ join t
@@ -139,13 +136,13 @@ let f () =
   Printf.printf "%d %d %d %b\\n" (String.length t) (String.length s) (sum s 0 0)
     (t = big ^ "\\\\" ^ big && compare t (t ^ "a") < 0)
 """, "f", ["40001 91 %d true" % (60 * 34 + sum(
-        ord(c) for n in range(1, 21) for c in str(n)))], 0, False),
+        ord(c) for n in range(1, 21) for c in str(n)))], 0),
     ("shadowed", """let print_int n = n + 1
 let compare a b = a * b
 let flush n = n
 type string = A | B
 let f () = let x = A in flush (compare (print_int 4) (match x with A -> 2 | B -> 3))
-""", "f", [], 10, False),
+""", "f", [], 10),
     ("not taken for commands", """let f () =
   let s = "function mcaml:g" in
   let t = "return run " ^ s in
@@ -154,7 +151,7 @@ let f () = let x = A in flush (compare (print_int 4) (match x with A -> 2 | B ->
   if t = "return run function mcaml:g" then String.length t else 0
 let g () = print_endline "g ran"
 """, "f", ["return run function mcaml:g", "$ret vars", "$(a)",
-           "schedule function mcaml:f 1t"], 27, False),
+           "schedule function mcaml:f 1t"], 27),
 ]
 
 
@@ -197,7 +194,7 @@ def suite(name):
 def programs(config):
     env, bad, paused = CONFIGS[config], [], 0
     sys.setrecursionlimit(20000)
-    for name, src, entry, chat, ret, stops in PROGRAMS:
+    for name, src, entry, chat, ret in PROGRAMS:
         out = tempfile.mkdtemp(prefix="mcstr_")
         try:
             path = os.path.join(out, "p.mcaml")
@@ -209,8 +206,7 @@ def programs(config):
                 continue
             sim.DIR = out
             w = sim.World()
-            if config != "legacy":
-                w.chain_limit = 65536
+            w.chain_limit = 65536
             if os.path.exists(os.path.join(out, "__globals_init.mcfunction")):
                 run(w, "__globals_init")
             if name == "load" and w.chat != ["hi", "a-b3"]:
@@ -220,14 +216,11 @@ def programs(config):
                 w.chat.clear()
                 paused += run(w, entry) > 0
                 got = [str(c) for c in w.chat]
-                if stops and config == "legacy":
-                    ok = got[:len(chat)] == chat
-                else:
-                    cells = len(w.storage.get("mcaml:objpool", {}).get("cells", []))
-                    ok = (got == chat and cells in (0, lits)
-                          and not w.scores.get("$busy")
-                          and not w.storage.get("mcaml:out", {}).get("line")
-                          and (ret is None or w.scores.get("$ret") == ret))
+                cells = len(w.storage.get("mcaml:objpool", {}).get("cells", []))
+                ok = (got == chat and cells in (0, lits)
+                      and not w.scores.get("$busy")
+                      and not w.storage.get("mcaml:out", {}).get("line")
+                      and w.scores.get("$ret") == ret)
                 if not ok or w.chain_aborts:
                     bad.append(f"{config}, {name}, run {again}: chat {got}, "
                                f"$ret {w.scores.get('$ret')}")

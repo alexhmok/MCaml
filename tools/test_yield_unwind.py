@@ -12,7 +12,7 @@ replaying `schedule … 1t` as later ticks (the real scheduler runs
     unwind + resume rather than a synchronous finish;
   * no tick ran more than MAX_TICK_FACTOR x the budget (the bound is
     the budget times the cost model's underestimate of vanilla's chain
-    cost, ~1.6-1.8x today; tick_guard has no bound for nested loops);
+    cost, ~1.6-1.8x today);
   * every resume record was consumed (mcaml:sched U and R empty) and
     the save/restore frame stack is balanced (mcaml:stk frames empty).
 
@@ -222,7 +222,7 @@ def check_build(work, split, fails):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("MCAML_LOOP_ITER_LIMIT", "MCAML_NO_TICK",
                                 "MCAML_TICK_BUDGET"))}
-    env.update(MCAML_YIELD_UNWIND="1", MCAML_TICK_COMMANDS=str(BUDGET))
+    env.update(MCAML_TICK_COMMANDS=str(BUDGET))
     if split:
         env["MCAML_TICK_BUDGET"] = str(split)
     r = subprocess.run([os.path.join(REPO, "mcaml"),
@@ -266,7 +266,6 @@ def chain_limit_case(fails):
     base = {k: v for k, v in os.environ.items()
             if not k.startswith(("MCAML_LOOP_ITER_LIMIT", "MCAML_NO_TICK",
                                  "MCAML_TICK_", "MCAML_CHAIN_LIMIT"))}
-    base["MCAML_YIELD_UNWIND"] = "1"
 
     def build(args, env):
         with tempfile.TemporaryDirectory(prefix="mcaml_yu_") as d:

@@ -11,10 +11,7 @@
    run cannot be taken for one that returned something.
 
    A string operation that fails (a position outside the string, ..) does
-   the same, with a message of its own (String_rt.failure_body).
-
-   MCAML_YIELD_UNWIND=0 has no unwinding: the message is printed and only
-   the function holding the assertion returns. *)
+   the same, with a message of its own (String_rt.failure_body). *)
 
 let absurd = "__absurd"
 
@@ -52,10 +49,7 @@ let json_escape s =
   Buffer.contents b
 
 let files ~heap ~held ~used =
-  let unwinds = Yield_unwind.enabled () in
-  let stop =
-    [ if unwinds then "return run function mcaml:" ^ Yield_unwind.fail_file
-      else "return 0" ] in
+  let stop = [ "return run function mcaml:" ^ Yield_unwind.fail_file ] in
   let site n (kind, (l : Srcloc.t)) =
     let where =
       Printf.sprintf "%s:%d" (Filename.basename l.Srcloc.file) l.Srcloc.line in
@@ -71,4 +65,4 @@ let files ~heap ~held ~used =
   List.concat (List.mapi (fun n (kind, l) ->
     if kind = Assert || used (Printf.sprintf "%s%d" prefix n)
     then [ site n (kind, l) ] else []) (List.rev !sites))
-  @ if unwinds then Yield_unwind.abort_files ~heap else []
+  @ Yield_unwind.abort_files ~heap

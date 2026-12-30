@@ -8,7 +8,7 @@
    partial_app + include splicing landed in main.ml without a tracer
    update).
 
-   SCOPE: traces through Tick_guard.run. main.ml's driver-level file
+   SCOPE: traces through Yield_unwind.checkpoints. main.ml's driver-level file
    post-processing (globals-init/apply-dispatch synthesis, deadval
    filtering, tick-budget exit resets) is deliberately NOT mirrored —
    use ./mcaml's actual output for the final file set.
@@ -494,17 +494,17 @@ let () =
             0 cfg.Cfg.blocks
         in
         pf "[%s] has_self_tail=true, per-iteration body cost=%d \
-            -> tick_guard candidate\n" name body_cost;
+            -> checkpointed\n" name body_cost;
         guarded_funs := (name, body_cost) :: !guarded_funs
       end else
         pf "[%s] has_self_tail=false (reachable blocks only) \
-            -> no tick guard\n" name;
+            -> no loop checkpoint\n" name;
       all_files := !all_files @ files
     end
   ) fn_order;
   let guarded = List.rev !guarded_funs in
 
-  (* Phase 4: tick_split.  Phase 5: tick_guard. *)
+  (* Phase 4: tick_split.  Phase 5: the scheduler's checkpoints. *)
   Option.iter (( := ) Cost.chain_limit) (Cli.env_chain_limit ());
   let split = Tick_split.run !all_files in
   banner "PHASE 4: Tick_split.run";
@@ -513,12 +513,12 @@ let () =
   else
     print_files "PHASE 4 result" split;
 
-  let final = Tick_guard.run ~guarded split in
+  let final = Yield_unwind.checkpoints ~guarded split in
   (* NOT the final emitted set: main.ml additionally synthesizes
      __globals_init / apply / apply_dispatch_* files, filters dead
-     global _get files (deadval), and appends the $tick_iters
-     natural-exit reset + closure-cell resets to entry files. For the
+     global _get files (deadval), appends heap resets to entry files and
+     runs Yield_unwind.rewrite. For the
      true final files, compile with ./mcaml and read the output dir;
      this tool's job is the IR stages above. *)
-  print_files "PHASE 5: after Tick_guard.run (last stage traced here — \
+  print_files "PHASE 5: after Yield_unwind.checkpoints (last stage traced here — \
                see main.ml for driver-level post-processing)" final

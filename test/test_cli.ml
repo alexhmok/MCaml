@@ -98,6 +98,17 @@ let test_chain_limit () =
     (fun () -> check "env" (Some 7000) (Cli.env_chain_limit ()));
   check "empty env" None (Cli.env_chain_limit ())
 
+let test_removed_settings () =
+  let v = "MCAML_YIELD_UNWIND" in
+  Fun.protect ~finally:(fun () -> Unix.putenv v "") (fun () ->
+    Unix.putenv v "0";
+    Alcotest.(check bool) "old scheduler is an error" true
+      (match Cli.reject_removed_settings () with
+       | () -> false
+       | exception Failure _ -> true);
+    Unix.putenv v "1";
+    Cli.reject_removed_settings ())
+
 let suite =
   [ ( "cli",
       [ Alcotest.test_case "options and input" `Quick test_basic;
@@ -107,4 +118,5 @@ let suite =
         Alcotest.test_case "no entries" `Quick test_no_entries;
         Alcotest.test_case "--chain-limit" `Quick test_chain_limit;
         Alcotest.test_case "-w" `Quick test_warnings;
-        Alcotest.test_case "what a cmd! needs" `Quick test_needs_context ] ) ]
+        Alcotest.test_case "what a cmd! needs" `Quick test_needs_context;
+        Alcotest.test_case "removed settings" `Quick test_removed_settings ] ) ]

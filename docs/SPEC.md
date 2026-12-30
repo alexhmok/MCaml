@@ -35,7 +35,7 @@ If you change a rule, change its test in the same commit.
 | `EV:name` | function `t_name` of `scripts/tests/test_everyday_syntax.mcaml`, or `assertions`, `top-level statements`, `same code` (`SAME`) | `tools/sim_check_everyday_syntax.py` |
 | `GT:name` | `scripts/tests/test_generic_types.mcaml` | `tools/sim_check_generic_types.py` |
 | `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
-| `STR:name` | function `name` in `scripts/tests/test_strings.mcaml` | `tools/sim_check_strings.py`; under 16 builds, `tools/test_strings.py` |
+| `STR:name` | function `name` in `scripts/tests/test_strings.mcaml` | `tools/sim_check_strings.py`; under 15 builds, `tools/test_strings.py` |
 | `SP:name` | entry `name` of `PROGRAMS` in `tools/test_strings.py` | same |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
@@ -570,8 +570,7 @@ run are dropped; the next call starts clean. What the run changed before
 (`C:assert is unit`), but `assert false` has any type and serves as the
 "cannot happen" arm of a `match`. A true assertion costs its condition
 and one or two commands; to have none in a release, take them out: there
-is no flag that ignores them. With the legacy guard (§20.3a) only the
-function holding the assertion returns.
+is no flag that ignores them.
 
 ## 7. Integers
 
@@ -1118,7 +1117,7 @@ text. Under `MCAML_NESTED_FILES=1` helper files move into folders
 | `$ret` | return value, written on exit by every function returning a non-`unit` value; after a `unit` function it is unspecified (see D10) | every checker reads `$ret` |
 | `$r0`, `$r1`, … | register-allocated locals, one pool shared by all functions | `U:test_codegen_helpers/*` |
 | `$ref_<name>_<N>` | user refs (§9) and compiler loop carriers (`$ref_sr_…`) | `P-abi:` ref slot |
-| `$tick_iters_<f>` | per-loop tick budget counter (§20.1) | `MR` |
+| `$busy`, `$budget…` | the scheduler: 1 while a run is paused; the tick's command budget (§20.1, §20.2) | `YU`, `MR` |
 | `$arr_result`, `$arr_set_val` | scratch for macro array getters/setters | `S:t24_arr_dyn_get`, `S:t26_arr_dyn_set` |
 | `$objpool_next` | heap bump pointer | `tools/sim_check_phase_d.py`/`_e.py` (`$objpool_next = 0` after a run) |
 | `$ok`, `$sl`, `$sm`, `$sn`, `$sh`, `$sk`, `$str2` | string runtime scratch (`$str2` is the constant 2) | `verify/strings/fuzz.py` |
@@ -1201,7 +1200,8 @@ the top-level statements, §1.6; when present), to
 any call depth: every caller continues after the call it was in, with
 that call's real result. Loops, recursion (through closures too) and
 the pieces of a split function (§20.3) are the points where a run can
-pause; one run's budget covers everything it calls. `YU`, `TK`.
+pause; one run's budget covers everything it calls, and a new run starts with
+a full one. `YU`, `TK`, `MR`, `S:async_sum`, `ST:S8`.
 
 20.2. **Results of a paused run.** The `/function` command that started
 a run returns when the run first pauses. `$busy` is 1 while a run is
@@ -1221,21 +1221,16 @@ before it starts. Arm files are never cut. `TK`,
 `U:test_tick_split/"arm file never split"`, `"parent counts arm bodies"`,
 `U:test_srcloc/"tick_split ignores comments"`.
 
-20.3a. **Legacy guard.** `MCAML_YIELD_UNWIND=0` replaces all of the above
-with a per-loop iteration counter whose yield returns one level only: the
-immediate caller of a yielding loop resumes at once with a partial
-`$ret`. `S:async_sum`, `ST:S8`, `MR`, `U:test_tick_guard`.
-
 20.4. **Command-chain limit (`max_command_sequence_length`).** Vanilla aborts a chain after a fixed
 number of executed commands (65536 by default; failed `execute` guards
 count). The packager raises the limit to 10,000,000. `sim/sim.py`
 emulates the limit: `CL`. `--chain-limit N` (or `MCAML_CHAIN_LIMIT=N`;
 the flag wins) tells the compiler which limit to plan for, default 65536:
 unless set explicitly, `MCAML_TICK_COMMANDS` is 60000/65536 of it and
-`MCAML_TICK_BUDGET` 50000/65536. With the scheduler, every tick of a run
+`MCAML_TICK_BUDGET` 50000/65536. Every tick of a run
 stays under the limit (`TK`); functions of other packs called from a
 `cmd!` are not counted.
-`U:test_cli`, `U:test_tick_guard`, `U:test_tick_split`.
+`U:test_cli`, `U:test_tick_budget`, `U:test_tick_split`.
 
 ## 21. Unpinned rules
 

@@ -35,7 +35,7 @@ are honoured (reverse-continue looks for the current set), and forward
 commands continue normally from wherever a reverse command stopped.
 
 `schedule function mcaml:g 1t` is emulated: after the entry function
-returns, scheduled functions run as later ticks (tick_guard yields).
+returns, scheduled functions run as later ticks (pauses).
 
 maxCommandChainLength is emulated per top-level run (the entry, and each
 scheduled tick): --chain-limit N sets it (default: sim's, i.e. the
@@ -534,7 +534,7 @@ class Debugger:
         if marker is not None:
             p.pending = marker
         # Stop point: first command after a marker whose guards pass.
-        # A MCAML_YIELD_UNWIND chain handoff (`return run function
+        # A scheduler chain handoff (`return run function
         # mcaml:F__sN`) is plumbing, not the marked line's code.
         sp = (p.pending is not None and not _HANDOFF.match(line)
               and guards_pass(world, line))

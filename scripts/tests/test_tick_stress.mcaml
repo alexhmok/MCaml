@@ -1,20 +1,17 @@
-(* test_tick_stress.mcaml — stress test for the per-iteration tick guard
-   (tick_guard.ml, plan §1.6).
+(* test_tick_stress.mcaml — stress test for pausing
+   (yield_unwind.ml).
 
    Exercises the guard across multiple TCO'd functions, deep recursion,
    nested non-tail calls, and a top-level driver that combines partial
-   results. With MCAML_LOOP_ITER_LIMIT=10 every loop fires its guard
-   several times, schedules itself for the next tick (modeled as
-   synchronous re-entry by sim.py), and the final answer must still
+   results. With MCAML_LOOP_ITER_LIMIT=10 every loop pauses
+   several times, and the final answer must still
    match the closed-form expected value.
 
    Functions exercised:
      sum_n(n, acc)         — TCO loop summing 1..n.
      sum_triangles(k, i, acc) — TCO loop that calls sum_n non-tail per iter.
-                            Tests cross-function tick guards interacting
-                            via the shared $tick_iters slot, plus
-                            save/restore frame balance across schedule
-                            events that fire inside an outer call.
+                            Tests save/restore frame balance across
+                            pauses inside an outer call.
      sum_evens(i, n, acc)  — TCO loop accumulating 2*i for i in 0..n-1.
      mul_loop(a, b, acc)   — TCO loop computing a*b by repeated addition.
      pow2(n, acc)          — TCO loop doubling acc n times to compute 2^n.

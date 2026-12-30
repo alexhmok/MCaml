@@ -40,7 +40,7 @@ the session and LINE is relative to that input. Errors in included or
 The sim runs in a child process (a runaway non-tail recursion can't take
 the REPL down) with maxCommandChainLength enforced per top-level run
 (default: sim's, i.e. the packer's 10,000,000; MCAML_SIM_CHAIN_LIMIT or
---chain-limit override). A tick_guard-ed loop that yields with
+--chain-limit override). A loop that yields with
 `schedule … 1t` is resumed as later ticks, at most --max-ticks of them
 (default 100); `$ret` is then the last value written, see the `$ret`
 cross-tick caveat in CLAUDE.md.
