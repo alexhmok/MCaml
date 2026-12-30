@@ -1,240 +1,225 @@
-# Strings and output for MCaml: measurements and design (phase 1)
+# Strings and output for MCaml
 
-Tags: **[M]** measured on a server, **[R]** read from the 26.3 jar (javap), **[A]** assumed, not tested.
-Servers: 26.3 and 1.21.4 for everything; 1.21.5, 1.21.6, 1.21.10, 1.21.11 for contents, escapes and printing. No jar for
-1.21-1.21.3, so nothing is measured there. No client was connected: printing was read back with `bossbar set … name
-<component>` + `bossbar list`, which takes the same component argument as `tellraw`. The `tellraw` forms were only checked to load.
-Scripts: `verify/strings/proto.py` (the runtime below, working) and `verify/strings/fuzz.py`. The timing and probe scripts were not kept.
+Status: decided 2026-12-29. Built and tested: the simulator's text model and the runtime (`src/string_rt.ml`: every command and
+helper file below). Not started: the language side, section 10, which waits for the everyday-syntax branch (`feat/wave1`).
 
-## 1. Recommendation
+Tags: **[M]** measured on vanilla servers, **[S]** chain cost counted by `sim.py`, whose cost model was measured on a server,
+**[A]** assumed, not tested. No client was connected: printing was read back with `bossbar set … name <component>` +
+`bossbar list`, which takes the same component as `tellraw`; the `tellraw` forms were only checked to load.
 
-- A string is **one NBT string in an ordinary heap cell, `{s:"…"}`, in `mcaml:objpool cells`**; the value is the cell's index.
-- **Literals are static cells** at the bottom of the pool, loaded once: using one is a single `scoreboard players set`.
-- **A char is an int code**, at compile time and at run time.
-- **`^` inserts the contents in one macro line and then checks the length**; if the check fails, an escaping slow path runs.
-- **Printing uses `"interpret":1`**, the one form found that prints raw text on all six versions.
-- Runner-up: (b), a list of one-character strings. (c), int codes, is out: printing 20 chars costs 134 commands.
+Test: `verify/strings/fuzz.py` runs the runtime's own output (`verify/strings/gen.ml`) on hostile strings, in the sim (canary)
+and with `--server --mc-version V` on a server, comparing results with Python and the sim's state with the server's.
+Seeds 5, 6 and 7 on 26.3 and on 1.21.11: 8285 operations on each, none wrong, no difference between sim and server (in 689 of
+them the scratch storage was too long to read back, so only results, scores and chat were compared).
 
-## 2. Costs [M]
+## 1. Decisions
 
-Commands are vanilla's chain cost, found by lowering the chain-limit game rule until the last command was dropped; they include
-staging the arguments and copying the result, and are the same on both versions. µs = best of 12 runs of 400 calls minus
-round trip, 26.3 / 1.21.4, macro line cached. Repeat runs differed by up to about 2x (more on a cold server): rough only.
-"20" and "100" are string lengths.
+- A string is **one NBT string in an ordinary heap cell, `{s:"…"}` in `mcaml:objpool cells`**; the value is the cell's index.
+- **Literals are static cells** 0..K-1, loaded once: using one is a single `scoreboard players set`.
+- **A char is an int code.** Length and positions count **UTF-16 units**.
+- **A bad position stops the program** with file, line and what was wrong, as a failed `assert` does. Negative positions are bad.
+- Text goes to `@a`, one message per line: it is held until a newline.
+- Format strings must be literals. A string may leave a region.
+- **The oldest supported game is 1.21.11** (data format 94). That removed the game-rule overlay, a newline overlay and the
+  `"interpret":1` trick: plain `true` prints raw text on 1.21.11 and 26.3 [M], and every constant can use `\n` and `\uXXXX`.
 
-| Operation | (a) one string | (b) list of chars | (c) list of codes |
+## 2. Why one string, not a list of characters [M]
+
+Commands and best-case µs per call on 26.3, phase-1 prototype (repeat runs differed by up to 2x):
+
+| Operation, 20 characters | one string | list of chars | list of codes |
 |---|---|---|---|
-| literal, static cell | 1 cmd, 0.7/1.6 µs | same | same |
-| literal, new cell each time | 3, 1.7/5.1 | not timed | not timed |
-| print, 20 | 4, 4.2/8.9 | 4, 15/12 | 134, 270/272 |
-| print, 100 | 4, 3.5/4.3 | 4, 60/15 | 608, 994/1150 |
-| concat, 20+20 | 21, 8.4/32 | 10, 9.3/12 | 10, 7.4/12 |
-| concat when text has `"` or `\`, 20+20 | **677, 709/884** | 10 | 10 |
-| length | 6, 2.0/5.9 | 6, 4.1/4.3 | 6, 2.9/4.1 |
-| equality of two strings, 20 | 10, 5.1/10 | 10, 9.4/7.5 | 10, 7.2/8.6 |
-| equality with a literal (cell copied first) | 6, 6.5/6.0 | - | - |
-| `compare`, 20, long common prefix | 147, 58/134 | not built | not built |
-| `compare`, 100 | 185, 121/135 | not built | not built |
-| `s.[i]` as a code | 19, 9.4/11 | 14, 11/8.3 | 8, 3.7/4.6 |
-| `String.sub`, 5 chars | 14, 7.5/8.0 | 47, 29/30 | 47, 24/36 |
-| `string_of_int 12345` | 6, 4.0/5.3 | 51, 38/62 | not built |
-| `int_of_string` (no option cell) | 9, 6.7/6.8 | needs a join first | needs a join first |
-| code to 1-char string | 8, 4.0/6.1 | - | - |
+| print | 4, 4.2 µs | 4, 15 µs | 134, 270 µs |
+| `^`, 20+20 | 21, 8.4 µs | 10, 9.3 µs | 10, 7.4 µs |
+| `s.[i]` | 19, 9.4 µs | 14, 11 µs | 8, 3.7 µs |
+| `String.sub`, 5 chars | 14, 7.5 µs | 47, 29 µs | 47, 24 µs |
+| `string_of_int 12345` | 6, 4.0 µs | 51, 38 µs | not built |
 
-With 64 different handles in turn (macro cache misses) (a) takes, 26.3 / 1.21.4: print 14/31, concat 21/76, length 9/31, eq 19/39 µs.
+Printing, substrings and number conversion are the common operations, and text from players arrives as one NBT string.
 
-Why (a): printing, substring and int conversion are the common operations, and player text arrives as one NBT string. (b) wins
-only on `^` of text with quotes or backslashes, and on indexing. A hybrid is unnecessary: the operations that need characters
-(`compare`, the slow join) split on demand inside their helper. A rope (list of chunks) was rejected without measuring: equal
-strings could have different chunks, so `=` would stop being one command.
+## 3. Costs of the runtime [S]
 
-## 3. Safety [M]
+Commands, with staging the arguments, the check and copying the result. "Price" is `String_rt.price`, what the scheduler charges
+up front; loops charge what they use beyond that to `$budget` themselves. The fuzz checks that price + charges >= cost.
 
-Macro substitution inserts a string's raw contents, unquoted. Lists and compounds are inserted as escaped SNBT: a compound
-round-tripped for all 13 test contents. Substitution is single-pass: contents `$(b)` stay text. Contents reach a macro line in
-exactly three places:
+| Operation | Cost | Price |
+|---|---|---|
+| literal | 1 | 1 |
+| length | 6 | 6 |
+| `a = b` / `a <> b` | 10 / 9 | 10 / 9 |
+| `a = "lit"`, cell already copied (`cell_share.ml`) | 2 | 2 |
+| `compare` | 19-152, median 68 | 106 |
+| `s.[i]`, `s.[3]` | 15, 14; first use of a unit above 255: up to 28 | 33, 32 |
+| `String.sub s i n` | 16; constant positions 12 | 17, 13 |
+| `string_of_int`, char to string | 6 | 6 |
+| `int_of_string_opt`, without the option cell | 6, 9 for a number | 9 |
+| `Char.chr` | 3 | 4 |
+| `String.make n c` | 16-115 for n = 0-333 | 57 |
+| `a ^ b`; `a ^ a ^ b` | 17; 20 | 145; 149 |
+| `sprintf "x=%s, y=%s\n"`; `"%d:%d"` | 17; 15 | 145; 143 |
+| `print_endline "hi"`; of a string | 1; 4 | same |
 
-| Line | Why it is safe |
-|---|---|
-| `$data modify storage mcaml:objpool cells[-1].s set value "$(a)$(b)"` | The command and target are fixed before the first hole, and the value starts with `"`. An unescaped `"` in the contents ends the literal early; what follows is a parse error, so the line does not run. A `\` either fails or is an escape, and every escape yields fewer characters than it takes. So **length(result) = length(a) + length(b) holds only if the text went in unchanged**. |
-| `$execute store success score $ok vars run scoreboard players set $arr_result vars $(s)` | Only an integer parses there, and nothing may follow it. |
-| `$… data get storage mcaml:rt codes."$(c)"` | `c` is one UTF-16 unit; `"` and `\` are handled before the line. |
+**The position checks**: one test on `$arr_result` in `s.[i]` and one in `String.sub` (2 commands: the condition is charged, and
+the "nothing happened" value must be set first); `String.make` and `Char.chr` test the number's range (1). The prototype had no
+checks and took 19 for `s.[i]` and 14 for `String.sub`; the rewrite takes 15 and 16, or 14 and 12 with constant positions.
 
-The argument for the first line is reasoning; the fuzz supports it: 69 pairs (random text with `" \ ' { } $( § é 日`, plus
-`\`+`n`, `\u004`+`1`, 300 chars+`"` with 40 backslashes) gave the exact concatenation on 26.3, 1.21.5 and 1.21.4. `=` (all pairs),
-`compare` (pairs in codes 0-255), length, and a random `s.[i]` (codes 0-255) agreed with Python too.
+**Joins are priced for the slow path**, so a `^` of plain text is charged about 8 times what it uses. That only makes a pause
+come earlier. If it shows in practice, leave the slow path out of the price and let it charge itself.
 
-Per character: `'`, `$(`, `§`, emoji, raw newline: fast path. `"`, `\`: slow path. An emoji is 2 units; cutting one in half gives a
-lone surrogate, shown as `?`. Slow path: split into characters, replace `"` and `\` by their 4-times-escaped form, join 16 at a
-time in 4 rounds (each round removes one level). About 12 commands per character plus 200 (from the code; one point measured).
-It holds 65536 characters.
+**Slow join** (a text holds `"` or `\`): about 40 commands for each such character, plus about 60. 20 quotes + 300
+backslashes: 13416. The prototype split every character: 677 for two 20-character texts with one quote, now about 75-120.
 
-Large strings work in memory (200000 chars), but over 65535 bytes the world save logs `Failed to write NBT String`. This matters
-only if the world is saved while such a string is alive.
+## 4. Safety
 
-## 4. Text components and versions [M]
+Macro substitution inserts a string's raw contents; substitution is single-pass, so contents `$(b)` stay text. A line that does
+not parse makes the call fail before it starts, and the caller goes on [M]: hence a "nothing happened" value before each such call.
+Contents reach a macro line in three places.
 
-What a storage component shows for the string `q"z`:
+**Between quotes, in a join.** The helper `__str_g<N>` first stores every text under its key and compares with its arguments:
 
-| Component | 1.21.4 | 1.21.5 - 1.21.11 | 26.3 |
-|---|---|---|---|
-| no `interpret`, or `false` | `q"z` | `q"z` | **`'q"z'`** (SNBT, quoted) |
-| `"plain":true` | `q"z` | `q"z` | `'q"z'` (plain only drops colours [R]) |
-| `"interpret":true` | parsed as JSON: `{"text":"PWN"}` shows `PWN` | raw | raw |
-| **`"interpret":1`** | **raw** | **raw** | **raw** |
+```
+$data modify storage mcaml:tmp j.x set value {h0:"$(h0)",h1:"$(h1)"}
+execute store success score $sk vars run data modify storage mcaml:tmp j.x set from storage <the arguments>
+$execute if score $sk vars matches 0 run data modify storage mcaml:objpool cells append value {s:"x=$(h0), y=$(h1)"}
+```
 
-So the form in the task, `"interpret":false`, prints quotes on 26.3. `1` works because 1.21.4's JSON reader does not take a number
-as a boolean and falls back to false, while the newer NBT reader takes it as true, and there a string tag *is* a literal text
-component. The explanation is partly [A]; the results are measured, including contents `{"text":…}`, `["x","y"]`, `{"selector":"@e"}`
-and `""`. A Mojang change could break it, so it gets a server test per version. The fallback is an overlay.
+If the comparison finds them equal, every text went in as it is. In a text with `"` or `\` the quoted value is cut short or
+shortened by an escape, so it is wrong, and only a second entry for the same key could repair it. With two texts there is no room
+for one: the line is only as long as the compound itself needs, or 2 characters longer if the other text could stand without quotes.
+For more texts this is an argument, not a proof: the fuzz has such attempts (`",h0:"",h1:"` and others), and 7 million
+random lines of up to 5 texts made of quotes, backslashes and keys, tried on the sim's parser, gave none. A miss would store a
+wrong text; it could not run a command, because the command and its target come before the first text. Numbers go in unquoted.
+Texts that fail the comparison take `__str_slow`.
 
-- Same syntax everywhere: JSON with quoted keys, `\n \" \\ \u00e9`, `score` components, `separator`, `[]` paths. An absent path
-  prints nothing. No overlay is needed for printing.
-- With `interpret`, an int tag prints nothing on 1.21.5+, so ints go through `score` or `string_of_int`.
-- A list mixing ints and strings is impossible on 1.21.4 (the append is dropped), so the line buffer holds strings only.
-- **SNBT `\n` and `\u…` do not load before 1.21.5** (the whole file is lost). A raw newline inserted by a macro works on 1.21.4,
-  1.21.5 and 26.3. So the newline is kept in `mcaml:rt nl`, and literals containing one are written `$… {s:"a$(nl)b"}`.
-- `nl` itself: `data modify storage mcaml:rt nl set value "\n"` in the pack; for formats <= 70 an overlay whose init reads it from an
-  item modifier (`set_custom_data`, JSON `"\n"`) on a temporary item display. Works on 1.21.4. **That file must exist only in the
-  overlay**: on 26.3 my test version of it (which also had a `"\r"` entry) made the entire `/reload` fail.
+**The slow join** halves the texts until each part survives quoting or is a single `"` or `\`, which is stored escaped. It joins
+16 parts per round, in up to 4 rounds (65536 parts), with the escapes doubled once per round to come.
+
+**As a number**, in `int_of_string_opt`: only an integer parses there. **As a quoted key**, one unit long, in the code lookup.
+
+**Positions** are written `0$(i)`: `05` is 5, while `0-2` does not parse, so a negative position can never count from the end [M].
+`String.sub s i n` passes `i` and `i+n`; an overflow makes the sum negative.
+
+**Constant text** (`String_rt.quote`) is one quoted form for values, filters, components and macro lines. `$` is `\u0024`. Our own
+passes search finished lines for ` run `, `if`, `store`, `function mcaml:X`, `return `, so the space around such words is
+`\u0020` and the `:` after `mcaml` is `\u003a`: `print_endline "function mcaml:main"` is not a call.
+
+**`s.[i]` cannot mistake a character for "outside".** The result is -1 unless the call set it; every unit has a code >= 0. NUL is
+code 0 and a real one-unit string, different from `""`; a unit outside the table gets a number (section 6).
+
+Strings over 65535 bytes work in memory, but the world save logs `Failed to write NBT String` if one is alive then.
 
 ## 5. Memory
 
-- `{s:"…"}` sits in `objpool` with its index as handle, so polymorphism, closures, `string list`, `option`, refs, pauses and
-  region truncation work with no new mechanism.
-- **Literals.** `__strings_init` (load tag, after `init`) stores the program's distinct literals in `mcaml:rt lits` and copies them to
-  cells 0..K-1. The end-of-invocation reset, still 2 commands, becomes:
-  `data modify storage mcaml:objpool cells set from storage mcaml:rt lits` + `scoreboard players set $objpool_next vars K`.
-  Repeating this reset restored the literals [M]. Its time grows with the literals' total size [A]. Without literals K = 0 and the old
-  two lines stay, so other programs are byte-identical and their `$objpool_next = 0` checks hold.
+- A string is an objpool cell, so polymorphism, closures, lists, arrays, `option`, refs and pauses need no new mechanism.
+- `__strings_init` (load tag, after `init`) fills `mcaml:rt lits` (the literals), `tab` and `codes` (section 6). The end-of-run
+  reset stays two commands: `cells set from storage mcaml:rt lits`, `$objpool_next` = K. A program without strings keeps the old two.
 - Region marks are always >= K, so a region never frees a literal.
-- **Out of a region**: a `string` result is allowed: copy `s` to `mcaml:tmp`, truncate, append a new cell; a handle below the mark is
-  returned unchanged. No walker. `string list` stays rejected, as other non-int lists are.
+- A string leaves a region by a copy: save `s`, truncate, append a new cell; an index below the mark is returned unchanged.
 - A string returned by an entry point dangles after the reset, like every heap value; print it instead.
-- **Arrays branch** (`feat/ocaml-arrays`, e4bfd7d; that worktree is in the middle of a merge): an array is an objpool cell `{a:[…]}`,
-  and the `scratch`/`permheap` pools are removed. Strings should share the pool, handles, reset and `region_check.ml` (a string is a
-  heap value there), but not the element representation. Its two-index getter pattern (`args.arr`, `args.idx`) fits too.
-  Land arrays first: both change lexer, parser, `cfg.ml`, `cost.ml`, `dce.ml`, `typing_*` and `knormal.ml`.
 
-## 6. Generated commands (as in `proto.py`; helpers are shared files)
+## 6. Language semantics; differences from OCaml
 
-`stage k v` = `execute store result storage mcaml:tmp args.k int 1 run scoreboard players get v vars` (2 commands).
-`alloc` = `scoreboard players operation $arr_result vars = $objpool_next vars` + `scoreboard players add $objpool_next vars 1`.
-`j` = `mcaml:tmp j`, private to one helper call. A call is `function mcaml:X with storage mcaml:tmp args`, then `d = $arr_result`.
+- `string`, `char`. `=`, `<>`, `<`…, `compare` on int, float, char and string. Operands whose type is still unknown are taken to be
+  int, as today, so a parameter compared with another needs an annotation. `^` is right associative, at the level of `@`.
+- `String.length`, `s.[i]`, `String.sub`, `String.make`, `String.concat`, `string_of_int`, `string_of_bool`, `int_of_string_opt`,
+  `Char.code`, `Char.chr`. Strings are immutable.
+- **Units**: `String.length "é"` is 1 (OCaml: 2), an emoji 2 (OCaml: 4). Half an emoji shows as `?`.
+- **Stops** where OCaml raises: position < 0 or >= length in `s.[i]`; `String.sub` outside the string or with a negative length;
+  `String.make` with a negative count or more than 1,000,000; `Char.chr` outside 0..255.
+- `int_of_string_opt` [M]: `5 -5 007 -0` and exactly the 32-bit range. `None` for `+5`, `0x10`, `1_0` (OCaml takes these), `" 5"`, `""`.
+- **Codes**: 0-255 are Latin-1. Any other unit met by `s.[i]` or `compare` gets the next number from 256 up, until the next
+  `/reload`. `=`, storing and printing such a char are exact, but `Char.code` is not its Unicode number and `compare` orders these
+  units by first use. For text in 0-255 `compare` is OCaml's order.
+- Formats: `%d %i %s %c %b %% %!`. Widths, flags, `%f`, `%x`: compile error for now.
 
-```
-literal      scoreboard players set d vars <k>
-a ^ b        stage a, b; str_cat:
-             $data modify storage mcaml:tmp j.a set from storage mcaml:objpool cells[$(a)].s      (same for b)
-             data modify storage mcaml:objpool cells append value {s:""}
-             function mcaml:str_cat_go with storage mcaml:tmp j          (the "$(a)$(b)" line of section 3)
-             lengths: $sl = len j.a + len j.b;  $sm = len cells[-1].s
-             execute unless score $sl vars = $sm vars run function mcaml:str_cat_slow;  alloc
-length       $execute store result score $arr_result vars run data get storage mcaml:objpool cells[$(idx)].s   (no scale: it fails)
-a = b        $data modify storage mcaml:tmp j.a set from storage mcaml:objpool cells[$(a)].s
-             $execute store success score $arr_result vars run data modify storage mcaml:tmp j.a set from … cells[$(b)].s   (1 = differ)
-a = "lit"    obj_cell copy (shared), then: execute store success score d vars if data storage mcaml:tmp cell{s:"lit"}
-String.sub   append {s:""}; $data modify storage mcaml:objpool cells[-1].s set string storage mcaml:objpool cells[$(a)].s $(i) $(j)
-s.[i]        the same into j.c (cleared first), then str_code: `"` -> 34, `\` -> 92, else codes."$(c)"; unknown -> interned
-of_int       append {s:""}; execute store result storage mcaml:tmp j.i int 1 run scoreboard players get n vars
-             data modify storage mcaml:objpool cells[-1].s set string storage mcaml:tmp j.i;  alloc
-int_of_…opt  copy s to j.s; $ok = 0; the line of section 3; then Some/None from $ok
-String.make 1 c / %c    $data modify … cells[-1].s set from storage mcaml:rt tab[$(idx)]
-compare      binary search for the common prefix (two `set string` and one compare per step), then the codes of the next characters
-```
+## 7. Output
 
-`a ^ b ^ c` and `sprintf` become one n-way join: a helper per shape with the constant pieces written in, e.g.
-`"x=$(a), y=$(b)"`, and the constant length added to the check [A: only the 2-way join was built].
-
-## 7. Language semantics; differences from OCaml
-
-- Types `string`, `char`. `=`, `<>`, `<`…, `compare` on int, float, char and string; not in polymorphic code, as today. `<>` is new
-  (`!=` stays, structural). Precedence of `^`: with `@`, right associative. `String.length`, `s.[i]`, `String.sub`, `String.make`,
-  `string_of_int`, `string_of_bool`, `int_of_string_opt`, `Char.code`, `Char.chr`. String and char patterns become `=` guards.
-  Strings are immutable.
-- **Length and index count UTF-16 units**, not bytes: `String.length "é"` is 1 (OCaml: 2), an emoji 2 (OCaml: 4).
-- **No exceptions.** `s.[i]` outside gives `'\000'`; `i <= -2` counts from the end, like arrays. `String.sub` outside gives `""`; a
-  negative start is not reliably caught (`set string … -2 3` works).
-- `int_of_string_opt` [M]: accepts `5 -5 007 -0` and exactly the 32-bit range. `None` for `+5`, `0x10`, `1_0`, `" 5"`, `"5 "`, `""`.
-  OCaml accepts the first three of those.
-- **Chars.** Table `tab`/`codes` for 1-255 (Latin-1), one command each to load; tested on 26.3, 1.21.5, 1.21.4. Code 0 is `""`; 10 is
-  filled from `nl`; 13 is empty (a raw CR would end the line in the file). A unit outside the table, met by `s.[i]` or `compare`, gets
-  the next free code from 256 up, so `=`, printing and storing it stay exact, but `Char.code` is not its Unicode number and `compare`
-  orders such characters by first use. The codes last until `/reload`. `Char.chr n` with n unassigned gives `""`.
-- `compare` is OCaml's order for text in 0-255.
-- Format strings must be literals: `%d %i %s %c %b %% %!`. Widths, flags, `%f`, `%x`: compile error for now. Too few arguments: a
-  function, by the existing partial application.
-
-## 8. Output
-
-- To `@a`. `@s` is lost after a pause.
-- **Chat is line based, so text is held until a newline.** Text without a newline is appended as strings to `mcaml:out line`; the next
-  newline prints buffer and text as one message and clears the buffer.
-- Flushed also at the end of the run (in the epilogue of the public entry, with the heap reset), and by `flush stdout`,
-  `print_newline`, `%!`. **Not at a tick pause**: the pause is invisible to the program, and flushing would split lines at random
-  places. The later dialog input must flush before it waits, so a prompt is visible.
-- A newline inside a run-time string stays in the message and starts a new line there; the message appears at the next flush.
-- If no print in the whole program leaves a line open, buffer, clear and flush are not generated.
+- Text after the last constant newline is appended to `mcaml:out line`; the next print with a newline shows both as one message.
+- Also shown at the end of the run, before a stop's message, and by `flush stdout`, `print_newline`, `%!`. **Not at a tick pause**: the
+  program does not see one, and lines would break at random places. A dialog that waits for input must flush first.
+- A newline inside a run-time string stays in the message, which appears at the next constant newline or flush.
+- If no print in the program leaves a line open, `may_be_open` is false and nothing about the buffer is generated.
 
 ```
-print_endline "hi"               tellraw @a {"text":"hi"}
-Printf.printf "%s: %d\n" s n     stage a s
-                                 function mcaml:<f>__fmt<N> with storage mcaml:tmp args
-   <f>__fmt<N>:                  $tellraw @a ["",{"storage":"mcaml:objpool","nbt":"cells[$(a)].s","interpret":1},": ",
-                                   {"score":{"name":"$r3","objective":"vars"}}]
-with an open line possible       …["",{"storage":"mcaml:out","nbt":"line[]","separator":"","interpret":1}, …]
-                                 data modify storage mcaml:out line set value []
+print_endline "hi"            tellraw @a "hi"
+Printf.printf "%s: %d\n" s n  stage s; function mcaml:__str_m<N> with storage mcaml:tmp args
+  __str_m<N>                  $tellraw @a ["",{"storage":"mcaml:objpool","nbt":"cells[$(h0)].s","interpret":true},": ",
+                                {"score":{"name":"$r3","objective":"vars"}}]
 ```
 
-Only handles enter this macro line, and no string is built. `%d` needs no staging; `%c` reads `mcaml:rt tab[$(c)]`; `%b` picks one of
-two static literals.
+Only indexes enter this line; no string is built, and text shown is never parsed. The file names the caller's slots, so it is made
+after register allocation.
 
-**Escaping constant text** (compile time). In components: JSON `\" \\ \n`, `\u00XX` for control characters, `$` as `\u0024` in macro
-lines. In NBT: `\"` and `\\` only; newline by `$(nl)`; in macro lines a constant `$(` as `$(dl)(` with `dl` = `"$"`. [A: `\u0024` and `dl`]
+## 8. Stopping
 
-**Generated text is scanned by later passes.** `Cost.cmd_cost`, `Cost.refs`, `Dfe`, `Yield_unwind.rewrite` and `Layout` look for
-`function mcaml:X`, ` run `, `if`, `store` in lines, so `print_endline "function mcaml:main"` would count as a call. In components,
-write the `:` after `mcaml` as `\u003a` and the space after such words as `\u0020`; NBT literals live only in `__strings_init` and join
-helpers, which the scanners must treat as opaque.
+`nth ~fail`, `sub ~fail`, `make ~fail`, `char_of_int ~fail` run `fail` under one condition, and it must leave the function:
+`return run function mcaml:__assert<N>`, from the mechanism of `assert` (`src/assertion.ml`: `__fail` returns 1, every caller
+returns, `__abort` clears up a tick later). The file's body is `String_rt.failure_body`: held text, then for instance
 
-## 9. Passes and tools
+```
+[MCaml] demo.ml:12: position 7 is outside the string (length 3)
+[MCaml] demo.ml:12: String.sub: positions 2 to 9 are not in the string (length 5)
+```
 
-| Part | Change |
+It reads the operands from where the failed operation staged them, so it costs nothing until it runs.
+
+## 9. The runtime module
+
+`String_rt` returns command lists; it knows nothing of the CFG. `reset ()` starts a program, each operation notes the helpers it
+needs, and `files ~budget` returns those (named `__str_*`, shared; `~budget:(Some "$budget")` makes the loops charge themselves).
+`join d pieces` is the n-way join: `^` chains, `String.concat` of known parts, `sprintf`. One join of any number of texts and
+numbers has one shape file per sequence of constants, shared by all sites. Scratch: `mcaml:tmp args`, `mcaml:tmp j`, `$arr_result`,
+`$ok`, `$sl $sm $sn $sh $sk`; none survives an operation. Helpers must not be cut by `tick_split`: they are not checkpoints.
+
+## 10. Plan for the language side (after `feat/wave1` is merged)
+
+File by file, against `feat/wave1` a224881. Each step ends with the canary green and string-free programs byte-identical.
+
+**A. Syntax and types**
+
+| File | Change |
 |---|---|
-| CFG | `IStrLit d text` (numbered at emission, so only used literals are stored), `IStrJoin d pieces`, `IStrEq`, `IStrCmp`, `IStrLen`, `IStrNth`, `IStrSub`, `IStrOfInt`, `IIntOfStr`, `IStrOfChar`, `IPrint pieces newline`. Copy propagation may turn a literal operand into constant text. |
-| dce, local_cse | All pure except `IPrint` (kept, never merged or moved). Strings have no identity, so CSE may merge even allocating ones. `=` must never become an int comparison of handles. |
-| LICM, SR, unroll, SROA | Nothing hoisted at first; clone and rename like other instructions. |
-| cell_share | `IStrLen` and `= "lit"` read the shared cell copy (`cell.s`). Helpers use `j`, not `cell`, so they do not invalidate it. |
-| tick_split | Staging uses `mcaml:tmp args`, already recognised. String helpers must never be split. |
-| cost | Prices from section 2. Helper loops are priced once, so the slow join and `compare` subtract their real cost from `$budget`. |
-| inline, call windows | Size = emitted lines; helpers touch no `$rN`. `__fmt` files name the caller's slots, so they are made after register allocation, per function. |
-| closures, monomorphize | Nothing: a string is one int. |
-| main.ml | `compute_entry_info`: string instructions use the heap; an open line also needs the epilogue. |
-| for_lift, region_check | String and char types; a string is a heap value. A literal could be exempt; not at first. |
-| dfe, layout | Root `__strings_init`; helpers go to `rt/`, `__fmt<N>` into the function's folder. |
-| sim.py | SNBT string escapes (its parser misreads `"ab\"c"` today; tested), strict parse failure, `set string`, length by `data get`, quoted path keys, component rendering, a `chat` list recorded even without players. The largest single piece. |
-| debug.py, dap.py | Show text and chars: needs the variable's type in `debuginfo.json`. |
-| repl.py | Print `string`/`char` results: evaluate, print, then reset. Server mode cannot see `tellraw`; use the bossbar method. |
-| fuzzer, oracle | String type, UTF-16 semantics, chat compared; alphabet with `" \ ' $( é 😀`. |
-| warn, mcfmt, LSP | Hint for `cmd! "tellraw …"` optional; format `'a'`, `s.[i]`, `^`; types in hover; reset the new tables. |
-| packager | `nl`, `tab`, `codes`, `mcaml:out` in init; overlay for formats <= 70. |
+| `lexer.mll` | `'a'`, `'\n'`, `'\''`, `'\\'`, `'\xHH'`, `'\ddd'` → `CHAR of int`, before `tyvar` (`'a'` is longer than `'a`, so the longest match decides). `String.` and `Char.` names as one `ID`, like `Array.`. `.[` → `DOTLBRACK`. `Printf.printf`, `Printf.sprintf`. `read_string`: `\xHH`, `\ddd`, `\'`, `\` + newline. `CARET` exists. |
+| `parser.mly` | `string`, `char` types (as identifiers in `typ`, not keywords, so old programs may still use the names). `simple DOTLBRACK seq_expr RBRACK` → `App ("String.get", …)` at the bracket. `CARET` joins `AT` in `%right AT ATAT`. `CHAR` in `simple` and in patterns; `STRING` in patterns. `( ^ )` in the operator section. |
+| `ast.ml` | `TString`, `TChar`; `Char of int`; `PChar`, `PStr`; `Cat of expr * expr`; `Format of fmt * piece list * expr list`. `Str` exists. |
+| `desugar.ml` | Reads a format literal into pieces; too few arguments become a lambda. `print_string`, `print_endline`, `print_int`, `print_newline`, `flush` become `Format`. Marks `option` as used for `int_of_string_opt`. |
+| `alpha`, `partial_app`, `for_lift`, `closure_spec`, `erase` | Pass the new nodes through. |
+| `typing_infer.ml` | `Str` → `TString` (drop the error). The functions of section 6 next to `Array.make` (type, arity table, "not a value"). `Eq`…`Geq` accept `TString`, `TChar`; the operand type of each such node goes in a side table keyed by the node (typing can run twice: reset it where `bind_types` is reset). |
+| `typing_patterns.ml` | `PChar` like `PInt`; `PStr` as an infinite signature. |
+| `erase.ml` | Reads that table: comparisons of strings become `App ("__str_eq" / "__str_compare", …)`; `Char` → `Int`, `Char.code` → its argument. |
+| `region_check.ml` | Nothing for the store rule: a string is not a plain value there, so it is a heap value. |
+| `mcfmt.ml`, `lsp/`, `tools/vscode-mcaml` | Print chars, `.[ ]`, `^`; types in hover; grammar. |
 
-## 10. Implementation order (each step ends with the canary green and string-free programs byte-identical)
+**B. Lowering**
 
-1. sim.py: escapes, `set string`, components, `chat`. Test: run `proto.py`'s files in sim and on servers with the same results.
-2. Lexer, parser, types, formatter: literals, chars, `^`, `.[ ]`, `<>`. Test: errors, format round trip. (After arrays land.)
-3. Literals, `__strings_init`, reset, `print_endline`/`print_string`/`print_int`, buffer, packager. Test: chat in sim; pack loads on 1.21.4, 1.21.5, 26.3.
-4. `Printf.printf`. Test: pieces, escapes, text that looks like commands.
-5. `=`, `<>`, length, patterns, `string_of_int`, `int_of_string_opt`.
-6. `^`, n-way join, `sprintf`, slow path. Test: `fuzz.py`'s pairs in sim and on servers.
-7. `s.[i]`, `String.sub`, `Char.*`, `String.make`, `compare`.
-8. Region results, pauses inside string programs, tiny budgets, cuts every 4 commands.
-9. Fuzzer and oracle, debugger, REPL, LSP; SPEC section and pins.
+| File | Change |
+|---|---|
+| `knormal.ml` | `Str s` → `KStrLit`, flattening `Cat` chains and `Format` into one `KStrJoin` / `KPrint` with constant pieces merged; the rest one `KStrOp`. String patterns → `=` tests. |
+| `cfg.ml` | Five instructions: `IStrLit of vreg * string`; `IStrOp of vreg * strop * vreg list * int option` (`strop` = length, eq, ne, compare, nth, sub, of_char, make, chr, of_int, to_int; the int is the failure site); `IStrJoin of vreg * piece list`; `IPrint of piece list`; `IFlush`. Extend `def`, `uses`, `map`, `show`. |
+| `cfg_build.ml`, `codegen_cfg.ml` | One arm each; codegen calls `String_rt` with the slots. Literal numbers are given at emission, so only used literals are stored. `Slot` → `Const` where the operand is an `IConst` in the block. |
+| `codegen_cfg.ml` | `IRegionExit` with `TString` (copy, section 5) and `TChar` (primitive). |
+| `dce.ml` | Removable when unused: `IStrLit`, and `IStrOp` without a failure site. Kept: ops that can stop, `IStrJoin` (like `ICons`), prints. |
+| `local_cse`, `licm`, `sroa`, `unroll`, `inline` | No merging or hoisting at first. The inliner's size of a join is its staging. |
+| `cell_share.ml` | `=` with a literal reads the shared copy (`equal_text`). The other operations write `args` and `j`, not `cell`, so they keep it; an op that allocates does not change existing cells. |
+| `cost.ml` | `String_rt` uses `Cost`, so the CFG estimate gets its prices for the new instructions through a hook that `codegen_cfg.ml` sets (`String_rt.price` of their commands). |
+| `assertion.ml` | `sites` holds a kind besides the position: `Assert` or a `String_rt.failure`; `files` uses `failure_body` for the latter. |
+| `tick_split.ml` | Never cut a `__str_*` file; keep `mcaml:tmp args` staging with its call (it does already). |
+| `main.ml` | `compute_entry_info`: string instructions use the heap. `reset_cmds` = `String_rt.reset_pool k`. End of a public entry: `flush` if a line may be open. Add `String_rt.files` as shared files and `__strings_init` as a root; `Dfe.sweep_files` roots. Mirror in `dev_trace/tracer.ml`. |
+| `yield_unwind.ml` | Leave `__str_*` files out of the call sites it rewrites: they never pause. |
+| `tools/pack_datapack.py` | `__strings_init` in the load tag after `init`. |
 
-## 11. Risks
+**C. Tools**: `debug.py`/`dap.py` show text (type in `debuginfo.json`); `repl.py` prints string and char results; fuzzer and oracle
+get strings with UTF-16 semantics and compare the chat; SPEC section with pins.
 
-- `"interpret":1` relies on version-specific leniency (section 4). Test each supported version; fall back to an overlay.
-- 1.21-1.21.3 are unmeasured, `tellraw` to a real player is untested, and how chat shows `\n` and an empty line is [A].
-- A stock world with a 65536 limit: one slow join of roughly 5000 characters exceeds a chain by itself. Packed worlds use 10,000,000.
-- Text scanned as commands (section 8) could miscompile silently; it needs its own tests.
-- Merge conflicts with the arrays branch in the frontend.
+Order: A with literals and prints; then B for literals, `IPrint`, reset, packer; then equality, length, conversions, patterns; then
+joins and `sprintf`; then positions, `compare`, region results; then C.
+
+Check first: that expression nodes keep their identity from typing to `erase` (the side table of A needs it), and how the
+`MCAML_YIELD_UNWIND=0` build should stop (`assert` only leaves the function there).
+
+## 11. Open risks
+
+- `tellraw` to a real player is untested, and how chat shows `\n` and an empty line is [A].
+- In an unpacked world with the 65536 limit a slow join of about 1600 quotes or backslashes exceeds the chain by itself. Packed
+  worlds use 10,000,000.
+- A later game version could change `interpret`; the server run of the fuzz would show it.

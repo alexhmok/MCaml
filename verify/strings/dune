@@ -1,0 +1,5 @@
+; Writes string_rt.ml's commands as functions for fuzz.py.
+(executable
+ (name gen)
+ (libraries mcaml)
+ (flags (-g)))
