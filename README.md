@@ -131,6 +131,13 @@ let check (p : point) =
 let () = cmd! "say loaded"                    (* runs when the pack loads *)
 ```
 
+```ocaml
+let rec size = function [] -> 0 | _ :: t -> 1 + size t
+let rec fold f acc = function [] -> acc | h :: t -> fold f (f acc h) t
+let total l = fold ( + ) 0 l                  (* operators are functions *)
+let ends l = match l with [a; b] -> a + b | _ -> 0       (* list patterns *)
+```
+
 - A failed `assert` shows `[MCaml] Assertion failed: file:line` in the
   chat and stops the whole run, however deep it is; there are no other
   exceptions. The next call starts clean.

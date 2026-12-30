@@ -173,6 +173,8 @@ def print_bin(op, l, r):
         op = "<>"
     elif op in NEGATED and alt == 1:
         return f"(not ({l} {NEGATED[op]} {r}))"
+    if spelling(r + op + l, 8) == 1:
+        return f"(( {op} ) {as_arg(l)} {as_arg(r)})"
     return f"({l} {op} {r})"
 
 
@@ -212,6 +214,11 @@ def print_pat(p):
     if tag == "nil":
         return "[]"
     if tag == "cons":
+        elems, rest = [p[1]], p[2]
+        while rest[0] == "cons":
+            elems, rest = elems + [rest[1]], rest[2]
+        if rest[0] == "nil":
+            return "[" + "; ".join(print_pat(x) for x in elems) + "]"
         return f"({print_pat(p[1])} :: {print_pat(p[2])})"
     if tag == "b":
         return "true" if p[1] else "false"
@@ -321,5 +328,12 @@ def print_program(p):
         out.append(f"let {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
     for f in p.funcs:
         ps = " ".join(f"({n} : {type_str(t)})" for n, t in f.params) or "()"
-        out.append(f"let rec {f.name} {ps} : {type_str(f.ret)} =\n  {print_expr(f.body)}")
+        body = print_expr(f.body)
+        if spelling(f.name + body, 4) == 1:
+            args = [f"({type_str(t)})" for _, t in f.params] or ["unit"]
+            typ = " -> ".join(args + [f"({type_str(f.ret)})"])
+            names = " ".join(n for n, _ in f.params) or "()"
+            out.append(f"let rec {f.name} : {typ} = fun {names} ->\n  {body}")
+        else:
+            out.append(f"let rec {f.name} {ps} : {type_str(f.ret)} =\n  {body}")
     return "\n".join(out) + "\n"

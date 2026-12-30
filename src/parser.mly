@@ -91,6 +91,30 @@ let binding name ps ret body =
       let (ps, body) = func ps body in
       BFun (name, ps, (match ret with None -> fresh () | Some t -> t), body)
 
+(* `let f = fun x -> ..` defines a function like `let f x = ..`. *)
+let rec is_fun e =
+  match strip_loc e with
+  | Lambda _ | Sugar (Function _) -> true
+  | Annot (e, _) -> is_fun e
+  | _ -> false
+
+let value_fun name e =
+  let t, e = match e with Annot (e, t) -> (t, e) | e -> (fresh (), e) in
+  if not (is_fun e) then
+    Srcloc.at_name name (fun () -> failwith (Printf.sprintf
+      "`let rec` defines functions: write `let rec %s x = ..` or \
+       `let rec %s = fun x -> ..`" name name));
+  (name, [ (value_param, TUnit) ], t, e)
+
+let bitop_name = function
+  | Land -> "land" | Lor -> "lor" | Lxor -> "lxor"
+  | Lsl -> "lsl" | Lsr -> "lsr" | Asr -> "asr"
+
+let old_fun_error p name =
+  error_at p
+    (Printf.sprintf "definitions start with `let`: write `let %s x y = ..` \
+       (tools/to_ocaml_syntax.py converts old code)" name)
+
 let let_in pos b body =
   at pos
     (match b with
@@ -99,14 +123,16 @@ let let_in pos b body =
      | BPat (PWild, e) -> Let ("_", e, body)
      | BPat (p, e) -> Match (e, [ (p, body) ]))
 
-let let_def pos = function
+let rec let_def pos = function
+  | BPat (PVar x, e) when is_fun e ->
+      let_def pos (BFun (value_fun x e))
   | BFun (name, ps, t, body) ->
       nonrec_funs := name :: !nonrec_funs;
       Fun (name, ps, t, body)
   | BPat ((PVar x | PCtor (x, [])), e) -> Val (x, e)
   | BPat ((PWild | PAnnot (PWild, _)) as p, e) -> Do (p, e)
   (* `let Foo x = ..`: rejected in alpha.ml, as a function's name *)
-  | BPat (PCtor (x, _), e) -> Fun (x, [], fresh (), e)
+  | BPat (PCtor (x, _), e) when x <> list_ctor -> Fun (x, [], fresh (), e)
   | BPat _ ->
       error_at pos "a definition binds one name: write `let x = ..`, \
                     `let () = ..` or `let _ = ..` at the top level, and take \
@@ -186,7 +212,9 @@ let field_pats f rest =
 %type <Ast.let_binding list> and_bindings
 %type <Ast.pattern> let_pattern
 %type <Ast.pattern> full_pattern
-%type <Ast.expr> rhs
+%type <Ast.expr> rhs value_rhs
+%type <string> operator
+%type <Ast.pattern list> pattern_semi_list
 %type <Ast.pattern> nonid_pattern
 %type <string * Ast.expr> record_field_expr
 %type <string * Ast.pattern> record_field_pat
@@ -269,9 +297,11 @@ list_definition:
 (* `fun f(x) = ..`, the definition syntax before MCaml took OCaml's. *)
 old_fun:
   | FUN name = ID
-    { error_at $startpos(name)
-        (Printf.sprintf "definitions start with `let`: write `let %s x y = ..` \
-           (tools/to_ocaml_syntax.py converts old code)" name) }
+    /* Not at the start of a line: in the middle of an expression. */
+    { if $startpos.Lexing.pos_cnum > $startpos.Lexing.pos_bol then
+        error_at $startpos "a `fun` given as an argument needs parentheses: \
+                            `f (fun x -> ..)`"
+      else old_fun_error $startpos(name) name }
 
 params:
   | p = param { [p] }
@@ -293,6 +323,12 @@ let_fun:
     { let (ps, body) = func ps body in Fun (name, ps, ret, body) }
   | name = ID ps = params EQUAL body = seq_expr
     { let (ps, body) = func ps body in Fun (name, ps, fresh (), body) }
+  | name = ID e = value_rhs
+    { let (name, ps, t, e) = value_fun name e in Fun (name, ps, t, e) }
+
+value_rhs:
+  | EQUAL e = seq_expr { e }
+  | COLON t = typ EQUAL e = seq_expr { Annot (e, t) }
 
 let_funs:
   | d = let_fun { [d] }
@@ -356,7 +392,7 @@ definition:
     { match ds with [d] -> [d] | ds -> [TypeRec ds] }
 
 pub_definition:
-  | old_fun { [] }
+  | FUN name = ID { old_fun_error $startpos(name) name }
   | ds = let_definition { ds }
 
 type_bindings:
@@ -511,6 +547,7 @@ simple:
   | s = STRING { Str s }
   | id = ID { Var id }
   | LPAREN RPAREN { Unit }
+  | LPAREN op = operator RPAREN { at $startpos (Sugar (Operator op)) }
   | LPAREN e = seq_expr RPAREN { e }
   | LPAREN e = seq_expr COLON t = typ RPAREN { at $startpos (Annot (e, t)) }
   | LPAREN e = expr COMMA rest = nonempty_arg_list RPAREN { at $startpos (Tuple (e :: rest)) }
@@ -621,6 +658,7 @@ local_fun:
     { let (ps, body) = func params body in (name, ps, ret, body) }
   | name = ID params = params EQUAL body = seq_expr
     { let (ps, body) = func params body in (name, ps, fresh (), body) }
+  | name = ID e = value_rhs { value_fun name e }
 
 local_funs:
   | f = local_fun { [f] }
@@ -683,11 +721,17 @@ nonid_pattern:
   | LPAREN RPAREN { unit_pattern }
   | LPAREN p = full_pattern COLON t = typ RPAREN { PAnnot (p, t) }
   | LBRACK RBRACK { PNil }
+  | LBRACK ps = pattern_semi_list RBRACK { PCtor (list_ctor, ps) }
   /* D7: grouping, or a tuple pattern — (p1, p2, ...). */
   | LPAREN p = full_pattern RPAREN { p }
   /* D8: record pattern — fields permutable and omittable (missing =
      PWild; resolution against the decl is typing's job). */
   | LBRACE fields = record_field_pats RBRACE { PRecord fields }
+
+pattern_semi_list:
+  | p = pattern { [p] }
+  | p = pattern SEMICOLON { [p] }
+  | p = pattern SEMICOLON rest = pattern_semi_list { p :: rest }
 
 pattern_comma_list:
   | p = or_pattern { [p] }
@@ -740,6 +784,17 @@ coord_part:
   | CARET i = INT   { Local (Some (float_of_int i)) }
   | CARET MINUS f = FLOAT { Local (Some (-.f)) }
   | CARET MINUS i = INT   { Local (Some (float_of_int (-i))) }
+
+(* Spelled as in Desugar.operators. *)
+operator:
+  | PLUS { "+" } | MINUS { "-" } | TIMES { "*" } | DIV { "/" }
+  | PERCENT { "%" } | MOD { "mod" }
+  | PLUSDOT { "+." } | MINUSDOT { "-." } | TIMESDOT { "*." } | DIVDOT { "/." }
+  | EQUAL { "=" } | NEQ { "!=" } | LTGT { "<>" }
+  | LT { "<" } | GT { ">" } | LEQ { "<=" } | GEQ { ">=" }
+  | AND { "&&" } | OR { "||" } | AT { "@" } | PIPE { "|>" } | ATAT { "@@" }
+  | op = BITOP { bitop_name op } | op = SHIFTOP { bitop_name op }
+  | LNOT { "lnot" } | TILDE MINUS { "~-" } | TILDE MINUSDOT { "~-." }
 
 %inline binop:
   | PLUS { Add } | MINUS { Sub } | TIMES { Mult } | DIV { Div } | PERCENT { Mod } | MOD { Mod }

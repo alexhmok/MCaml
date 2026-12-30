@@ -441,6 +441,7 @@ and pat_cons_s (p : pattern) : string =
 (* Several fields only come from an AST that desugar.ml has rewritten. *)
 and pat_app_s (p : pattern) : string =
   match p with
+  | PCtor (n, _) when n = list_ctor -> pat_atom_s p
   | PCtor (n, [ PInt i ]) when i < 0 -> Printf.sprintf "%s (%d)" n i
   | PCtor (n, [ p ]) -> n ^ " " ^ pat_atom_s p
   | PCtor (n, (_ :: _ as ps)) -> n ^ " " ^ pat_atom_s (PTuple ps)
@@ -452,6 +453,8 @@ and pat_atom_s (p : pattern) : string =
   | PVar x -> x
   | PInt i -> string_of_int i
   | PCtor (n, []) -> n
+  | PCtor (n, ps) when n = list_ctor ->
+      "[" ^ String.concat "; " (List.map pat_s ps) ^ "]"
   | PCtor _ -> "(" ^ pat_s p ^ ")"
   | PNil -> "[]"
   | PCons _ | POr _ | PAs _ -> "(" ^ pat_s p ^ ")"
@@ -472,6 +475,8 @@ and pat_atom_s (p : pattern) : string =
 (* What stands between `let` and `=`: parser.mly's [let_binding]. *)
 let let_pat_s (p : pattern) : string =
   match p with
+  | PCtor (n, _) when n = list_ctor -> pat_s p
+  | PCtor (_, [ PCtor (n, _) ]) when n = list_ctor -> "(" ^ pat_s p ^ ")"
   | PCtor (_, [ (PInt _ | PNil) ]) | PAs ((PVar _ | PWild | PCtor (_, [])), _) ->
       "(" ^ pat_s p ^ ")"
   | PCtor _ -> pat_app_s p
@@ -696,6 +701,17 @@ let fun_header f ps ret =
   group (text f ^^ nest 4 (concat (List.map (fun s -> line ^^ text s) ps))
          ^^ text ret_s)
 
+(* What stands before the body of a definition, the body, and whether the
+   body is the `fun` of `let f = fun ..`. *)
+let fun_parts f ps ret body =
+  match ps with
+  | [ (p, _) ] when p = value_param ->
+      let t = match ret with
+        | TVar { contents = None } -> "" | t -> " : " ^ typ_s t in
+      (text (f ^ t ^ " ="), body, true)
+  | _ ->
+      let ps, body = split_params ps body in (fun_header f ps ret, body, false)
+
 let rec pp cx (c : ctx) (e : expr) : doc =
   if needs_parens cx c e then
     let inner = pp cx { lvl = p_seq; fol = FEnd; stmt = false; start = c.start } e in
@@ -716,6 +732,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
   | Var x -> text x
   | Selector s -> text s
   | Unit -> text "()"
+  | Sugar (Operator s) -> text ("( " ^ s ^ " )")
   | Nil -> text "[]"
   | Coord (x, y, z) ->
       let part = function
@@ -828,11 +845,11 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         | Some k -> Some (if recursive then k + 1 else k) | None -> None in
       let docs, _ =
         List.fold_left (fun (docs, k) b ->
-          let header, b = match b with
-            | BFun (f, ps, ret, b) ->
-                let ps, b = split_params ps b in (fun_header f ps ret, b)
+          let header, b, value = match b with
+            | BFun (f, ps, ret, b) -> fun_parts f ps ret b
             | BPat (p, e) ->
-                let t, e = let_annot e in (text (let_pat_s p ^ t ^ " ="), e) in
+                let t, e = let_annot e in
+                (text (let_pat_s p ^ t ^ " ="), e, false) in
           (* k: the token before the function's name *)
           let st = match k with
             | Some k -> after cx (k + 1) (fun t -> t = EQUAL) | None -> None in
@@ -847,7 +864,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let last = List.length docs = List.length bs - 1 in
           let d =
             lead ^^
-            group (header ^^ nest 2 (sep ^^ db)
+            group (header ^^ fun_body value b sep db
                    ^^ if last then line ^^ text "in" else Empty) in
           (d :: docs, next)) ([], first) bs in
       let_rest cx c akx (concat (List.rev docs)) body
@@ -931,6 +948,15 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       text "match " ^^ ds ^^ text " with" ^^ arms_doc cx c w arms
   | If _ -> pp_if cx c a ie
   | Closure _ -> raise (Format_error "closure node has no surface syntax")
+
+(* The body [db] of a function after its header. A `fun` or `function`
+   that is the whole value starts on the header's line. *)
+and fun_body value b sep db =
+  if value && not (hard_of sep) then
+    match strip_loc b with
+    | Sugar _ -> nest 2 (text " " ^^ db)
+    | _ -> text " " ^^ db
+  else nest 2 (sep ^^ db)
 
 and juxtaposed cx c f args =
   let head = pp cx (sub ?start:c.start p_simple FOp) f in
@@ -1196,12 +1222,11 @@ let rec def_doc ?(pub = false) ?(kw = "type") cx (d : def) (k : int option) : do
             let rec mentions e =
               e = Var f || List.exists mentions (sub_exprs e) in
             if mentions body then "let rec " else "let " in
-      let ps, body = split_params ps body in
-      let header =
-        text ((if pub then "pub " else "") ^ kw) ^^ fun_header f ps ret in
+      let header, body, value = fun_parts f ps ret body in
+      let header = text ((if pub then "pub " else "") ^ kw) ^^ header in
       let sep = brk cx line st in
       let db = pp cx (sub ~stmt:true ?start:st p_seq FEnd) body in
-      group (header ^^ nest 2 (sep ^^ db))
+      group (header ^^ fun_body value body sep db)
   | TypeAlias (n, params, t) ->
       let st = match k with
         | Some k -> start_of_idx cx (after cx (k + 1) (fun t -> t = EQUAL))

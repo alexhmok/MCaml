@@ -154,6 +154,7 @@ and sugar =
   | Bit of bitop * expr * expr
   | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
+  | Operator of string                          (* ( + ), one of Desugar.operators *)
   | AppRight of expr * expr                     (* f @@ x *)
   | Assert of Srcloc.t * expr                   (* the position is part of the message, so it survives MCAML_NO_LOCS *)
 
@@ -177,6 +178,16 @@ let pub_funs : (string * Srcloc.t) list ref = ref []
    the parser's own strings (compare with ==). alpha.ml rejects a use of
    such a name in its own body. *)
 let nonrec_funs : string list ref = ref []
+
+(* The parser's `let f = fun x -> ..` (or `function`): a [Fun] or local
+   function whose one parameter has this name, whose return type is the
+   type given to f, and whose body is the `fun`. desugar.ml takes the
+   parameters out of it. *)
+let value_param = "__value"
+
+(* The parser's `[p; q]` as a pattern: this constructor with the elements
+   as its arguments. desugar.ml makes it `p :: q :: []`. *)
+let list_ctor = "[]"
 
 (* Peel location wrappers off an expression (shallow: only the head). *)
 let rec strip_loc (e : expr) : expr =
@@ -229,7 +240,8 @@ let sub_exprs (e : expr) : expr list =
        | Downto (_, a, b, c) -> [a; b; c]
        | Update (a, fs) -> a :: List.map snd fs
        | Function arms -> List.map snd arms
-       | Lnot a | Assert (_, a) -> [a])
+       | Lnot a | Assert (_, a) -> [a]
+       | Operator _ -> [])
 
 (* Every subexpression satisfying [p] with its location, preorder. *)
 let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
@@ -328,6 +340,7 @@ let map_sub ?(pat = fun (p : pattern) -> p) (r : expr -> expr) (e : expr) : expr
          | Update (a, fs) -> Update (r a, List.map (fun (f, v) -> (f, r v)) fs)
          | Function arms -> Function (List.map (fun (p, b) -> (pat p, r b)) arms)
          | Lnot a -> Lnot (r a)
+         | Operator _ -> s
          | AppRight (a, b) -> AppRight (r a, r b)
          | Assert (l, a) -> Assert (l, r a))
 

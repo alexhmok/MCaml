@@ -66,6 +66,18 @@ globals or functions at once (`EV:top_and`; a repeated name:
 `C:top-level let and, same name`). Since any function may use any other,
 functions defined this way do see each other, unlike in OCaml.
 
+`let f = fun x y -> e` and `let f = function p -> e | …` define a function
+exactly as `let f x y = e` does (`EV:def_fun`, `EV:def_function`,
+`EV:same code`), also after `rec` and `and` (`EV:def_rec`, `EV:def_and`) and
+for local functions after `let rec` (`EV:def_local`). A type may be given,
+`let f : int -> int = fun x -> …`; it can make several nested `fun`s one
+function (`fun a -> fun b -> …` of type `int -> int -> int`), or say that
+what `f` returns is a function (`EV:def_result`, `C:let f = fun, result type`,
+`C:let f = fun, no function type`, `C:let f = fun, too many parameters`,
+`C:let f = fun, parameter type`). `let rec` of anything else is an error
+(`C:let rec of a value`, `C:local let rec of a value`), and so is a top-level
+`let f = add 1`: write `let f x = add 1 x`.
+
 1.2. **`include "path"`.** Before lexing, a line consisting of exactly
 `include "path"` is replaced by that file's contents. Paths resolve
 against the including file's directory (the cwd for stdin); each file
@@ -196,6 +208,7 @@ decl       ::= "let" binding ("and" binding)*
              | "pub"? "let" fundef
              | "pub"? "let" "rec" fundef ("and" fundef)*
 fundef     ::= ID params (":" typ)? rhs
+             | ID (":" typ)? "=" (a `fun` or `function`)
 binding    ::= fundef | (ID | tpattern) (":" typ)? rhs
              (at the top level: an ID, `()` or `_`)
 rhs        ::= "=" seq_expr | "=" expr "," {expr ","}     (tuple)
@@ -238,6 +251,7 @@ expr       ::= simple | simple simple simple*             (call, `f x y`)
              | "match" (seq_expr | expr "," {expr ","}) "with" "|"? arm ("|" arm)*
              | "function" "|"? arm ("|" arm)*
 simple     ::= INT | FLOAT | "true" | "false" | STRING | ID
+             | "(" operator ")"                           (§14.7)
              | "(" ")" | "(" seq_expr (":" typ)? ")" | "begin" seq_expr? "end"
              | "(" expr "," {expr ","} (":" typ)? ")"     (tuple)
              | "{" (simple "with")? field (";" field)* ";"? "}"
@@ -251,6 +265,7 @@ pattern    ::= cpat ("|" cpat)* | pattern "as" ID
 cpat       ::= bpat ("::" cpat)?
 bpat       ::= apat | CTOR apat
 apat       ::= INT | "-" INT | ID | "[" "]"
+             | "[" pattern (";" pattern)* ";"? "]"
              | "(" tpattern (":" typ)? ")" | precord
 precord    ::= "{" pfield (";" pfield)* (";" "_")? ";"? "}"
 pfield     ::= ID ("=" pattern)?
@@ -311,6 +326,13 @@ direct call (`EV:same code`).
 nested `match` takes every following `| arm`, so parenthesize an inner
 match (as in `D:d23_tuple_in_ctor`). A lambda body is an `expr`, so a
 trailing `; e` sequences outside the lambda. *Unpinned.*
+
+`fun`, `function`, `match`, `let` and `if` need no parentheses as the
+right operand of any operator: `x |> fun v -> …`, `1 + match x with …`,
+`a :: if c then l else []`. They extend as far as possible, taking the
+operators after them. `EV:right_fun`, `EV:right_function`, `EV:right_if`,
+`EV:right_match`, `EV:right_let`, `EV:right_minus`. As in OCaml they do
+as an argument: `f (fun x -> …)` (`C:fun as an argument`).
 
 3.5. **`let` with a pattern** takes any pattern (§12.2) that always
 matches: tuples, records, constructors of one-constructor types, `_`,
@@ -649,7 +671,10 @@ floats and bools: `D:d10_bool_field` … `D:d13_adt_in_adt`,
 stored in them too (§14.6).
 
 12.2. Patterns: constructor (nested), int literal (including negative),
-variable, wildcard `_`, `[]`, `h :: t`, tuple, record (fields in any
+variable, wildcard `_`, `[]`, `h :: t`, `[p; q]` (a list of exactly two,
+the same as `p :: q :: []`: `EV:list_pat`, `EV:list_pat_values`,
+`EV:list_pat_nested`, `EV:same code`, `C:list pattern, not exhaustive`,
+`C:list pattern, unreachable`, `C:list pattern, element type`), tuple, record (fields in any
 order, omitted fields are wildcards). `D:d04_nested_patterns`,
 `D:d06_int_literal_arms`, `P:sp23_neg_int_pattern`,
 `D:d07_wildcard_fields`, `D:d14_list_dispatch` … `D:d17_int_literal_heads`,
@@ -804,6 +829,20 @@ specialized), and `MCAML_STRICT_HOT=1` rejects it in a loop: checked by
 `tools/sim_check_closures_in_data.py`. Functions cannot be compared:
 `C:comparing functions`. Data holding one cannot leave a region, like
 any other data (§15.2): `C:function in data leaves a region`.
+
+14.7. **Operators as functions.** `( + )` is the function
+`fun a b -> a + b`, and likewise for `+ - * / % mod`, `+. -. *. /.`,
+`= <> != < > <= >=`, `&& ||`, `@`, `|>`, `@@`, `land lor lxor lsl lsr asr`,
+and with one argument `lnot`, `~-` and `~-.`. Write `( * )` with spaces:
+`(*` opens a comment. `EV:op_fold`, `EV:op_float`, `EV:op_compare`,
+`EV:op_bool`, `EV:op_bits`, `EV:op_append`, `EV:op_apply`. Given all its
+arguments it is the operator itself and costs nothing extra
+(`EV:op_direct`, `EV:op_at`, `EV:same code`); given one of two, it keeps
+that one, evaluated once (`EV:op_partial`, `EV:op_once`). As a value it is
+a lambda like any other (`C:operator of the wrong type`,
+`C:operator given a wrong argument`, `C:operator given too many arguments`).
+`( ! )`, `( := )` and `( :: )` do not exist, since a ref is not a value, and
+a program cannot define operators. *Unpinned.*
 
 ## 15. Regions
 

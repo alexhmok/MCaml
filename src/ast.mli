@@ -112,6 +112,7 @@ and sugar =
   | Bit of bitop * expr * expr
   | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
+  | Operator of string
   | AppRight of expr * expr   (* f @@ x *)
   | Assert of Srcloc.t * expr
 type def =
@@ -130,6 +131,11 @@ val pub_funs : (string * Srcloc.t) list ref
 
 (* Top-level `let f x = ..` names written without `rec`; compare with ==. *)
 val nonrec_funs : string list ref
+
+(* How the parser writes `let f = fun ..` and the pattern `[p; q]`; see
+   ast.ml. Gone after desugar.ml. *)
+val value_param : string
+val list_ctor : string
 
 (* Peel location wrappers off an expression (shallow: only the head). *)
 val strip_loc : expr -> expr

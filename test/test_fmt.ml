@@ -45,7 +45,9 @@ let gen_param () =
 let rec gen_pat d =
   if d = 0 then pick [ PWild; PVar "p"; PInt 3; PInt (-2); PCtor ("A", []); PNil ]
   else
-    match Random.State.int rnd 11 with
+    match Random.State.int rnd 12 with
+    | 11 -> PCtor (list_ctor, List.init (1 + Random.State.int rnd 3)
+                                (fun _ -> gen_pat (d - 1)))
     | 8 -> PAnnot (gen_pat (d - 1), gen_typ ())
     | 9 -> PAnnot (PWild, TUnit)
     | 10 -> let f = "f" in PRecord [ (f, PVar f); ("_", PWild) ]
@@ -73,7 +75,10 @@ let rec gen d =
   if d = 0 || chance 4 then atom ()
   else
     let g () = gen (d - 1) in
-    match Random.State.int rnd 44 with
+    match Random.State.int rnd 47 with
+    | 44 | 45 -> Sugar (Operator (fst (pick Desugar.operators)))
+    | 46 -> LetFun (true, List.init (1 + Random.State.int rnd 2)
+                            (fun _ -> gen_value g), g ())
     | 36 -> Annot (g (), gen_typ ())
     | 37 -> Sugar (AppRight (g (), g ()))
     | 38 -> Sugar (Assert (Srcloc.none, g ()))
@@ -132,19 +137,41 @@ and gen_local g =
    List.init (Random.State.int rnd 3) (fun _ -> gen_param ()),
    (if chance 2 then TVar (ref None) else gen_typ ()), g ())
 
+(* `rec f = fun ..`, `let f : t = function ..` *)
+and gen_value g =
+  (pick [ "go"; "aux" ], [ (value_param, TUnit) ],
+   (if chance 2 then TVar (ref None) else gen_typ ()),
+   if chance 2 then
+     Lambda (List.init (1 + Random.State.int rnd 2) (fun _ -> gen_param ()), g ())
+   else Sugar (Function (List.init (1 + Random.State.int rnd 3)
+                           (fun _ -> gen_arm g))))
+
 let gen_type_def () =
   match Random.State.int rnd 3 with
   | 0 -> TypeAlias ("s", pick [ []; [ "a" ]; [ "a"; "b" ] ], gen_typ ())
   | 1 -> TypeDecl ("t", [ "a" ], [ ("A", []); ("B", [ TInt; TParam "a" ]) ])
   | _ -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
 
+(* What the parser makes of `let v = e`. *)
+let value e =
+  let rec is_fun = function
+    | Lambda _ | Sugar (Function _) -> true
+    | Annot (e, _) -> is_fun e
+    | _ -> false in
+  if not (is_fun e) then Val ("v", e)
+  else
+    let t, e = match e with
+      | Annot (e, t) -> (t, e) | e -> (TVar (ref None), e) in
+    Fun ("v", [ (value_param, TUnit) ], t, e)
+
 let gen_def () =
-  match Random.State.int rnd 10 with
+  match Random.State.int rnd 11 with
+  | 10 -> let (n, ps, t, b) = gen_value (fun () -> gen 3) in Fun (n, ps, t, b)
   | 8 -> Do (pick [ PWild; PAnnot (PWild, TUnit); PAnnot (PWild, TInt) ], gen 4)
-  | 9 -> Val ("v", Annot (gen 3, gen_typ ()))
+  | 9 -> value (Annot (gen 3, gen_typ ()))
   | 6 -> gen_type_def ()
   | 7 -> TypeRec (List.init (2 + Random.State.int rnd 2) (fun _ -> gen_type_def ()))
-  | 0 -> Val ("v", gen 4)
+  | 0 -> value (gen 4)
   | 1 -> TypeDecl ("t", pick [ []; [ "a" ]; [ "a"; "b" ] ],
                    [ ("A", []); ("B", [ TInt; TTuple [ TInt; TBool ] ]);
                      ("C", [ TParam "a"; TFun ([ TInt ], TInt) ]) ])
@@ -219,6 +246,10 @@ let traps () =
       ("trailing semicolons", "type t = { a : int; b : int; }\nlet f x = begin x; [1; 2; (* a *)]; [| 1; |]; (x; y;) (* b *); end\n");
       ("tuples without parentheses", "let f a b = let c, d = b, a in let e = c, (* 1 *) d in match a, (* 2 *) b with | 0, _ -> 1 | c, d as e when c > d -> 2\nlet g x = x, 1\n");
       ("top-level statements", "(* a *) let () = f () (* b *)\nlet _ = 1, 2\n(* c *)\nlet a = [| 1 |] (* d *) and b : arr[int, 1] = [| 2 |]\n\nand h x = (* e *) x\n");
+      ("open constructs after an operator", "let f x c l = 1 + match x with 0 -> 1 | _ -> 2\nlet g x c l = (x |> fun a -> a) + (1 + (match x with _ -> 2)) * 3; 1 :: if c then l else []\nlet h c = - if c then 1 else 2 + 3; c && not c || let d = c in d\n");
+      ("list patterns", "let f l = match l with [a; (* 1 *) 1 | 2; _ as b;] -> 0 | [[x]; []] | [(x, _)] | Some [x] -> 1 | (a :: b :: []) -> 2\nlet g p = let [a; b] = p in a\n");
+      ("operators as functions", "let f a = ( + ) 1 2 + (mod) a 3 |> ( * ) 2; g (-) (<>) (!=) ( *. ) (~-.) (@) (lnot) (lsl) (&&); (( + )); ( - ) (- a) (-1)\n");
+      ("let f = fun", "let f = (* 1 *) fun x (* 2 *) -> x (* 3 *)\nlet rec g : int -> int = (* 4 *) function 0 -> 1 | (* 5 *) n -> (* 6 *) g n\nand h = function _ -> 1\npub let i = (fun x -> x : int -> int)\nlet j x = let rec k : int -> int = fun x -> k x and l = function 0 -> 1 in (* 7 *) k x\nlet m = function _ -> 1 and n = fun (a, b) () -> a\n");
       ("nested comments", "(* a (* b *) \"*)\" '\"' c *) let f x = x (* (* *) *)\n");
       ("empty things", "let f () = g [||] [] () (h ())\n") ]
 
@@ -251,6 +282,14 @@ let everyday () =
   check_fmt "a function after @@"
     "let f g = g @@ fun x->x+1\nlet () = f  @@ 3\n"
     "let f g = g @@ fun x -> x + 1\nlet () = f @@ 3\n"
+
+let values () =
+  check_fmt "let f = fun and function"
+    "let f=fun x->x\nlet rec size = function Leaf -> 0 | Node l->1+size l\nlet g l = let rec go : int -> int = function 0->1 | n->go n in go l\n"
+    "let f = fun x -> x\nlet rec size = function\n  | Leaf -> 0\n  | Node l -> 1 + size l\nlet g l =\n  let rec go : int -> int = function\n    | 0 -> 1\n    | n -> go n\n  in\n  go l\n";
+  check_fmt "list patterns and operators"
+    "let f l = match l with [ a;b ]->(+) a b | a::[]->(mod) a 2\n"
+    "let f l =\n  match l with\n  | [a; b] -> ( + ) a b\n  | a :: [] -> ( mod ) a 2\n"
 
 let comments () =
   check_fmt "comment placement"
@@ -292,6 +331,7 @@ let suite =
       Alcotest.test_case "precedence traps" `Quick traps;
       Alcotest.test_case "layout" `Quick layout;
       Alcotest.test_case "everyday forms" `Quick everyday;
+      Alcotest.test_case "functions as values" `Quick values;
       Alcotest.test_case "comments" `Quick comments;
       Alcotest.test_case "include directives" `Quick includes;
     ]) ]

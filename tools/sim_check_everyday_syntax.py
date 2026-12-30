@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check for scripts/tests/test_everyday_syntax.mcaml: `<>`, `mod`,
 `not`, `@@`, patterns and annotations in `let`, `let .. and ..`, record
-shorthand, top-level `let () =`, `assert`.
+shorthand, list patterns, operators as functions, `let f = fun ..`,
+top-level `let () =`, `assert`.
 
 Every `let t_NAME () = .. (* N *)` in the source must return N. The
 top-level statements run through __globals_init, over more than one tick.
@@ -48,6 +49,13 @@ SAME = [
     ("let f r = match r with { x = x; y = y } -> x + y", "let f r = let { x; y } = r in x + y"),
     ("let f r = match r with { x = x } -> x", "let f { x; _ } = x"),
     ("let f x y = { x = x; y = y }", "let f x y = { x; y; }"),
+    ("let f a b = a + b", "let f a b = ( + ) a b"),
+    ("let f a b = a % b * 2", "let f a b = ( mod ) a b * 2"),
+    ("let f a b = a - b", "let f = fun a b -> a - b"),
+    ("let f (a : int) (b : int) : int = a - b", "let f : int -> int -> int = fun a b -> a - b"),
+    ("let f (a : int) (b : int) : int = a - b", "let f : int -> int -> int = fun a -> fun b -> a - b"),
+    ("let rec f x = match x with 0 -> 0 | n -> f (n - 1)", "let rec f = function 0 -> 0 | n -> f (n - 1)"),
+    ("let f l = match l with a :: b :: [] -> a + b | _ -> 0", "let f l = match l with [a; b] -> a + b | _ -> 0"),
     ("let f r x = { r with x = x }", "let f r x = { r with x }"),
 ]
 

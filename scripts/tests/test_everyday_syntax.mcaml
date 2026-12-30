@@ -1,6 +1,7 @@
 (* Everyday OCaml syntax: `<>`, `mod`, `not`, `@@`, patterns and
    annotations in `let`, `let .. and ..`, record shorthand, trailing `;`,
-   top-level `let () =`, `assert`. Every `t_` function returns the number
+   list patterns, operators as functions, `let f = fun ..`, top-level
+   `let () =`, `assert`. Every `t_` function returns the number
    in its comment; tools/sim_check_everyday_syntax.py also runs the `a_`
    functions, whose assertions may fail, and `__globals_init`, which runs
    the top-level statements. *)
@@ -142,6 +143,95 @@ let t_trailing () =
   let rec len l = match l with [] -> 0 | _ :: t -> 1 + len t in
   let n = begin log[1] := 1; len [1; 2; 3;]; end in
   (log[1] := n; n + log[1];) (* 6 *)
+
+(* ---- open constructs after an operator ---- *)
+
+let t_right_fun () = (5 |> fun v -> v + 1) + (double @@ 1 + match 2 with 2 -> 3 | _ -> 4) (* 14 *)
+let t_right_function () = 1 |> function 1 -> 20 | _ -> 30 (* 20 *)
+let t_right_if () =
+  let f c = match 1 :: if c then [2; 3] else [] with _ :: h :: _ -> h | _ -> 0 in
+  f true * 10 + f false (* 20 *)
+let t_right_match () =
+  let f x = 1 + match x with 0 -> 5 | _ -> 6 in
+  f 0 * 10 + f 1 (* 67 *)
+let t_right_let () = 2 * let x = 3 in x + 1 (* 8 *)
+let t_right_minus () = let f c = - if c then 1 else 2 in f true * 10 + f false (* -12 *)
+
+(* ---- definitions written with `fun` and `function` ---- *)
+
+type tree = Leaf | Node of tree * int * tree
+type op2 = int -> int -> int
+
+let rec size = function Leaf -> 0 | Node (l, _, r) -> size l + 1 + size r
+let plus = fun a b -> a + b
+let minus : int -> int -> int = fun a b -> a - b
+let times : op2 = fun a (b : int) -> a * b
+let nested : int -> int -> int = fun a -> fun b -> a * 10 + b
+let paren = (fun a -> a + 1 : int -> int)
+let result : int -> int -> int = fun a -> if a > 0 then plus a else minus a
+let nothing : unit -> int = fun () -> 5
+let mul_pair = fun (a, b) -> a * b
+let same_type = fun x -> x
+let rec even = function 0 -> true | n -> odd (n - 1)
+and odd : int -> bool = fun n -> if n = 0 then false else even (n - 1)
+let fst2 = function a, _ -> a
+and snd2 = fun (_, b) -> b
+
+let t_def_function () = size (Node (Node (Leaf, 1, Leaf), 2, Leaf)) (* 2 *)
+let t_def_fun () = plus 1 2 * 1000 + minus 9 4 * 100 + times 2 3 * 10 + nested 0 7 (* 3567 *)
+let t_def_paren () = paren 3 (* 4 *)
+let t_def_result () = result 3 4 * 10 + result (-3) 4 (* 63 *)
+let t_def_unit () = nothing () (* 5 *)
+let t_def_pattern () = mul_pair (3, 4) (* 12 *)
+let t_def_poly () = if same_type true then same_type 3 else 0 (* 3 *)
+let t_def_rec () = int_of (even 10) * 10 + int_of (odd 10) (* 10 *)
+let t_def_and () = fst2 (1, 2) * 10 + snd2 (3, 4) (* 14 *)
+let t_def_value () = twice (plus 3) 1 (* 7 *)
+let t_def_local () =
+  let rec down : int -> int = function 0 -> 7 | n -> down (n - 1)
+  and up = fun n -> if n > 9 then n else up (n + 1) in
+  down 5 * 100 + up 0 (* 710 *)
+
+(* ---- list patterns ---- *)
+
+let shape_of l =
+  match l with
+  | [] -> 1
+  | [_] -> 2
+  | [1; b] -> b * 10
+  | [_; (3 | 4 as b)] -> b * 100
+  | [a; _; c;] -> a + c
+  | _ :: _ -> 3
+let t_list_pat () =
+  shape_of [] + shape_of [9] * 10 + shape_of [2; 5] * 100 + shape_of [1; 2; 3; 4] * 1000 (* 3321 *)
+let t_list_pat_values () = shape_of [1; 7] * 10000 + shape_of [5; 4] * 10 + shape_of [2; 9; 6] (* 704008 *)
+let t_list_pat_nested () =
+  match [[1]; [2; 3]], (4, 5) with
+  | [[a]; [b; c]], (d, _) -> a * 1000 + b * 100 + c * 10 + d
+  | _ -> 0 (* 1234 *)
+
+(* ---- operators as functions ---- *)
+
+let rec fold f acc = function [] -> acc | h :: t -> fold f (f acc h) t
+let rec map f = function [] -> [] | h :: t -> f h :: map f t
+
+let t_op_fold () = fold ( + ) 0 [1; 2; 3] * 100 + fold ( * ) 1 [2; 5] + fold (-) 0 [1; 1] (* 608 *)
+let t_op_direct () = ( + ) 1 2 * 100 + (mod) (-7) 3 * 10 + ( ~- ) (-4) (* 324 *)
+let t_op_partial () = fold ( + ) 0 (map (( - ) 10) [1; 2]) + (3 |> ( * ) 2) (* 23 *)
+let t_op_at () = ( - ) 9 @@ 4 (* 5 *)
+let t_op_float () = to_int (fold ( +. ) 0.5 [1.5; 2.0]) + to_int (( ~-. ) 2.0) (* 2 *)
+let t_op_compare () =
+  let pick f a b = if f a b then a else b in
+  pick ( < ) 3 4 * 1000 + pick ( > ) 3 4 * 100 + pick ( <> ) 5 5 * 10 + int_of (( = ) 1 1) (* 3451 *)
+let t_op_bool () = int_of (( && ) true (not false)) * 10 + int_of (fold ( || ) false [false; true]) (* 11 *)
+let t_op_bits () = fold (lxor) 0 [5; 3] * 100 + ( lsl ) 1 3 * 10 + (lnot) 0 (* 679 *)
+let t_op_append () = fold ( + ) 0 (fold ( @ ) [1] [[2]; [3; 4]]) (* 10 *)
+let t_op_apply () = ( |> ) 3 double * 10 + ( @@ ) double 4 (* 68 *)
+let t_op_once () =
+  let n = ref 0 in
+  let next u = n := !n + 1; !n in
+  let f = ( - ) (next 0) in
+  f 0 * 100 + f 0 * 10 + !n (* 111 *)
 
 (* ---- negative literals ---- *)
 

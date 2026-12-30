@@ -19,3 +19,7 @@ val ends_in_unit : Ast.expr -> bool
 
 (* What [a op b] evaluates to on int32 values. *)
 val fold_bit : Ast.bitop -> int -> int -> int
+
+(* Every operator that can be written as a function, `( + )`. *)
+type operator
+val operators : (string * operator) list

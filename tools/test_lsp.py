@@ -328,7 +328,8 @@ def check_7h(c, tmp):
             "  let wide = 1 and tall = 2 in\n"
             "  let ((first : int), _) = (wide, 3) in\n"
             "  area { wide; tall } + first\n"
-            "let () = assert (go () = 3)\n")
+            "let () = assert (go () = 3)\n"
+            "let rec size = function [first; _] -> first | l -> size l\n")
     d = open_doc(c, uri, text)
     check(d == [], f"everyday forms: no diagnostics (got {d})")
     lines = text.split("\n")
@@ -345,6 +346,12 @@ def check_7h(c, tmp):
           f"a name in an annotated pattern (got {target(5, 'first')})")
     check(target(6, "go") == (2, lines[2].index("go")),
           f"a call in a top-level statement (got {target(6, 'go')})")
+    at = lines[7].rindex("first")
+    r = c.request("textDocument/definition", {
+        "textDocument": {"uri": uri}, "position": {"line": 7, "character": at}})
+    s = (r.get("result") or {}).get("range", {}).get("start")
+    check(s == {"line": 7, "character": lines[7].index("first")},
+          f"a name in a list pattern of `let f = function` (got {s})")
 
 
 def new_client():
