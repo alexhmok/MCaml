@@ -207,8 +207,14 @@ def programs(config):
             sim.DIR = out
             w = sim.World()
             w.chain_limit = 65536
+            # what another program left in this world must not matter
+            w.storage["mcaml:tmp"] = {f"j__str_p{n}": {"h0": "a", "h9": 1}
+                                      for n in range(30)}
             if os.path.exists(os.path.join(out, "__globals_init.mcfunction")):
                 run(w, "__globals_init")
+            if any("h9" in w.storage["mcaml:tmp"].get("j" + f.split(".")[0], {})
+                   for f in os.listdir(out)):
+                bad.append(f"{config}, {name}: an old key is left for the joins")
             if name == "load" and w.chat != ["hi", "a-b3"]:
                 bad.append(f"{config}, {name}: at load {w.chat}")
             lits = len(w.storage.get("mcaml:rt", {}).get("lits", []))
@@ -235,9 +241,10 @@ def packed() -> list:
     """The packed program stores its literals when it is loaded."""
     with tempfile.TemporaryDirectory() as d:
         out, pack = os.path.join(d, "out"), os.path.join(d, "pack")
-        subprocess.run([os.path.join(REPO, "mcaml"), "-o", out], check=True,
-                       text=True, stdout=subprocess.DEVNULL,
-                       input='let f () = print_endline "a"\n')
+        path = os.path.join(d, "p.mcaml")
+        with open(path, "w") as f:
+            f.write('let f () = print_endline "a"\n')
+        assert compile_src(path, out, {}) is None
         subprocess.run([sys.executable, os.path.join(REPO, "tools", "pack_datapack.py"),
                         "--input", out, "--name", "t", "--output", pack],
                        check=True, stdout=subprocess.DEVNULL)

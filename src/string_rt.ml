@@ -432,6 +432,8 @@ let rec merge = function
   | p :: r -> p :: merge r
   | [] -> []
 
+let keys name = "mcaml:tmp j" ^ name
+
 (* Each hole gets a key in its shape's own compound, so nothing is left
    over there from another one. Handles and codes go in as numbers under
    the same keys of `mcaml:tmp args` first. *)
@@ -452,7 +454,6 @@ let join d pieces =
       | `T t -> unquoted t | `H (k, _) -> sprintf "$(%s)" k) keyed) in
     let macro = List.exists (fun (_, h) ->
       match h with Str _ | Chr _ -> true | Int _ | Bool _ -> false) holes in
-    let keys name = "mcaml:tmp j" ^ name in
     let slow = numbered "p" (fun name ->
       let n = List.length keyed in
       sprintf "data modify storage %s.p set value [%s]" j
@@ -606,7 +607,12 @@ let reset_file = "__str_reset"
 
 let init literals =
   let all f = String.concat "," (List.init 256 f) in
-  [ sprintf "data modify storage %s tab set value [%s]" rt
+  (* Storage outlives the program: a key that an earlier one left in a
+     shape of the same number would send every such join the slow way. *)
+  List.filter_map (fun (n, _) ->
+    if String.starts_with ~prefix:"__str_p" n
+    then Some ("data remove storage " ^ keys n) else None) (List.rev !made_files)
+  @ [ sprintf "data modify storage %s tab set value [%s]" rt
       (all (fun i -> sprintf "{s:%s}" (char_text i)));
     sprintf "data modify storage %s codes set value {%s}" rt
       (all (fun i -> sprintf "%s:%d" (char_text i) i));

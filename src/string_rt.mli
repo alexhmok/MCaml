@@ -55,7 +55,8 @@ val join : string -> piece list -> string list
 val print : may_be_open:bool -> piece list -> string list
 val flush : string list
 
-(* Runs at load, after `init`; the literals are strings 0, 1, … *)
+(* Runs at load, after `init`; the literals are strings 0, 1, … To be made
+   after all joins. *)
 val init_file : string
 val init : string list -> string list
 (* Empties the heap but for that many literals. *)

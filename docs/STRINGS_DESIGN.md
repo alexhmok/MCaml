@@ -93,7 +93,9 @@ for one: the line is only as long as the compound itself needs, or 2 characters 
 For more texts this is accepted as fuzzed, not proved: the fuzz has such attempts (`",h0:"",h1:"` and others), and 7 million
 random lines of up to 5 texts made of quotes, backslashes and keys, tried on the sim's parser, gave none. A miss would store a
 wrong text; it could not run a command, because the command and its target come before the first text. Numbers go in unquoted.
-Texts that fail the comparison take `__str_slow`.
+Texts that fail the comparison take `__str_slow`. The comparison is with a compound of the shape's own (`mcaml:tmp
+j__str_p<N>`), which `__strings_init` removes: storage outlives a `/reload`, and an old program's extra key there would send every
+such join the slow way (right, but 8 times the cost; found on a server).
 
 **The slow join** halves the texts until each part survives quoting or is a single `"` or `\`, which is stored escaped. It joins
 16 parts per round, in up to 4 rounds (65536 parts), with the escapes doubled once per round to come.
