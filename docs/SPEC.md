@@ -31,6 +31,7 @@ If you change a rule, change its test in the same commit.
 | `NR:name` | `scripts/tests/test_nested_ref.mcaml` | `tools/sim_check_nested_ref.py` |
 | `SX:name` | `scripts/tests/test_syntax.mcaml` | `tools/sim_check_syntax.py` |
 | `OF:name` | `scripts/tests/test_ocaml_functions.mcaml` | `tools/sim_check_ocaml_functions.py` |
+| `GT:name` | `scripts/tests/test_generic_types.mcaml` | `tools/sim_check_generic_types.py` |
 | `CD:name` | `scripts/tests/test_closures_in_data.mcaml` | `tools/sim_check_closures_in_data.py` |
 | `MT:name` | `scripts/tests/test_mutual_tail.mcaml` | `tools/sim_check_mutual_tail.py` |
 | `MR` | `scripts/tests/multirun_guard.mcaml` | `tools/sim_check_multirun.py` |
@@ -78,11 +79,9 @@ Diagnostics inside included text name the included file and line:
   (`P-rej:type_decl_no_forward_ref`), itself, or the other types of its
   `type … and …` group: `SX:t_mutual_types`, `SX:t_mutual_record`. An
   alias (§4.9) may name a type declared later: `SX:t_alias_adt`.
-- A function may call a function defined later. The callee is then
-  seen at its (monomorphic) inferred type, not its generalized scheme,
-  so a polymorphic function used at two types must be declared before
-  those uses: `E:e37_forward_call_monotype`,
-  `E-rej:poly_use_before_decl`.
+- A function may call a function defined later, a polymorphic one at
+  several types too: `E:e37_forward_call_monotype`, `GT:t_forward`,
+  `GT:t_forward_list`. How: §5.7.
 - A function signature may name a type declared later in the file
   (all type declarations are registered before any function is
   typed). *Unpinned.*
@@ -140,7 +139,8 @@ lsl lsr asr lnot true false`. `P-rej:keyword_not_identifier`
 (`let pos = 1` is a parse error).
 
 2.6. **Type variables** are `'` followed by `[A-Za-z0-9_]*` (`'a`).
-`U:test_parser_g4b/"multi-param decl"`.
+`U:test_parser_g4b/"multi-param decl"`. In a type declaration they are
+its parameters (§4.5), in an annotation unknown types (§5.8).
 
 2.7. **String literals** are `"…"` with escapes `\" \\ \/ \b \f \n \r
 \t`; they may span lines. They are only legal after `cmd!`
@@ -179,7 +179,7 @@ param      ::= ID | "(" ")" | "(" pattern (":" typ)? ")"
              | "type" tbind ("and" tbind)*
 tbind      ::= tparams? ID "=" "|"? ctor ("|" ctor)*
              | tparams? ID "=" typ                      (alias)
-             | ID "=" "{" field_decl (";" field_decl)* "}"
+             | tparams? ID "=" "{" field_decl (";" field_decl)* "}"
 tparams    ::= TYVAR | "(" {TYVAR ","} ")"
 ctor       ::= CTOR | CTOR "of" typ_atom ("*" typ_atom)*
 field_decl ::= ID ":" typ
@@ -304,8 +304,15 @@ destructure through `match`): `D:d21_destructuring_let`,
 top-level `*`, so a tuple-typed field needs parentheses:
 `of (int * int)`. `D:d23_tuple_in_ctor`. ADTs may take type parameters
 (`type 'a box = …`, `type ('a, 'b) either = …`), applied postfix
-(`int box`, `(int, bool) either`): `U:test_parser_g4b/*`. Records
-cannot be parameterized (grammar).
+(`int box`, `(int, bool) either`): `U:test_parser_g4b/*`. So may records
+(`type ('a, 'b) pair = { fst : 'a; snd : 'b }`): `GT:t_construct`,
+`GT:t_pattern_param`, `GT:t_nested_pattern`, `GT:t_function_field`, and
+types declared together (`GT:t_tree`, `GT:t_tree_map`). The parameters
+used must be the ones declared, each once, and a use gives all of them:
+`C:undeclared type variable in a generic record`,
+`C:duplicate record parameter`, `C:generic record without its argument`,
+`C:generic record with too many arguments`. All fields of one value agree
+on them: `C:generic record fields that disagree`.
 
 4.6. **Function types**: `t -> r` (one argument; `t1 * t2 -> r` is one
 tuple argument), `unit -> r` (none, `OF:t_unit_type`), `t1 -> t2 -> r`
@@ -322,7 +329,8 @@ field. `P-rej:ctor_global_namespace`,
 
 4.9. **Aliases** `type t = int`, `type 'a pair = 'a * 'a` stand for
 their right side everywhere, before type checking; messages show the
-expanded type. `SX:t_alias`, `SX:t_alias_arr`; an alias may not lead
+expanded type. `SX:t_alias`, `SX:t_alias_arr`, `GT:t_alias`,
+`GT:t_alias_record`; an alias may not lead
 back to itself (`C:cyclic alias`) or name an unknown type
 (`C:alias of nothing`).
 
@@ -339,8 +347,15 @@ annotations are optional and, when present, checked. `E:e01_infer_arith`,
 Top-level functions generalize (`E:e08_id_int` … `E:e15_id_nullary_ctor`);
 `let`-bound syntactic values generalize (`E:e20_let_generalization`);
 expansive right-hand sides (`ref e` above all) do not — the value
-restriction: `E-rej:value_restriction`. Pattern and lambda binders are
-monomorphic.
+restriction: `E-rej:value_restriction`, `C:value restriction on a ref`,
+`C:value restriction on a function made by a call`. A lambda is such a
+value (`GT:t_let_lambda`). Local functions generalize as well
+(`GT:t_capture`, `GT:t_local_group`), except over the types of enclosing
+variables: `C:captured parameter stays monomorphic`,
+`C:value restriction on a ref in a closure`,
+`C:value restriction on a ref in a local function`. Pattern and lambda
+binders are monomorphic, and so is a function inside its own definition:
+`C:recursion inside a lambda is monomorphic`.
 
 5.2. **Polymorphic functions compile once** — one uniform body, no
 per-type clones (every value is one int, §19.2). `NO_CLONES` in
@@ -361,7 +376,7 @@ take `bool`. `if` conditions must be `bool`: `P-rej:if_cond_must_be_bool`.
 5.5. **Types that cannot be inferred**: static arrays, matrices,
 `darr` and refs passed as parameters must be annotated (a type variable
 never binds to them): `E-rej:tvar_uniform_restriction_darr`,
-`E:e35_darr_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
+`C:a type variable cannot be a ref`, `E:e35_darr_forlift_shared_tvar`, `E:e36_template_with_inferred_param`.
 
 5.6. **Calling a local.** Any local of function type can be called,
 wherever its value came from: a parameter (annotated or not), a pattern
@@ -369,6 +384,36 @@ variable, a field, the result of another call. A local of a type not
 yet known becomes a function by being called: `CD:t_tuple`,
 `CD:t_list`. A local of any other type is an error:
 `C:field is not a function`.
+
+5.7. **Order of typing.** Functions are typed in source order first, a
+call of a later function constraining that function's one type. If that
+finds an error, the program is typed again from the start with every
+function after the ones it uses; functions that use each other form a
+group, generalized together (`GT:t_group`, `GT:t_forward`). Either
+attempt may accept the program. The first one matters because operators
+whose operand types are still unknown mean `int` (§5.4): `let f x y =
+x < y` takes floats when a call with floats comes before it. If both
+fail, the errors of the one with fewer are reported (the first, if
+equal).
+
+5.8. **Type variables in annotations** (parameters, results, lambdas,
+local functions) stand for one unknown type each in the whole top-level
+definition. They ask for no polymorphism: the body may decide what they
+are. `GT:t_id`, `GT:t_map`, `GT:t_lambda`, `GT:t_local`,
+`GT:t_instantiated`, `C:type variable solved by the body`,
+`C:one type variable, two types`,
+`C:type variable shared with a local function`. Messages use the name
+written: `C:type variable shown by its name`. Unlike in OCaml, a local
+function that generalizes over a variable no enclosing variable mentions
+may be used at several types before the definition ends. There is no
+`'a. 'a -> 'a`: a function cannot use itself at two types.
+
+5.9. **`unit` as a type argument.** `unit option`, `unit list`, `id ()`:
+`GT:t_unit_id`, `GT:t_unit_option`, `GT:t_unit_list`, `GT:t_unit_record`,
+`GT:t_unit_event`, `GT:t_unit_map`. `unit -> t` and `'a -> t` with `'a` =
+`unit` are the same type, though a function of the first takes nothing
+at run time: `GT:t_unit_function`, `GT:t_unit_function_2`. The slot of a
+unit value may hold any number; nothing can read it.
 
 5.7. **Unbound names.** Once all signatures are known, a call to a
 name that is neither a local, a constructor, a builtin at its arity
@@ -550,7 +595,10 @@ threaded through a tail-recursive loop across ticks). Elements are
 
 11.3. The loop is an expression of type `unit`; `i` is an immutable
 `int` in scope only in `body`; loops nest: `S:t21_nested_for`,
-`NR:nested_sum`.
+`NR:nested_sum`. `body` is typed like any expression, its value dropped:
+`C:loop bodies are typed`, `C:undefined variable in a loop`,
+`C:loops constrain the parameters they capture`, `GT:t_loop_hof`,
+`GT:t_loop_capture`.
 
 11.4. `for i = hi downto lo do body done` runs `i = hi, hi-1, …, lo`:
 **both** bounds are included, as in OCaml, unlike `to`. So
@@ -646,7 +694,9 @@ tail-recursive: stack depth grows with the length of `a`.
 13.6. **`{ r with f = e; … }`** is a new record with the other fields
 taken from `r`, which is evaluated once, first. `r` may be a name, a
 field or a `!`; parenthesize anything else, calls included. `SX:t_update`,
-`SX:t_update_nested`.
+`SX:t_update_nested`. The type argument of a generic record may change if
+every field that mentions it is replaced: `GT:t_update_type`,
+`GT:t_update_same`, `C:update that changes a type needs every field of it`.
 
 ## 14. Functions, closures, partial application
 
@@ -708,8 +758,8 @@ long as they are only called, not used as values (`SX:t_captures`,
 `C:local function and a static array`). A call is a direct call and a
 self tail call a loop, exactly as for a top-level function
 (`SX:t_rec`, `SX:t_deep`); as a value (`f g`, `let h = g`) it is a
-closure (`SX:t_local_value`). One that uses no enclosing variable is
-polymorphic (`SX:t_local_poly`); any other has a single type.
+closure (`SX:t_local_value`). It may be used at several types (§5.1):
+`SX:t_local_poly`, `GT:t_capture`, `GT:t_value`.
 
 14.6. **Functions in data.** A function is a value like any other, so a
 tuple, record, constructor or list may hold one: `CD:t_tuple`,

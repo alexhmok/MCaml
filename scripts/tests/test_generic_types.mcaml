@@ -121,6 +121,27 @@ let t_value () =                                                      (* 3 *)
 let t_captured_result () =                                            (* 8 *)
   let p = both [1; 2] true in
   let f = fun x -> let (l, b) = p in if b then sum l + x else 0 in f 5
+let t_function_argument () =                                          (* 11 *)
+  let id = fun x -> x in
+  let h = id (fun y -> y + 1) in
+  let twice f x = f (f x) in
+  if twice (id (fun b -> if b then false else true)) (id true)
+  then h 3 + twice h 5 else 0
+let t_nested_local () =                                               (* 14 *)
+  let k = 4 in
+  let outer x =
+    let inner = fun y -> let _ = k in (x, y) in
+    let (_, b) = inner true in
+    let (_, n) = inner k in
+    if b then (x, n) else (x, 0) in
+  let (l, a) = outer [1; 5] in
+  let (t, _) = outer true in
+  if t then sum l + a + k else 0
+let t_ref_through_two () =                                            (* 6 *)
+  let r = ref [] in
+  let push x = r := x :: !r in
+  let both y = push y; push (y + 1) in
+  both 1; both 0; sum !r + length !r - 2
 
 (* --- loops --- *)
 let times f x n = for i = 0 to n do f x done

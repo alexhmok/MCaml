@@ -101,8 +101,10 @@ def type_str(t):
         return f"mat[int, {t[1]}, {t[2]}]"
     if tag == "ref":
         return f"{t[1]} ref"
-    if tag in ("adt", "rec"):
+    if tag == "adt":
         return t[1]
+    if tag == "rec":   # name, type of the first field
+        return t[1] if t[2] == "int" else f"({type_str(t[2])}) {t[1]}"
     if tag == "opt":
         return "int op"
     if tag == "tup":
@@ -273,12 +275,19 @@ def print_program(p):
         out.append(f"type {name} = " + " | ".join(cs))
     if p.use_opt:
         out.append("type 'a op = No | So of 'a")
+    # A record whose first field is not an int has that type as a parameter.
     for name, fields in p.recs:
-        out.append(f"type {name} = {{ " +
-                   "; ".join(f"{f} : {type_str(t)}" for f, t in fields) + " }")
+        generic = fields[0][1] != "int"
+        ts = ["'a" if generic and i == 0 else type_str(t)
+              for i, (_, t) in enumerate(fields)]
+        out.append(f"type {chr(39) + 'a ' if generic else ''}{name} = {{ " +
+                   "; ".join(f"{f} : {t}" for (f, _), t in zip(fields, ts)) + " }")
     for name, vals in p.globals:
         out.append(f"let {name} = [| " + "; ".join(lit(v) for v in vals) + " |]")
     for f in p.funcs:
-        ps = " ".join(f"({n} : {type_str(t)})" for n, t in f.params) or "()"
+        # Half the helpers leave their int parameters for inference to find.
+        open_int = f.kind != "entry" and int(re.sub(r"\D", "", f.name) or 0) % 2
+        ps = " ".join(f"({n} : {chr(39) + n if open_int and t == 'int' else type_str(t)})"
+                      for n, t in f.params) or "()"
         out.append(f"let rec {f.name} {ps} : {type_str(f.ret)} =\n  {print_expr(f.body)}")
     return "\n".join(out) + "\n"
