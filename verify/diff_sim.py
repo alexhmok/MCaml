@@ -264,6 +264,11 @@ def main():
     rng = random.Random(a.seed)
     checked = skipped = bad = slow = simerr = cut = aborted = 0
     for fn in fns:
+        # sim.py keeps every command text it has compiled, macro calls with
+        # their values filled in: gigabytes over a build's random trials.
+        for cache in (sim._OPS, sim._FUNCS, sim._FRESH, sim._GENERAL, sim._PATHS, sim._GETTERS,
+                      sim._STORERS, sim._CONDS, sim._SELECTORS):
+            cache.clear()
         tab, why = table(d, fn)
         if tab is None:
             skipped += 1
