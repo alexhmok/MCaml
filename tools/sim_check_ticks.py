@@ -114,7 +114,7 @@ def main() -> int:
               f"done={w.scores.get('$async_done')} ret={w.scores.get('$ret')}")
         check("async_sum", t.tick >= 1, "never yielded")
 
-        # stress_test S8: stress_loop(1..5000) with a darr through TCO.
+        # stress_test S8: stress_loop(1..5000) with a array through TCO.
         d = build("stress", ["lib/math.mcaml",
                              "scripts/tests/stress_test.mcaml"])
 

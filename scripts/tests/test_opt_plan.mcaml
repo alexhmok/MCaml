@@ -56,7 +56,7 @@ fun licm_unroll(): int = licm_unroll_loop(0, 5, 0)   (* 6 * (0+1+2+3+4) = 60 *)
 fun dot3(a: arr[int, 4], b: arr[int, 4]): int =
   let r = ref 0 in
   for i = 0 to 4 do
-    r := !r + a[i] * b[i]
+    r := !r + a.(i) * b.(i)
   done;
   !r
 

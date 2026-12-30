@@ -56,7 +56,7 @@ fun sq(x: int): int =
   x * x
 sq(7)
 val k = [| 5; 6 |]
-sq(k[0]) + k[1]
+sq(k.(0)) + k.(1)
 type shape = Point
   | Circle of int
 match Circle(3) with
@@ -129,7 +129,7 @@ good(1)
     ]),
     # :load / --include, and :reset keeps --include files.
     ("load", ["--include", "{lib}"], """\
-triple(base[0])
+triple(base.(0))
 :load {lib2}
 quad(2) + triple(1)
 :reset
@@ -174,7 +174,7 @@ loop(0)
     # stopped while paused; a pause inside a caller resumes the caller.
     ("state", ["--max-ticks", "40"], """\
 val g = [| 1; 2 |]
-fun bump(): int = g[0] := g[0] + 10; g[0]
+fun bump(): int = g.(0) <- g.(0) + 10; g.(0)
 bump()
 bump()
 fun count(n: int, acc: int): int = if n = 0 then acc else count(n - 1, acc + 1)

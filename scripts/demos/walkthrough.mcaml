@@ -21,7 +21,7 @@ fun sum_squares(n: int, acc: int): int =
 fun dot(a: arr[int, 4], b: arr[int, 4]): int =
   let acc = ref 0 in
   for i = 0 to 4 do
-    acc := !acc + a[i] * b[i]
+    acc := !acc + a.(i) * b.(i)
   done;
   !acc
 

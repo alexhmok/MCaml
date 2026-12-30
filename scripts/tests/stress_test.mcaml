@@ -71,11 +71,11 @@
                                       tail recursion + an 800-iter TCO
                                       sum, in one entry)
      S8 (stress_loop, i=1..5000)  -> 16392449  (TCO'd 5000-iteration
-                                      loop threading a darr PARAMETER
+                                      loop threading a int array PARAMETER
                                       across the self-tail back-edge,
                                       spanning ~10 ticks under the
                                       default tick_guard budget; the
-                                      one-time darr allocation is
+                                      one-time int array allocation is
                                       folded into the i=1 iteration —
                                       see the S8 section for why) *)
 
@@ -210,11 +210,11 @@ fun test_hof_stress () : int =
 fun mm_row (a: arr[int, 64], b: arr[int, 64], out: arr[int, 64],
             i: int, n: int, j: int, k: int, acc: int) : int =
   if k = n then (
-    out[i * n + j] := acc;
+    out.(i * n + j) <- acc;
     if j + 1 = n then 0
     else mm_row(a, b, out, i, n, j + 1, 0, 0)
   )
-  else mm_row(a, b, out, i, n, j, k + 1, acc + a[i * n + k] * b[k * n + j])
+  else mm_row(a, b, out, i, n, j, k + 1, acc + a.(i * n + k) * b.(k * n + j))
 
 fun mm_rows (a: arr[int, 64], b: arr[int, 64], out: arr[int, 64],
              i: int, n: int) : int =
@@ -226,7 +226,7 @@ fun mm_rows (a: arr[int, 64], b: arr[int, 64], out: arr[int, 64],
 fun sum_arr64 (a: arr[int, 64]) : int =
   let acc = ref 0 in
   for idx = 0 to 64 do
-    acc := !acc + a[idx]
+    acc := !acc + a.(idx)
   done;
   !acc
 
@@ -246,7 +246,7 @@ fun test_matmul_stress () : int =
 
 fun relu_dot (w: arr[float, 8], inp: arr[float, 8], i: int, acc: float) : float =
   if i = 8 then acc
-  else relu_dot(w, inp, i + 1, acc +. relu_f(w[i] *. inp[i]))
+  else relu_dot(w, inp, i + 1, acc +. relu_f(w.(i) *. inp.(i)))
 
 fun test_float_stress () : int =
   let inputs = [| 1.0; 2.0; -1.0; 0.5; 3.0; -2.0; 0.25; 1.0 |] in
@@ -271,25 +271,25 @@ fun step_n (p: particle, n: int) : particle =
 
 fun particle_score (p: particle) : int = p.x + p.y
 
-fun run_particles (results: darr, idx: int, count: int) : int =
+fun run_particles (results: int array, idx: int, count: int) : int =
   if idx = count then 0
   else
     let p0 = { x = idx * 3; y = idx * 2; vx = idx + 1; vy = 10 - idx } in
     let pf = step_n(p0, 10) in
-    array_set(results, idx, particle_score(pf));
+    results.(idx) <- particle_score(pf);
     run_particles(results, idx + 1, count)
 
-fun sum_darr_s (a: darr, n: int) : int =
+fun sum_array_s (a: int array, n: int) : int =
   let acc = ref 0 in
   for i = 0 to n do
-    acc := !acc + array_get(a, i)
+    acc := !acc + a.(i)
   done;
   !acc
 
 fun test_particles_stress () : int =
-  let results = array_make(6, 0) in
+  let results = Array.make(6, 0) in
   let _ = run_particles(results, 0, 6) in
-  if sum_darr_s(results, 6) = 465 then st_pass()
+  if sum_array_s(results, 6) = 465 then st_pass()
   else (cmd! "say [FAIL] test_particles_stress"; st_fail())
 
 (* ==================================================================
@@ -360,7 +360,7 @@ fun run_stress () : int =
 
 (* ==================================================================
    S8 — cross-tick stress: a hand-written TCO'd 5000-iteration loop
-   that threads a `darr` PARAMETER (not a for-loop-lifted free
+   that threads a `int array` PARAMETER (not a for-loop-lifted free
    variable — this exact shape isn't covered by test_dyn_array_params
    or test_tick_stress) across its own self-tail back-edge, alongside
    a running sum, a running mod-hash, a periodic array
@@ -371,7 +371,7 @@ fun run_stress () : int =
    invoked DIRECTLY as the public entry (seed param_0=1, param_1=5000,
    the rest 0, then `/function mcaml:stress_loop`) — there is
    deliberately NO separate `stress_start` wrapper that allocates the
-   darr and then calls this function. A wrapper would call it via a
+   int array and then calls this function. A wrapper would call it via a
    plain synchronous `ICall` (tco.ml only loop-ifies SELF-recursive
    tail calls — see CLAUDE.md — a call to a DIFFERENT function is
    never `return run`-dispatched), and Minecraft's `function` command
@@ -380,9 +380,9 @@ fun run_stress () : int =
    The wrapper's own §4.4 end-of-invocation reset (mandatory on every
    public-entry function once any dynamic-heap feature is used
    anywhere in the program) would then fire immediately after that
-   first yield — wiping `mcaml:scratch`/`mcaml:objpool` while
+   first yield — wiping `mcaml:objpool` while
    `stress_loop` is still mid-flight and has 4000+ iterations left,
-   corrupting the darr this function keeps reading/writing every
+   corrupting the int array this function keeps reading/writing every
    iteration. `mc_test_suite.mcaml`'s async_start -> async_sum has
    this exact wrapper shape too, and is subject to the same hazard in
    principle; it never surfaces there only because async_sum's loop
@@ -394,26 +394,26 @@ fun run_stress () : int =
 
 fun helper13 (x: int) : int = x * 2
 
-(* Factored out so `array_make`'s "must be the direct rhs of a let"
+(* Factored out so `Array.make`'s "must be the direct rhs of a let"
    restriction doesn't force duplicating this logic across the i=1
    (fresh alloc) and i>1 (threaded-through) branches below; it also
    exercises a 4-tuple return value threaded straight back into the
    next self-tail call. *)
-fun stress_step (da: darr, i: int, sum: int, hash: int,
+fun stress_step (da: int array, i: int, sum: int, hash: int,
                   arrbonus: int, callbonus: int) : int * int * int * int =
-  (if i % 7 = 0 then array_set(da, i % 20, i) else ());
+  (if i % 7 = 0 then da.(i % 20) <- i else ());
   let sum2 = sum + i in
   let hash2 = (hash * 31 + i) % 1000003 in
-  let arrbonus2 = (if i % 11 = 0 then arrbonus + array_get(da, i % 20) else arrbonus) in
+  let arrbonus2 = (if i % 11 = 0 then arrbonus + da.(i % 20) else arrbonus) in
   let callbonus2 = (if i % 13 = 0 then callbonus + helper13(i) else callbonus) in
   (sum2, hash2, arrbonus2, callbonus2)
 
-fun stress_loop (i: int, n: int, da_in: darr,
+fun stress_loop (i: int, n: int, da_in: int array,
                   sum: int, hash: int, arrbonus: int, callbonus: int) : int =
   if i = 1 then (
     cmd! "say [MCaml stress] starting stress_loop(1..5000); yields across ticks...";
     cmd! "scoreboard players set $stress_done vars 0";
-    let da = array_make(20, 0) in
+    let da = Array.make(20, 0) in
     let (sum2, hash2, arrbonus2, callbonus2) = stress_step(da, i, sum, hash, arrbonus, callbonus) in
     stress_loop(i + 1, n, da, sum2, hash2, arrbonus2, callbonus2)
   )

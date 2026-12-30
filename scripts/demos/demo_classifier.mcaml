@@ -60,19 +60,19 @@
 fun dot(a: arr[int, 4], b: arr[int, 4]): int =
   let acc = ref 0 in
   for i = 0 to 4 do
-    acc := !acc + a[i] * b[i]
+    acc := !acc + a.(i) * b.(i)
   done;
   !acc
 
 fun vec_add_into(dst: arr[int, 4], a: arr[int, 4], b: arr[int, 4]): int =
   for i = 0 to 4 do
-    dst[i] := a[i] + b[i]
+    dst.(i) <- a.(i) + b.(i)
   done;
   0
 
 fun vec_scale_into(dst: arr[int, 4], a: arr[int, 4], k: int): int =
   for i = 0 to 4 do
-    dst[i] := a[i] * k
+    dst.(i) <- a.(i) * k
   done;
   0
 

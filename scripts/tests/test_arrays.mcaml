@@ -1,0 +1,128 @@
+(* Arrays as ordinary values: `t array`, Array.make / Array.length,
+   a.(i), a.(i) <- v. Expected results: tools/sim_check_arrays.py. *)
+
+type box = { name : int; data : int array }
+type shape = Empty | Grid of int array array | Cells of int array * int
+
+(* polymorphic (a `for` loop would capture `a` and fix its type) *)
+fun fill_from (a, i, x) : unit =
+  if i < Array.length(a) then (a.(i) <- x; fill_from(a, i + 1, x)) else ()
+
+fun sum (a : int array) : int =
+  let t = ref 0 in
+  for i = 0 to Array.length(a) do t := !t + a.(i) done;
+  !t
+
+fun iota (n : int) : int array =
+  let a = Array.make(n, 0) in
+  for i = 0 to n do a.(i) <- i done;
+  a
+
+fun last (a) = a.(Array.length(a) - 1)
+
+(* a result bound with let, and an alias of it *)
+fun t_return () : int = let a = iota(5) in let b = a in b.(4) + sum(b)
+fun t_alias () : int = let a = iota(3) in let b = a in b.(0) <- 50; a.(0)
+fun t_branch (c : int) : int =
+  let a = Array.make(2, 1) in let b = Array.make(2, 2) in
+  let x = if c = 0 then a else b in x.(1) <- 9; a.(1) * 10 + b.(1)
+fun t_branches () : int = t_branch(0) * 100 + t_branch(1)
+
+(* run-time lengths, with every power-of-two digit pattern *)
+fun make_sum (n : int, x : int) : int =
+  let a = Array.make(n, x) in Array.length(a) * 1000 + sum(a)
+fun t_make_0 () : int = make_sum(0, 7)
+fun t_make_1 () : int = make_sum(1, 7)
+fun t_make_13 () : int = make_sum(13, 7)
+fun t_make_64 () : int = make_sum(64, 1)
+fun t_make_neg () : int = make_sum(0 - 5, 7)
+fun t_make_big (n : int) : int =
+  let a = Array.make(n, 3) in a.(n - 1) + Array.length(a)
+fun t_big () : int = t_make_big(100000)
+fun t_independent (n : int) : int =
+  let a = Array.make(n, 1) in let b = Array.make(n, 1) in
+  a.(0) <- 5; a.(0) * 10 + b.(0)
+fun t_independent3 () : int = t_independent(3)
+
+(* element types *)
+fun t_bool () : int =
+  let a = Array.make(3, false) in a.(1) <- true;
+  (if a.(1) then 10 else 0) + (if a.(2) then 1 else 0)
+fun t_float () : float = let a = Array.make(2, 1.5) in a.(0) <- 2.25; a.(0) +. a.(1)
+fun t_lists () : int =
+  let a = Array.make(3, []) in
+  a.(0) <- 4 :: a.(0); a.(0) <- 5 :: a.(0);
+  (match a.(0) with [] -> 0 | h :: t -> h * 10 + head(t))
+  + (if is_nil(a.(1)) then 100 else 0)
+fun t_nested () : int =
+  let m = Array.make(3, Array.make(0, 0)) in
+  for i = 0 to 3 do m.(i) <- Array.make(4, i) done;
+  m.(1).(2) <- 70;
+  m.(1).(2) + m.(2).(2) + sum(m.(1)) * 1000
+fun t_shared_rows () : int =
+  let m = Array.make(2, Array.make(2, 0)) in m.(0).(0) <- 8; m.(1).(0)
+fun t_funs () : int =
+  let fs = Array.make(2, fun (x) -> x + 1) in
+  fs.(1) <- (fun (x) -> x * 10);
+  let f = fs.(0) in let g = fs.(1) in g(f(4))
+
+(* inside data *)
+fun t_record () : int =
+  let b = { name = 7; data = iota(4) } in
+  b.data.(2) <- 30; b.name + sum(b.data)
+fun t_tuple () : int =
+  let (a, n) = (iota(4), 4) in a.(n - 1) + n
+fun t_list_of_arrays () : int =
+  match [iota(3); iota(4)] with
+  | a :: b :: rest -> Array.length(a) * 10 + Array.length(b)
+  | _ -> 0
+fun area (s : shape) : int = match s with
+  | Empty -> 0
+  | Grid(g) -> Array.length(g) * Array.length(g.(0))
+  | Cells(a, k) -> a.(k)
+fun t_ctor () : int =
+  area(Grid(Array.make(3, iota(5)))) * 100 + area(Cells(iota(9), 8)) + area(Empty)
+
+(* captured, in a ref, polymorphic, inferred *)
+fun t_closure () : int =
+  let a = iota(5) in let get = fun (i) -> a.(i) in a.(2) <- 40; get(2) + get(3)
+fun t_ref () : int =
+  let r = ref (Array.make(1, 1)) in r := iota(6); !r.(5) + Array.length(!r)
+fun t_poly () : int =
+  let a = Array.make(4, 0) in fill_from(a, 0, 6);
+  let b = Array.make(2, false) in fill_from(b, 0, true);
+  sum(a) + (if b.(1) then 100 else 0)
+fun t_inferred () : int = last(iota(8))
+
+(* recursion: every call has its own array *)
+fun rec_sum (n : int, k : int) : int =
+  let a = Array.make(2, n) in
+  if n = 0 then 0 else (let r = rec_sum(n - 1, k) in r + a.(k))
+fun t_recursion () : int = rec_sum(3, 1)
+
+(* out of range: a read gives 0 and a write does nothing, never another
+   array's element *)
+fun t_oob (k : int) : int =
+  let a = Array.make(2, 1) in let b = Array.make(2, 5) in
+  a.(k) <- 99; a.(k) * 1000 + b.(0) * 10 + a.(0)
+fun t_oob2 () : int = t_oob(2)
+
+(* order: array, index, value; an unused read still runs its index *)
+fun tick (r : int, log : int array) : int = log.(0) <- log.(0) * 10 + r; r
+fun t_order () : int =
+  let log = Array.make(1, 0) in let a = iota(9) in
+  a.(tick(1, log)) <- tick(2, log); a.(tick(3, log)); log.(0)
+
+(* array literals keep their own fast form, same syntax *)
+fun t_literal () : int =
+  let a = [| 1; 2; 3 |] in a.(1) <- 20; a.(0) + a.(1) + Array.length(a)
+fun t_matrix (i : int) : int =
+  let m = [| [| 1; 2 |]; [| 3; 4 |]; [| 5; 6 |] |] in
+  m.(i).(0) <- 50; m.(i).(0) + m.(2).(1) + Array.length(m)
+fun t_matrix1 () : int = t_matrix(1)
+
+(* a list is rebuilt outside the region; the array inside it goes away *)
+fun t_region () : int =
+  let keep = iota(3) in
+  let s = region (fun () -> sum(iota(10))) in
+  let after = iota(2) in s * 100 + keep.(2) * 10 + after.(1)

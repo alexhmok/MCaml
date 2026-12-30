@@ -73,7 +73,7 @@ rule read = parse
   | "arr"    { T_ARR }
   | "mat"    { T_MAT }
   | "list"   { T_LIST }
-  | "darr"   { T_DARR }
+  | "array"  { T_ARRAY }
   | "region" { REGION }
   | "type"   { TYPE }
   | "match"  { MATCH }
@@ -96,6 +96,7 @@ rule read = parse
   | "asr"    { SHIFTOP Ast.Asr }
   | "lnot"   { LNOT }
   | "->"     { ARROW }
+  | "<-"     { LARROW }
   | selector { SELECTOR (Lexing.lexeme lexbuf) }
   (* `xs @append_me`: a selector never runs on into a word, so this is
      list append; give back everything after the `@`. *)
@@ -149,6 +150,9 @@ rule read = parse
   | ":="     { COLEQ }
   | "!"      { BANG }
   | id       { ID (Lexing.lexeme lexbuf) }
+  (* `Array.make` and the other array functions: one name each. *)
+  | "Array." ['a'-'z'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
+             { ID (Lexing.lexeme lexbuf) }
   | tyvar    { TYVAR (Lexing.lexeme lexbuf) }
   | '"'      { let start = lexbuf.lex_start_p in
                let tok = read_string (Buffer.create 17) lexbuf in

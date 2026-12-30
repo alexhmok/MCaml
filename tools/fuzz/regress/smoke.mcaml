@@ -16,7 +16,7 @@ fun ev(n: int): bool = if n <= 0 then true else od(n - 1)
 fun od(n: int): bool = if n <= 0 then false else ev(n - 1)
 fun getopt(o: int opt): int = match o with | Non -> 0 - 1 | Som(x) -> x
 fun mkpt(a: int): pt = { px = a; py = a > 3 }
-fun arrp(a: arr[int, 3], i: int): int = a[i % 3] + g0[i % 3]
+fun arrp(a: arr[int, 3], i: int): int = a.(i % 3) + g0.(i % 3)
 fun hof(f: int -> int, x: int): int = f(x) + f(x + 1)
 fun lst(l: list, acc: int): int = match l with | [] -> acc | h :: t -> lst(t, acc * 2 + h)
 fun main(a: int, b: int): int =
@@ -26,9 +26,9 @@ fun main(a: int, b: int): int =
   let p = mkpt(a) in
   let k = 3 in
   let xs = [| a; b; 9 |] in
-  xs[1] := xs[0] + 100;
-  g0[0] := g0[0] + 1;
+  xs.(1) <- xs.(0) + 100;
+  g0.(0) <- g0.(0) + 1;
   let m = [| [| 1; 2 |]; [| 3; 4 |] |] in
-  m[1, 1] := a;
+  m.(1).(1) <- a;
   let s = if ev(b) then 1 else 0 in
-  (match p with { px = q; py = w } -> if w then q else 0 - q) + sumt(t) + !r + getopt(Som(a)) + getopt(Non) + arrp(xs, b) + lst([a; b; 3], 0) + s + m[1, 1] + m[0, 1]
+  (match p with { px = q; py = w } -> if w then q else 0 - q) + sumt(t) + !r + getopt(Som(a)) + getopt(Non) + arrp(xs, b) + lst([a; b; 3], 0) + s + m.(1).(1) + m.(0).(1)

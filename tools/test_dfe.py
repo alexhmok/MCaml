@@ -464,7 +464,7 @@ def fixed_cases(tmp):
     # owner's globals dropped: it is rejected.
     bypass = b"""val tbl = [|10;20;30;40|]
 fun g (i: int) : int =
-  let a = tbl[i] in let b = tbl[i+1] in let c = a + b in
+  let a = tbl.(i) in let b = tbl.(i+1) in let c = a + b in
   let d = c * a in let e = d - b in let h = e * c in
   h + a + b + c + d + e
 fun f (x: int) : int = cmd! "function mcaml:g__cont1"; 3

@@ -10,22 +10,22 @@ fun licm_direct_loop(i: int, n: int, acc: int): int =
   if i >= n then acc
   else
     let a = [| 0; 0 |] in
-    a[0] := a[0] + 1;
-    licm_direct_loop(i + 1, n, acc + a[0])
+    a.(0) <- a.(0) + 1;
+    licm_direct_loop(i + 1, n, acc + a.(0))
 
 fun licm_direct(): int = licm_direct_loop(0, 4, 0)
 
 (* 2. Write through a callee: the monomorphized array-param helper
    stores into the caller's storage path. Correct: 4 (was 10). *)
 fun licm_bump(a: arr[int, 2], j: int): unit =
-  a[j] := a[j] + 1
+  a.(j) <- a.(j) + 1
 
 fun licm_callee_loop(i: int, n: int, acc: int): int =
   if i >= n then acc
   else
     let a = [| 0; 0 |] in
     licm_bump(a, i % 1);
-    licm_callee_loop(i + 1, n, acc + a[i % 1])
+    licm_callee_loop(i + 1, n, acc + a.(i % 1))
 
 fun licm_callee(): int = licm_callee_loop(0, 4, 0)
 
@@ -36,9 +36,9 @@ fun licm_callee(): int = licm_callee_loop(0, 4, 0)
    (was 15). *)
 fun licm_reent_loop(d: int, i: int, acc: int): int =
   let a = [| 0; 0 |] in
-  if i >= 2 then (a[d % 1] := 5; acc)
+  if i >= 2 then (a.(d % 1) <- 5; acc)
   else
-    let x = a[i % 1] in
+    let x = a.(i % 1) in
     let inner = if d > 0 then licm_reent_loop(d - 1, 0, 0) else 0 in
     licm_reent_loop(d, i + 1, acc + x + inner)
 
@@ -51,6 +51,6 @@ fun licm_ro_loop(i: int, n: int, acc: int): int =
   if i >= n then acc
   else
     let a = [| 3; 4 |] in
-    licm_ro_loop(i + 1, n, acc + a[i % 2])
+    licm_ro_loop(i + 1, n, acc + a.(i % 2))
 
 fun licm_readonly(): int = licm_ro_loop(0, 4, 0)

@@ -35,7 +35,7 @@ let gen_typ () =
          TFun ([ TInt; TBool ], TInt); TFun ([ TFun ([ TInt ], TInt) ], TInt);
          TTuple [ TInt; TBool ]; TAdt ("t", []); TAdt ("option", [ TInt ]);
          TAdt ("either", [ TInt; TBool ]); TList TInt; TList TFloat;
-         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TArrDyn TInt;
+         TArrStatic (TFloat, 3); TMat (TInt, 2, 2); TRef TInt; TArray TInt;
          TFun ([ TTuple [ TInt; TInt ] ], TInt) ]
 
 let gen_param () =
@@ -79,7 +79,7 @@ let rec gen d =
     | 6 -> Seq (g (), g ())
     | 7 -> Array (List.init (Random.State.int rnd 3) (fun _ -> g ()))
     | 8 -> Index1 (g (), g ())
-    | 9 -> Index2 (g (), g (), g ())
+    | 9 -> Index1 (Index1 (g (), g ()), g ())
     | 10 -> RefSet (g (), g ())
     | 11 -> Ref (g ())
     | 12 -> Deref (g ())
@@ -162,13 +162,13 @@ let traps () =
       ("match before seq", "fun f(x) = (match x with A -> 1); 2\n");
       ("pipe after if", "fun f(c) = (if c then 1 else 2) |> g\n");
       ("pipe chain", "fun f(x) = x |> g |> h(1, 2)\n");
-      ("prefix vs postfix", "fun f(r, a) = (!r)[0] + !a[1] + (-x)[2] + -a[3]\n");
+      ("prefix vs postfix", "fun f(r, a) = !r.(0) + !(a.(1)) + (-x).(2) + -a.(3)\n");
       ("unary minus literal", "fun f(x) = 0 - 5 + -5 + -(5) + (0 - x) + -x + 0 - -1\n");
       ("float negation", "fun f(x) = ~-. x +. ~-. 1.5 +. 0.0 -. x\n");
       ("refset rhs", "fun f(r, c) = r := if c then 1 else 2; r := (r := 3)\n");
       ("cons assoc", "fun f(a, b) = (a :: b) :: [] :: [[1; 2]] :: a :: b :: []\n");
       ("cmp assoc", "fun f(a, b, c) = (a = b) = c && (a < (b < c))\n");
-      ("selector index", "fun f() = (@a)[0] + (1).x\n");
+      ("selector index", "fun f() = (@a).(0) + (1).x\n");
       ("seq in args", "fun f() = g((a(); b()), (1, 2))\n");
       ("destructuring let", "fun f(p) = let (a, (b, c)) = p in a + b; c\n");
       ("then-branch match", "fun f(c, x) = if c then (match x with A -> 1 | B -> 2) else 3\n");
@@ -182,7 +182,7 @@ let traps () =
       ("pipe after dangling if", "fun f(c) = if c then g() |> h; (if c then (x |> h))\n");
       ("dangling else", "fun f(a, b) = if a then (if b then x) else y; if a then if b then x else y\n");
       ("dangling if, scans", "fun f(a) = if a then (* c *) x; (* d *) y; (if a then x (* e *)); z\n");
-      ("record update", "fun f(p, a) = { p with x = 1 }.x + { (a[0]) with y = { !p.q with z = 2 }; x = 3 }.y\n");
+      ("record update", "fun f(p, a) = { p with x = 1 }.x + { (a.(0)) with y = { !p.q with z = 2 }; x = 3 }.y\n");
       ("update in match", "fun f(p) = match { p with x = 1 } with (* a *) | { x = 1 } -> 2 (* b *) | _ -> 3\n");
       ("append and cons", "fun f(a, b) = (a @ b) @ a @ 1 :: (2 :: a @ b) @ b\n");
       ("bit operators", "fun f(a, b) = (a lsl b) lsl a lsl (b land a) + lnot a lor -b * (a + b) lxor 3\n");
@@ -193,7 +193,7 @@ let traps () =
       ("local functions", "fun f(x) =\n  let rec a(x: int): int = (* 1 *) b(x) (* 2 *)\n  (* 3 *) and b(y) = let c() = 1 in c() (* 4 *) in (* 5 *)\n  a(x); let d(x) = x in d(1)\n");
       ("loops", "fun f(r) = while !r > 0; true do (* c *) r := !r - 1 done; for i = !r downto 0 do g(i) (* d *) done\n");
       ("type group", "type 'a t = A of 'a * u (* 1 *)\n\n(* 2 *)\nand u = { x : int; (* 3 *) y : t }\nand v = int * int -> bool\ntype w = v\n");
-      ("field call", "fun f(b, x) = b.act(1, (* c *) x).next()[0] + (!b).act(x)(* d *) * -b.act()\n");
+      ("field call", "fun f(b, x) = b.act(1, (* c *) x).next().(0) + (!b).act(x)(* d *) * -b.act()\n");
       ("empty things", "fun f() = g([||], [], (), h())\n") ]
 
 (* ---- layout and comments ------------------------------------------- *)

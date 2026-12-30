@@ -200,8 +200,8 @@ class ServerBackend:
             s.cmd(f"data remove storage {sid} {key}")
         # Whatever an earlier program left under the same storage ids.
         ids = {sid for sid, _ in roots} | {
-            f"mcaml:{n}" for n in ("heap", "stk", "tmp", "objpool", "scratch",
-                                   "permheap", "region_tmp")}
+            f"mcaml:{n}" for n in ("heap", "stk", "tmp", "objpool",
+                                   "region_tmp")}
         for sid in sorted(ids):
             out = s.cmd(f"data get storage {sid}")
             for key in top_keys(out[out.find("{"):] if "{" in out else ""):

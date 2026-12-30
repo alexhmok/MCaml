@@ -11,7 +11,7 @@ val counter = [| 0 |]
 fun add(a: int, b: int): int = a + b
 fun add3(a: int, b: int, c: int): int = a + b + c
 fun apply1(f: int -> int, x: int): int = f(x)
-fun bump(): int = (counter[0] := counter[0] + 1; counter[0])
+fun bump(): int = (counter.(0) <- counter.(0) + 1; counter.(0))
 fun mk(): int -> int = add(2)
 
 fun local_pa(): int =

@@ -57,7 +57,8 @@ let is_builtin_app (f : string) (args : expr list) : bool =
   match f, args with
   | "is_nil", [_] | "to_float", [_] | "to_int", [_]
   | "raw_of_float", [_] | "float_of_raw", [_]
-  | "array_make", [_; _] | "array_get", [_; _] | "array_set", [_; _; _]
+  | "Array.make", [_; _] | "Array.get", [_; _] | "Array.set", [_; _; _]
+  | "Array.length", [_]
   | "head", [_] | "tail", [_] -> true
   | _ -> false
 
@@ -189,7 +190,7 @@ let rec infer env e =
       (* E3: syntactic values generalize (§13.10 decision 3); expansive
          RHSes — `ref e` above all — stay monomorphic. *)
       let s1 = if is_value e1 then generalize env x t1 else mono t1 in
-      !on_bind x t1;
+      bound x t1;
       List.iter (fun t -> try unify t t1 with Unify_fail _ -> ())
         (Hashtbl.find_all borrowed_refs x);
       infer ((x, s1) :: env) e2
@@ -330,9 +331,9 @@ let rec infer env e =
               admits exactly their legal ones). *)
            let builtin_arity = function
              | "is_nil" | "to_float" | "to_int" | "raw_of_float"
-             | "float_of_raw" | "head" | "tail" -> Some 1
-             | "array_make" | "array_get" -> Some 2
-             | "array_set" -> Some 3
+             | "float_of_raw" | "head" | "tail" | "Array.length" -> Some 1
+             | "Array.make" | "Array.get" -> Some 2
+             | "Array.set" -> Some 3
              | _ -> None
            in
            (match builtin_arity f with
@@ -399,48 +400,14 @@ let rec infer env e =
                raise (Error "Array elements must all be int or all be arrays of int with matching length"))
 
   | Index1 (e, i) ->
-      (* No TVar arm: a static array type can't be inferred (its length
-         is compile-time data), so the base must be annotation-concrete
-         — same posture as array_get above. *)
-      let t =
-        match resolve (infer env e) with
-        | TArrStatic (t, _) -> t
-        | _ -> at_expr e (fun () -> raise (Error "a[i] requires an array"))
-      in
+      let t = element env e in
       unify_at env i TInt "array index must be int";
       t
 
-  | Index2 (e, i, j) ->
-      let t =
-        match resolve (infer env e) with
-        | TMat (t, _, _) -> t
-        | _ -> at_expr e (fun () -> raise (Error "m[i, j] requires a matrix"))
-      in
+  | IndexSet1 (e, i, v) ->
+      let t = element env e in
       unify_at env i TInt "array index must be int";
-      unify_at env j TInt "array index must be int";
-      t
-
-  | IndexSet1 (base, idx, v) ->
-      let t =
-        match resolve (infer env base) with
-        | TArrStatic (t, _) -> t
-        | _ -> at_expr base (fun () -> raise (Error "a[i] := v requires an array"))
-      in
-      unify_at env idx TInt "array index must be int";
-      unify_at env v t
-        "a[i] := v: value type does not match element type";
-      TUnit
-
-  | IndexSet2 (base, i, j, v) ->
-      let t =
-        match resolve (infer env base) with
-        | TMat (t, _, _) -> t
-        | _ -> at_expr base (fun () -> raise (Error "m[i, j] := v requires a matrix"))
-      in
-      unify_at env i TInt "array index must be int";
-      unify_at env j TInt "array index must be int";
-      unify_at env v t
-        "m[i, j] := v: value type does not match element type";
+      unify_at env v t "a.(i) <- v: value type does not match element type";
       TUnit
 
   | Unit -> TUnit
@@ -658,7 +625,7 @@ let rec infer env e =
       let arm_tys =
         List.map (fun (p, body) ->
           let binds = check_pattern tscrut p in
-          List.iter (fun (n, t) -> !on_bind n t) binds;
+          List.iter (fun (n, t) -> bound n t) binds;
           infer (List.map (fun (n, t) -> (n, mono t)) binds @ env) body)
           arms
       in
@@ -736,37 +703,26 @@ and infer_builtin_app env f args =
       unify_at env a TInt "float_of_raw: arg must be int";
       TFloat
 
-  (* Phase A dyn-array builtins. [array_make] materializes a fresh
-     TArrDyn TInt; [array_get]/[array_set] unify against an
-     already-known TArrDyn arg. The element type is carried on the
-     TArrDyn constructor so future non-int widths come for free. *)
-  | "array_make", [n; v] ->
-      unify_at env n TInt "array_make: length must be int";
+  | "Array.make", [n; v] ->
+      unify_at env n TInt "Array.make: length must be int";
       let tv = infer env v in
-      unify_msg tv TInt "array_make: init value must be int";
-      TArrDyn tv
-  | "array_get", [a; i] ->
-      (* Note: no TVar arm here — unify's tvar_bindable restriction
-         means an unannotated param can never become a darr, so the
-         first arg must already be annotation-concrete (the `darr`
-         keyword), exactly as before Phase E. *)
-      let elt =
-        match resolve (infer env a) with
-        | TArrDyn t -> t
-        | _ -> at_expr a (fun () -> raise (Error "array_get: first arg must be a dynamic array"))
-      in
-      unify_at env i TInt "array_get: index must be int";
-      elt
-  | "array_set", [a; i; v] ->
-      let elt =
-        match resolve (infer env a) with
-        | TArrDyn t -> t
-        | _ -> at_expr a (fun () -> raise (Error "array_set: first arg must be a dynamic array"))
-      in
-      unify_at env i TInt "array_set: index must be int";
-      unify_at env v elt
-        "array_set: value type does not match element type";
-      TUnit
+      (match resolve tv with
+       | TVar _ -> ()
+       | t ->
+           Option.iter (fun kind ->
+             at_expr v (fun () -> raise (Error (Printf.sprintf
+               "Array.make: an array cannot hold a %s" kind))))
+             (tvar_bindable t));
+      TArray tv
+  | "Array.get", [a; i] -> infer env (Index1 (a, i))
+  | "Array.set", [a; i; v] -> infer env (IndexSet1 (a, i, v))
+  | "Array.length", [a] ->
+      (match resolve (infer env a) with
+       | TArrStatic _ | TMat _ -> ()
+       | t -> at_expr a (fun () ->
+           unify_msg t (TArray (fresh_tvar ()))
+             "Array.length: argument must be an array"));
+      TInt
   | "head", [arg] ->
       let elem = fresh_tvar () in
       unify_at env arg (TList elem) "head: arg must be a list";
@@ -779,6 +735,36 @@ and infer_builtin_app env f args =
       (* unreachable: the App arm's [is_builtin_app] guard admits
          exactly the pairs above *)
       assert false
+
+(* The element type of [e] in `e.(i)`. A matrix is only indexed twice, by
+   name: `m.(i).(j)`. *)
+and element env e =
+  let matrix =
+    match strip_loc e with
+    | Index1 (m, i) ->
+        (match strip_loc m with
+         | Var _ ->
+             (match resolve (infer env m) with
+              | TMat (t, _, _) -> Some (t, i)
+              | _ -> None)
+         | _ -> None)
+    | _ -> None in
+  match matrix with
+  | Some (t, i) ->
+      let ti = infer env i in
+      at_expr i (fun () -> unify_msg ti TInt "array index must be int");
+      t
+  | None ->
+      match resolve (infer env e) with
+      | TArrStatic (t, _) | TArray t -> t
+      | TMat _ ->
+          at_expr e (fun () -> raise (Error
+            "a matrix element is m.(i).(j); a row on its own is not a value"))
+      | t ->
+          let elt = fresh_tvar () in
+          at_expr e (fun () ->
+            unify_msg t (TArray elt) "a.(i) requires an array");
+          elt
 
 (* Public wrapper: the historical signature. main.ml and for_lift pass
    (string * typ) list envs; schemes are internal to this module
@@ -915,7 +901,7 @@ let type_fun_def ?(extra_env : (string * typ) list = [])
       unlink ret;
       let rec annotated = function
         | TVar _ -> false
-        | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
             annotated t
         | TTuple ts | TAdt (_, ts) -> List.for_all annotated ts
         | TFun (ps, r) -> List.for_all annotated (r :: ps)

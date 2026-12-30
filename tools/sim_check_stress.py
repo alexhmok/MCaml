@@ -11,7 +11,7 @@ Two layers:
    invoke once, then re-invoke `stress_loop` (there is no separate
    wrapper/body split for this function — see the S8 comment in
    stress_test.mcaml for why that matters) until $stress_done flips,
-   emulating `schedule ... 1t` re-entry. param_N and the darr handle
+   emulating `schedule ... 1t` re-entry. param_N and the array handle
    this function threads through its own self-tail back-edge live in
    the scoreboard/storage, so state survives between re-entries
    exactly as it does across real ticks.
@@ -115,7 +115,7 @@ def main() -> int:
     else:
         print(f"OK: run_stress pass={p} fail={f}")
 
-    # --- S8: cross-tick darr-through-TCO loop ---
+    # --- S8: cross-tick array-through-TCO loop ---
     w2 = sim.World()
     sim.run_function(w2, "__globals_init")
     w2.scores["param_0"] = 1

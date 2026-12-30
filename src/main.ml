@@ -348,11 +348,11 @@ let run_dump_hooks fn_table fn_order =
    reaches its own §4.4 end-of-invocation reset (appended
    unconditionally after P's last command, since P — not G, which
    `called_by_other` correctly marks non-public — is the one
-   [is_public_entry] fires for), and wipes `mcaml:scratch`/
+   [is_public_entry] fires for), and wipes
    `mcaml:objpool` while G's scheduled continuation is still
    mid-flight and depends on that exact state next tick. Confirmed
    by direct repro (2026-07-08): a wrapper plain-calling a self-tail
-   darr-loop under a low MCAML_LOOP_ITER_LIMIT gets its heap wiped
+   array loop under a low MCAML_LOOP_ITER_LIMIT gets its heap wiped
    after the loop's FIRST partial run, then crashes resuming the
    scheduled continuation next tick.
 
@@ -405,7 +405,7 @@ let run_dump_hooks fn_table fn_order =
    iff no other non-template function calls it via ICall. The flag
    gates reset emission so static-only programs stay byte-identical
    against the pre-Phase-A baseline — reset is a no-op when no
-   IHeap* ever fires. Returns (any_dyn_heap_use, is_public_entry). *)
+   heap op ever fires. Returns (any_dyn_heap_use, is_public_entry). *)
 let compute_entry_info fn_table closure_layout
   : bool * (string -> bool) =
   let called_by_other : (string, unit) Hashtbl.t = Hashtbl.create 16 in
@@ -416,8 +416,8 @@ let compute_entry_info fn_table closure_layout
         List.iter (fun instr ->
           (match instr with
            | Cfg.ICall (_, f, _) -> Hashtbl.replace called_by_other f ()
-           | Cfg.IHeapAllocConst _ | Cfg.IHeapAlloc _
-           | Cfg.IHeapGet _ | Cfg.IHeapSet _
+           | Cfg.IArrayConst _ | Cfg.IArrayMake _ | Cfg.IArrayGet _
+           | Cfg.IArraySet _ | Cfg.IArrayLen _
            (* Phase B: cons ops also consume dynamic memory (the
               objpool), so a cons-only program still needs the
               end-of-invocation arena reset. *)
@@ -442,7 +442,7 @@ let compute_entry_info fn_table closure_layout
            the `called_by_other` walk above can see. Without this
            exclusion such a helper is (wrongly) treated as an
            orphan public entry and gets the §4.4 reset epilogue
-           appended, wiping mcaml:objpool/scratch mid-invocation
+           appended, wiping mcaml:objpool mid-invocation
            the moment the SAME closure (or any other live heap
            handle) is used again after that call returns. Mirrors
            the existing reasoning for TFun-typed functions never
@@ -499,11 +499,8 @@ let compute_entry_info fn_table closure_layout
     end) fn_table;
   (!any_dyn_heap_use, is_public_entry)
 
-(* Reset block from DYNMEM_PLAN.md §4.4. permheap is intentionally
-   excluded — it persists across invocations by design. *)
+(* Reset block from DYNMEM_PLAN.md §4.4. *)
 let reset_cmds = [
-  "data modify storage mcaml:scratch cells set value []";
-  "scoreboard players set $scratch_next vars 0";
   "data modify storage mcaml:objpool cells set value []";
   "scoreboard players set $objpool_next vars 0";
 ]
@@ -840,7 +837,7 @@ let split_and_guard all_files guarded_funs
   else Tick_guard.run ~guarded:guarded_funs split_files
 
 (* Phase A: dedupe by filename (keep first occurrence). Shared dyn-heap
-   macro helpers (scratch_get, scratch_set, …) are appended by every
+   macro helpers (array_cell_get, cons_head, …) are appended by every
    codegen_cfg.emit call that uses them, so a program with N functions
    touching the dyn heap would otherwise produce N byte-identical
    copies. Existing helper files (_call<N>, <aid>_get) already have
@@ -1008,6 +1005,7 @@ let () =
     Typing.build_sigs program;
 
     type_user_funs program;
+    Region_check.check program;
     let program = zonk_program program in
 
     let fn_table, fn_order = build_fn_table program in

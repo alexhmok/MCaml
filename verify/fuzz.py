@@ -52,7 +52,7 @@ S = "scoreboard players "
 SLOTS = ["$r0", "$r1", "$r2", "$ret", "param_0", "param_1", "$ref_a", "$g", "$n"]
 # Slots compiled code never tests unset (Scan.compilerSet); others, named in a
 # `cmd!`, may be tested unset on purpose.
-COMPILER_SET = re.compile(r"\$r\d+$|\$(ret|arr_\w+|fmul_t|code|objpool_next|scratch_next)$|"
+COMPILER_SET = re.compile(r"\$r\d+$|\$(ret|arr_\w+|fmul_t|code|objpool_next)$|"
                           r"\$apply_arg_|param_|\$ref_|\$region_save_")
 CONST = [0, 1, -1, 2, 3, 5, 10, -7, 256, 2**31 - 1, -2**31]
 

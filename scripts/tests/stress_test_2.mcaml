@@ -3,7 +3,7 @@
    ADTs, the full F5 closure apply-dispatch matrix (same-function,
    cross-function, multi-hop, self-tail-forward, ambiguous-merge),
    matmul/strength-reduce, floats, records, deep non-tail recursion,
-   and a cross-tick darr-through-TCO loop. This file targets shapes
+   and a cross-tick int array-through-TCO loop. This file targets shapes
    S1-S8 do NOT reach:
 
      - closures RETURNED from a function (HOF factories) rather than

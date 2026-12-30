@@ -33,10 +33,9 @@ let is_side_effecting (i : instr) : bool =
   | IArrLitConst _ | IArrLitDyn _
   | IArrGetStatic _ | IArrGet _
   | IArrSetStatic _ | IArrSet _
-  (* Dynamic-heap ops are all side-effecting per §3.7: IHeapAlloc bumps
-     the pool counter, IHeapSet writes NBT, IHeapGet mirrors IArrGet's
-     hidden $arr_result write through its macro helper. None may be DCE'd. *)
-  | IHeapAllocConst _ | IHeapAlloc _ | IHeapGet _ | IHeapSet _
+  (* Arrays: allocation, NBT writes, and reads through macro helpers
+     (hidden $arr_result write). *)
+  | IArrayConst _ | IArrayMake _ | IArrayGet _ | IArraySet _ | IArrayLen _
   (* Phase B cons ops: ICons bumps $objpool_next and writes NBT;
      IHead/ITail read NBT through per-field macro helpers with the
      same hidden $arr_result write as IArrGet. All three kept. *)

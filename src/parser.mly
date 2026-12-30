@@ -19,6 +19,9 @@ let strip_tyvar tv = String.sub tv 1 (String.length tv - 1)
    only; see Ast.Loc). Value atoms are never wrapped. *)
 let at (p : Lexing.position) (e : expr) : expr = Loc (Srcloc.of_lexpos p, e)
 
+let error_at (p : Lexing.position) msg =
+  Srcloc.with_loc (Srcloc.of_lexpos p) (fun () -> failwith msg)
+
 let mk_or a b =
   let alts = function POr ps -> ps | p -> [p] in
   POr (alts a @ alts b)
@@ -43,7 +46,7 @@ let type_decl name params ctors =
 %token LET IN IF THEN ELSE FUN VAL CMD PUB
 %token TRUE FALSE PIPE
 %token REF FOR TO DO DONE
-%token BANG COLEQ
+%token BANG COLEQ LARROW
 
 /* Symbols */
 %token LPAREN RPAREN LBRACE RBRACE COMMA COLON SEMICOLON
@@ -67,7 +70,7 @@ let type_decl name params ctors =
 
 /* Types */
 %token T_INT T_FLOAT T_BOOL T_UNIT T_SEL T_POS
-%token T_ARR T_MAT T_LIST T_DARR
+%token T_ARR T_MAT T_LIST T_ARRAY
 
 /* Return Types */
 %type <Ast.program> prog
@@ -120,7 +123,7 @@ let type_decl name params ctors =
 /* `if a then b` without else: ELSE still attaches to the nearest if. */
 %nonassoc THEN
 %nonassoc ELSE
-%right COLEQ
+%right COLEQ LARROW
 %left OR
 %left AND
 %left EQUAL NEQ LT GT LEQ GEQ
@@ -129,8 +132,10 @@ let type_decl name params ctors =
 %left PLUS MINUS PLUSDOT MINUSDOT
 %left TIMES DIV PERCENT TIMESDOT DIVDOT BITOP
 %right SHIFTOP
-%nonassoc BANG REF LNOT
+%nonassoc UNARY REF LNOT
 %left LBRACK DOT
+/* `!r.f` is `(!r).f`, as in OCaml. */
+%nonassoc BANG
 
 %start prog
 
@@ -291,7 +296,6 @@ typ_atom_nonid:
   | T_MAT LBRACK T_INT COMMA m = INT COMMA n = INT RBRACK { TMat(TInt, m, n) }
   | T_MAT LBRACK T_FLOAT COMMA m = INT COMMA n = INT RBRACK { TMat(TFloat, m, n) }
   | T_LIST { TList TInt }
-  | T_DARR { TArrDyn TInt }
   | REF T_INT { TRef TInt }
   | REF T_BOOL { TRef TBool }
   | LPAREN t = typ RPAREN { t }   /* D7: grouping, e.g. a tuple-typed ctor field `of (int * int) * t` */
@@ -308,6 +312,7 @@ typ_atom_nonid:
      `t list`); the bare T_LIST keyword above stays `int list` for
      back-compat. */
   | t = typ_atom T_LIST { TList t }
+  | t = typ_atom T_ARRAY { TArray t }
   /* G4: decl-side type variable reference inside a ctor/record/param
      field type, e.g. `Some of 'a`. Legality (bound by the enclosing
      decl's own param list) is checked in typing.ml, not here. */
@@ -380,21 +385,27 @@ expr:
   | REF e = expr { at $startpos (Ref e) }
   | BANG e = expr { at $startpos (Deref e) }
   /* OCaml-style unary float negation: ~-. e desugars to 0.0 -. e — same
-     precedence tier as REF/BANG (binds tighter than binary arithmetic,
+     precedence tier as REF (binds tighter than binary arithmetic,
      looser than indexing/field access). */
-  | TILDE MINUSDOT e = expr %prec BANG { at $startpos (BinOp(FSub, Float 0.0, e)) }
+  | TILDE MINUSDOT e = expr %prec UNARY { at $startpos (BinOp(FSub, Float 0.0, e)) }
   /* Unary integer negation. Literal operands fold in place so `-1` /
      `-1.5` stay literals; anything else desugars to `0 - e` (int-only,
      like OCaml's prefix `-`; floats use ~-.). Same precedence tier as
-     BANG/REF: `-x * y` is `(-x) * y`, `-a[i]` negates the element.
+     REF: `-x * y` is `(-x) * y`, `-a.(i)` negates the element.
      Pattern and coord positions don't build through expr, so they get
      their own MINUS cases below. */
-  | MINUS e = expr %prec BANG
+  | MINUS e = expr %prec UNARY
     { match e with
       | Int i -> Int (-i)
       | Float f -> Float (-.f)
       | e -> at $startpos (BinOp(Sub, Int 0, e)) }
   | e1 = expr COLEQ e2 = expr { at $startpos($2) (RefSet(e1, e2)) }
+  | e1 = expr LARROW e2 = expr
+    { match strip_loc e1 with
+      | Index1 (a, i) -> at $startpos($2) (IndexSet1(a, i, e2))
+      | _ -> error_at $startpos($2)
+               "only an array element can stand left of `<-` (a.(i) <- v); \
+                a ref is written with r := v" }
   | FOR i = ID EQUAL lo = expr TO hi = expr DO body = seq_expr DONE { at $startpos (For(i, lo, hi, body)) }
 
   | FOR i = ID EQUAL hi = expr DOWNTO lo = expr DO body = seq_expr DONE
@@ -405,8 +416,10 @@ expr:
   | LBRACK RBRACK { Nil }
   | LBRACK elems = nonempty_expr_semi_list RBRACK
       { at $startpos (List.fold_right (fun h t -> Cons(h, t)) elems Nil) }
-  | e = expr LBRACK i = expr RBRACK { at $startpos($2) (Index1(e, i)) }
-  | e = expr LBRACK i = expr COMMA j = expr RBRACK { at $startpos($2) (Index2(e, i, j)) }
+  | e = expr DOT LPAREN i = seq_expr RPAREN { at $startpos($2) (Index1(e, i)) }
+  | expr LBRACK
+    { error_at $startpos($2)
+        "an array element is written a.(i), and m.(i).(j) in a matrix" }
 
   | REGION LPAREN FUN LPAREN RPAREN ARROW body = seq_expr RPAREN { at $startpos (Region (ref TUnit, body)) }
 

@@ -404,7 +404,7 @@ and typ_atom_s (t : typ) : string =
       Printf.sprintf "mat[%s, %s, %d]" (typ_atom_s e) (string_of_int m) n
   | TList TInt -> "list"
   | TList t -> typ_atom_s t ^ " list"
-  | TArrDyn TInt -> "darr"
+  | TArray t -> typ_atom_s t ^ " array"
   | TAdt (n, []) -> n
   | TAdt (n, [ t ]) -> typ_atom_s t ^ " " ^ n
   | TAdt (n, ts) -> "(" ^ String.concat ", " (List.map typ_s ts) ^ ") " ^ n
@@ -412,7 +412,7 @@ and typ_atom_s (t : typ) : string =
   | TRef TBool -> "ref bool"
   | TParam v -> "'" ^ v
   | TFun _ | TTuple _ -> "(" ^ typ_s t ^ ")"
-  | TArrStatic _ | TMat _ | TArrDyn _ | TRef _ ->
+  | TArrStatic _ | TMat _ | TRef _ ->
       raise (Format_error "type has no surface syntax")
 
 let param_s (x, t) =
@@ -468,6 +468,7 @@ let p_mul = 10
 let p_shift = 11
 let p_prefix = 12
 let p_postfix = 13
+let p_bang = 14
 let p_atom = 14
 
 let binop_info = function
@@ -541,12 +542,13 @@ let prec cx (e : expr) : int =
   | Sugar (Bit (op, _, _)) -> let (p, _, _) = bitop_info op in p
   | Sugar (Lnot _) -> p_prefix
   | App _ when is_pipe cx a e -> p_pipe
-  | RefSet _ | IndexSet1 _ | IndexSet2 _ -> p_coleq
+  | RefSet _ | IndexSet1 _ -> p_coleq
   | BinOp (op, _, _) ->
       if unary_kind cx a e <> UNone then p_prefix else fst (binop_info op)
   | Cons _ -> if list_literal e <> None then p_atom else p_cons
-  | Ref _ | Deref _ -> p_prefix
-  | Index1 _ | Index2 _ | Field _ | Sugar (CallField _) -> p_postfix
+  | Ref _ -> p_prefix
+  | Deref _ -> p_bang
+  | Index1 _ | Field _ | Sugar (CallField _) -> p_postfix
   | Int i when i < 0 -> p_prefix
   | Float f when Float.sign_bit f -> p_prefix
   | _ -> p_atom
@@ -575,7 +577,7 @@ let rec start_of cx (e : expr) : int option =
   | _ when a = None -> None
   | BinOp (_, l, _) when unary_kind cx a ie = UNone -> left_start cx a l 1
   | Cons (l, _) when list_literal ie = None -> left_start cx a l 1
-  | RefSet (l, _) | Index1 (l, _) | Index2 (l, _, _)
+  | RefSet (l, _) | Index1 (l, _)
   | Sugar (Append (l, _) | Bit (_, l, _)) -> left_start cx a l 1
   | Field (l, _) | Sugar (CallField (l, _, _)) -> left_start cx a l 2
   | App (_, l :: _) when is_pipe cx a ie -> left_start cx a l 2
@@ -701,12 +703,11 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
           let dl = pp cx (sub ?start:c.start (p_cons + 1) FOp) h in
           let dr = pp cx (sub p_cons c.fol) t in
           dl ^^ text " ::" ^^ group (nest 2 (line ^^ dr)))
-  | RefSet (_, r) | IndexSet1 (_, _, r) | IndexSet2 (_, _, _, r) ->
+  | RefSet (_, r) | IndexSet1 (_, _, r) ->
       let dl =
         match ie with
         | RefSet (l, _) -> pp cx (sub ?start:c.start (p_coleq + 1) FOp) l
         | IndexSet1 (x, i, _) -> pp cx (sub p_postfix FOp) (Index1 (x, i))
-        | IndexSet2 (x, i, j, _) -> pp cx (sub p_postfix FOp) (Index2 (x, i, j))
         | _ -> assert false
       in
       (* an open construct on the right of := reads naturally bare *)
@@ -716,7 +717,8 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         | _ -> p_coleq
       in
       let dr = pp cx (sub rl c.fol) r in
-      dl ^^ text " :=" ^^ group (nest 2 (line ^^ dr))
+      dl ^^ text (match ie with IndexSet1 _ -> " <-" | _ -> " :=")
+      ^^ group (nest 2 (line ^^ dr))
   | Sugar (Append (l, r)) -> infix cx c p_append true "@" l r
   | Sugar (Bit (op, l, r)) ->
       let (p, right, s) = bitop_info op in
@@ -741,7 +743,7 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
         | Var _ -> true
         | App _ -> not (is_pipe cx a ie)
         | Field (x, _) -> prec cx x < p_postfix || plain x
-        | Deref x -> prec cx x < p_prefix || plain x
+        | Deref x -> prec cx x < p_bang || plain x
         | _ -> false in
       let d =
         if plain e then pp cx (sub p_prefix FEnd) e
@@ -774,16 +776,11 @@ and pp_bare cx (c : ctx) (e : expr) : doc =
       let_rest cx c akx (concat (List.rev docs)) body
   | When _ -> raise (Format_error "`when` outside a match arm")
   | Ref x -> text "ref " ^^ pp cx (sub p_prefix c.fol) x
-  | Deref x -> text "!" ^^ pp cx (sub p_prefix c.fol) x
+  | Deref x -> text "!" ^^ pp cx (sub p_bang c.fol) x
   | Index1 (x, i) ->
       let dx = postfix_left cx c x in
       let di = pp cx (sub p_open FEnd) i in
-      dx ^^ text "[" ^^ di ^^ text "]"
-  | Index2 (x, i, j) ->
-      let dx = postfix_left cx c x in
-      let di = pp cx (sub p_open FEnd) i in
-      let dj = pp cx (sub p_open FEnd) j in
-      dx ^^ text "[" ^^ di ^^ text ", " ^^ dj ^^ text "]"
+      dx ^^ text ".(" ^^ di ^^ text ")"
   | Field (x, f) ->
       let dx = postfix_left cx c x in
       dx ^^ text ("." ^ f)

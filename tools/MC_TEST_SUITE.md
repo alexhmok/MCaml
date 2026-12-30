@@ -64,7 +64,7 @@ directly, e.g. `/function mcaml:t16_fib_nontail` (then check that
 | t19–t22 | `for` loops (incl. nested and zero-iteration), `ref`/`!`/`:=` |
 | t23–t31 | static arrays: literals, static/dynamic get and set (macro helpers), read-modify-write, dynamic-element literals, float arrays, matrices (static + dynamic index) |
 | t32–t33 | array parameters + monomorphization (two distinct clone pairs) |
-| t34–t35 | dynamic arrays: `array_make`/`array_get`/`array_set`, cross-function passing |
+| t34–t35 | dynamic arrays: `Array.make`, `a.(i)`, `a.(i) <- v`, cross-function passing |
 | t36–t40 | cons lists: `::`, `[]`, `head`, `tail`, `is_nil`, TCO list sum, list returned from helper |
 | t41–t43 | global `val` arrays: static index, dynamic index via macro getter, float LUT |
 | t44–t53 | Q16.16 fixed point: `+ - fmul fdiv neg_f`, lossy pre-shift, conversions, comparisons, TCO float accumulation |

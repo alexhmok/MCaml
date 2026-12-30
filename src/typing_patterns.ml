@@ -191,7 +191,7 @@ let rec check_tuple_elem (ty : typ) : unit =
          cell field. This is what keeps a tuple-polymorphic swap
          (E8) typeable without a representability hole. *)
   | TInt | TFloat | TBool -> ()
-  | TList _ -> ()
+  | TList _ | TArray _ -> ()
   | TParam _ -> ()   (* G4: see check_field_type's TParam note *)
   | TTuple ts -> List.iter check_tuple_elem ts
   | TAdt (n, args) ->
@@ -200,10 +200,6 @@ let rec check_tuple_elem (ty : typ) : unit =
         raise (Error (Printf.sprintf
           "tuple element of unknown type '%s'" n))
       else List.iter check_tuple_elem args
-  | TArrDyn _ ->
-      raise (Error
-        "tuple element: darr is not supported in v1 (a dynamic array \
-         is a base+len pair, not a single handle)")
   | TUnit | TSelector | TPos ->
       raise (Error
         "tuple element type is not representable as an objpool cell \
