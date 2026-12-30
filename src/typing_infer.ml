@@ -499,7 +499,11 @@ let rec infer env e =
                  raise (Error (Printf.sprintf
                    "unknown record field %s" f0))
            in
-           let decl = Hashtbl.find record_decls owner in
+           let t = fresh_instance owner in
+           let decl =
+             match t with
+             | TAdt (_, args) -> record_fields_at owner args
+             | _ -> assert false in
            List.iter (fun (f, e) ->
              (match List.assoc_opt f decl with
               | None ->
@@ -517,25 +521,28 @@ let rec infer env e =
                raise (Error (Printf.sprintf
                  "record literal of type %s is missing field %s"
                  owner f))) decl;
-           TAdt (owner, []))  (* G4/decision 5: records stay monomorphic *)
+           t)
 
   | Field (e, f) ->
       (* D8: r.x — the 3-cmd single-field read. *)
       (match Hashtbl.find_opt record_fields f with
        | None ->
            raise (Error (Printf.sprintf "unknown record field %s" f))
-       | Some (owner, _, ft) ->
+       | Some (owner, _, _) ->
+           let field args = List.assoc f (record_fields_at owner args) in
            (match resolve (infer env e) with
-            | TAdt (n, _) when n = owner -> ft
+            | TAdt (n, args) when n = owner -> field args
             | TAdt (n, _) when Hashtbl.mem record_decls n ->
                 raise (Error (Printf.sprintf
                   "field %s belongs to record type %s but the value \
                    has type %s" f owner n))
             | TVar _ as tv ->
                 (* Phase E: the field names its owner — pin the value. *)
-                unify_msg tv (TAdt (owner, [])) (Printf.sprintf
+                let args = List.map (fun _ -> fresh_tvar ())
+                    (fst (Hashtbl.find record_decls owner)) in
+                unify_msg tv (TAdt (owner, args)) (Printf.sprintf
                   ".%s requires a value of record type %s" f owner);
-                ft
+                field args
             | _ ->
                 raise (Error (Printf.sprintf
                   ".%s requires a value of record type %s" f owner))))

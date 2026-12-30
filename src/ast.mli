@@ -110,7 +110,7 @@ type def =
     Val of string * expr
   | Fun of string * (string * typ) list * typ * expr
   | TypeDecl of string * string list * constructor list
-  | RecordDecl of string * (string * typ) list
+  | RecordDecl of string * string list * (string * typ) list
   | TypeAlias of string * string list * typ
   | TypeRec of def list
 type program = def list

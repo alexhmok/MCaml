@@ -85,6 +85,7 @@ type env = {
   fields : (string, int) Hashtbl.t;                   (* every constructor *)
   mutable used : string list;       (* prelude functions *)
   mutable uses_option : bool;
+  mutable tyvars : (string * typ) list;  (* 'a, 'b .. of this definition *)
 }
 
 (* ---- types -------------------------------------------------------------- *)
@@ -112,6 +113,11 @@ let rec expand env ?(seen = []) (t : typ) : typ =
       (match Hashtbl.find_opt env.aliases n with
        | None ->
            if n = "option" then env.uses_option <- true;
+           (match Hashtbl.find_opt env.arity n with
+            | Some k when k <> List.length args ->
+                error "type %s expects %d type argument(s), got %d" n k
+                  (List.length args)
+            | _ -> ());
            TAdt (n, args)
        | Some _ when List.mem n seen ->
            error "type %s is an alias of itself" n
@@ -128,6 +134,25 @@ let rec expand env ?(seen = []) (t : typ) : typ =
   | TTuple ts -> TTuple (List.map go ts)
   | TFun (ps, r) -> TFun (List.map go ps, go r)
   | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ | TParam _ -> t
+
+(* A type written in an expression. As in OCaml, 'a there is one unknown
+   type for the whole top-level definition, which typing may solve. *)
+let annotation env (t : typ) : typ =
+  let t = expand env t in
+  let rec names acc = function
+    | TParam p -> if List.mem p acc then acc else p :: acc
+    | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        names acc t
+    | TTuple ts | TAdt (_, ts) -> List.fold_left names acc ts
+    | TFun (ps, r) -> List.fold_left names acc (r :: ps)
+    | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> acc in
+  match names [] t with
+  | [] -> t
+  | ps ->
+      List.iter (fun p ->
+        if not (List.mem_assoc p env.tyvars) then
+          env.tyvars <- (p, Typing_unify.named_tvar p) :: env.tyvars) ps;
+      subst env.tyvars t
 
 (* ---- bitwise operators -------------------------------------------------- *)
 
@@ -256,11 +281,11 @@ let rec ends_in_unit (e : expr) : bool =
 let return_type env t body =
   match t with
   | TVar { contents = None } when ends_in_unit body -> TUnit
-  | t -> expand env t
+  | t -> annotation env t
 
 let rec ex env (e : expr) : expr =
   let r = ex env in
-  let params = List.map (fun (p, t) -> (p, expand env t)) in
+  let params = List.map (fun (p, t) -> (p, annotation env t)) in
   let arm (p, b) = let p = pattern env p in (p, r b) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
@@ -356,18 +381,19 @@ and call_field a f es =
 
 let rec def env (d : def) : def =
   let ty = expand env in
+  env.tyvars <- [];
   match d with
   | Val (n, e) -> Val (n, ex env e)
   | Fun (n, ps, t, b) ->
       Srcloc.at_name n @@ fun () ->
-      let ps, b = no_unit_param (List.map (fun (p, t) -> (p, ty t)) ps) b in
+      let ps, b = no_unit_param (List.map (fun (p, t) -> (p, annotation env t)) ps) b in
       Fun (n, ps, return_type env t b, ex env b)
   | TypeDecl (n, ps, cs) ->
       Srcloc.at_name n @@ fun () ->
       TypeDecl (n, ps, List.map (fun (c, ts) -> (c, List.map ty ts)) cs)
-  | RecordDecl (n, fs) ->
+  | RecordDecl (n, ps, fs) ->
       Srcloc.at_name n @@ fun () ->
-      RecordDecl (n, List.map (fun (f, t) -> (f, ty t)) fs)
+      RecordDecl (n, ps, List.map (fun (f, t) -> (f, ty t)) fs)
   | TypeAlias (n, ps, t) ->
       (* Aliases are gone from every other declaration by now; here only
          check that this one means something, used or not. *)
@@ -413,7 +439,7 @@ let rec without_aliases (ds : def list) : def list =
    that collects the first error of every definition. *)
 let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
   let env = { aliases = Hashtbl.create 8; records = Hashtbl.create 8;
-              arity = Hashtbl.create 8; fields = Hashtbl.create 16; used = []; uses_option = false } in
+              arity = Hashtbl.create 8; fields = Hashtbl.create 16; used = []; uses_option = false; tyvars = [] } in
   let own_option = ref false in
   let rec declare = function
     | TypeDecl (n, ps, cs) ->
@@ -423,8 +449,8 @@ let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
         if n = "option"
            || List.exists (fun (c, _) -> c = "None" || c = "Some") cs then
           own_option := true
-    | RecordDecl (n, fs) ->
-        Hashtbl.replace env.arity n 0;
+    | RecordDecl (n, ps, fs) ->
+        Hashtbl.replace env.arity n (List.length ps);
         if n = "option" then own_option := true;
         List.iter (fun (f, _) -> Hashtbl.replace env.records f fs) fs
     | TypeAlias (n, ps, t) ->
@@ -439,7 +465,7 @@ let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
   List.iter declare program;
   (* A type declared after an alias of the same name. *)
   let rec clash = function
-    | TypeDecl (n, _, _) | RecordDecl (n, _) when Hashtbl.mem env.aliases n ->
+    | TypeDecl (n, _, _) | RecordDecl (n, _, _) when Hashtbl.mem env.aliases n ->
         Srcloc.at_name n (fun () -> error "duplicate type declaration: %s" n)
     | TypeRec ds -> List.iter clash ds
     | _ -> () in

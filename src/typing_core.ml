@@ -45,12 +45,12 @@ let is_constructor (name : string) : bool = Hashtbl.mem ctor_info name
 
 (* ---- D8: nominal record environment --------------------------------- *)
 
-(* record type name -> fields in declaration order. Disjoint from
-   adt_decls by construction (registration rejects collisions), but a
+(* record type name -> (type parameters, fields in declaration order).
+   Disjoint from adt_decls by construction (registration rejects collisions), but a
    record VALUE still types as TAdt name — no new typ constructor —
    so param passing, field representability, and the D5 region-return
    rejection reuse the TAdt arms. *)
-let record_decls : (string, (string * typ) list) Hashtbl.t =
+let record_decls : (string, string list * (string * typ) list) Hashtbl.t =
   Hashtbl.create 8
 
 (* field name -> (owner record type, decl-order index, field type).
@@ -59,6 +59,12 @@ let record_decls : (string, (string * typ) list) Hashtbl.t =
    `{ x = 1; y = 2 }` and `r.x` resolve without type annotations. *)
 let record_fields : (string, string * int * typ) Hashtbl.t =
   Hashtbl.create 16
+
+(* The parameters of a declared type, [None] for an unknown name. *)
+let type_params (name : string) : string list option =
+  match Hashtbl.find_opt adt_decls name, Hashtbl.find_opt record_decls name with
+  | Some (ps, _), _ | None, Some (ps, _) -> Some ps
+  | None, None -> None
 
 
 (* Set by [build_sigs]: from then on every top-level function is in

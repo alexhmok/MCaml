@@ -125,7 +125,7 @@ let rec s_def (d : def) : string =
         name (s_params params) (s_typ ret) (s_expr 4 body)
   | Val (n, e) -> Printf.sprintf "Val(%S,\n  %s)" n (s_expr 2 e)
   | TypeDecl (n, _, _) -> Printf.sprintf "TypeDecl(%S, ...)" n
-  | RecordDecl (n, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
+  | RecordDecl (n, _, _) -> Printf.sprintf "RecordDecl(%S, ...)" n
   | TypeAlias (n, _, t) -> Printf.sprintf "TypeAlias(%S, %s)" n (s_typ t)
   | TypeRec ds -> String.concat "\n" ("TypeRec" :: List.map s_def ds)
 

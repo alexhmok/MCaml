@@ -124,7 +124,7 @@ let gen_type_def () =
   match Random.State.int rnd 3 with
   | 0 -> TypeAlias ("s", pick [ []; [ "a" ]; [ "a"; "b" ] ], gen_typ ())
   | 1 -> TypeDecl ("t", [ "a" ], [ ("A", []); ("B", [ TInt; TParam "a" ]) ])
-  | _ -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
+  | _ -> RecordDecl ("r", pick [ []; [ "a" ]; [ "a"; "b" ] ], [ ("f", TInt); ("g", TList TInt) ])
 
 let gen_def () =
   match Random.State.int rnd 8 with
@@ -134,7 +134,7 @@ let gen_def () =
   | 1 -> TypeDecl ("t", pick [ []; [ "a" ]; [ "a"; "b" ] ],
                    [ ("A", []); ("B", [ TInt; TTuple [ TInt; TBool ] ]);
                      ("C", [ TParam "a"; TFun ([ TInt ], TInt) ]) ])
-  | 2 -> RecordDecl ("r", [ ("f", TInt); ("g", TList TInt) ])
+  | 2 -> RecordDecl ("r", pick [ []; [ "a" ] ], [ ("f", TInt); ("g", TParam "a") ])
   | _ ->
       Fun ("main", List.init (Random.State.int rnd 3) (fun _ -> gen_param ()),
            (if chance 2 then TVar (ref None) else gen_typ ()), gen 5)

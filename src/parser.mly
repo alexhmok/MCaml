@@ -266,8 +266,8 @@ type_binding:
     { TypeAlias (name, ps, t) }
   /* D8: record declaration. Fields in decl order; registration and
      the global-field-namespace check live in typing.ml. */
-  | name = ID EQUAL LBRACE fields = record_field_decls RBRACE
-    { RecordDecl(name, fields) }
+  | ps = type_params name = ID EQUAL LBRACE fields = record_field_decls RBRACE
+    { RecordDecl (name, ps, fields) }
 
 /* G4/G4b: `'a`, `('a, 'b)` or nothing. Duplicate names are rejected in
    typing (register_type_decl). */

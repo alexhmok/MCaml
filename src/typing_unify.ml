@@ -54,13 +54,23 @@ let tvar_name (r : typ option ref) : string =
   match List.find_opt (fun (r', _) -> r' == r) !tvar_names with
   | Some (_, n) -> n
   | None ->
-      let i = List.length !tvar_names in
-      let n =
-        if i < 26 then Printf.sprintf "'%c" (Char.chr (Char.code 'a' + i))
-        else Printf.sprintf "'t%d" i
+      let rec unused i =
+        let n =
+          if i < 26 then Printf.sprintf "'%c" (Char.chr (Char.code 'a' + i))
+          else Printf.sprintf "'t%d" i
+        in
+        if List.exists (fun (_, n') -> n' = n) !tvar_names then unused (i + 1)
+        else n
       in
+      let n = unused 0 in
       tvar_names := (r, n) :: !tvar_names;
       n
+
+(* The variable an annotation's ['name] stands for, shown by that name. *)
+let named_tvar (name : string) : typ =
+  let r = ref None in
+  tvar_names := (r, "'" ^ name) :: !tvar_names;
+  TVar r
 
 let rec string_of_typ (t : typ) : string =
   match resolve t with
@@ -286,6 +296,20 @@ let rec subst_typarams (mapping : (string * typ) list) (t : typ) : typ =
   | TFun (ps, ret) ->
       TFun (List.map (subst_typarams mapping) ps, subst_typarams mapping ret)
   | TInt | TFloat | TBool | TUnit | TSelector | TPos | TVar _ -> t
+
+(* A declared type applied to fresh variables. *)
+let fresh_instance (name : string) : typ =
+  TAdt (name, List.map (fun _ -> fresh_tvar ())
+                (Option.value (type_params name) ~default:[]))
+
+(* The fields of record type [name], in declaration order, for a value of
+   type [TAdt (name, args)]. *)
+let record_fields_at (name : string) (args : typ list) : (string * typ) list =
+  let (params, fields) = Hashtbl.find record_decls name in
+  if params = [] then fields
+  else
+    let m = List.combine params args in
+    List.map (fun (f, t) -> (f, subst_typarams m t)) fields
 
 (* ---- E3: generalization (scan-the-env, §13.10 decision 1) ----------- *)
 
