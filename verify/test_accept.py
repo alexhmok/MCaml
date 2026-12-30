@@ -37,7 +37,10 @@ def fast(seven):
 
 
 def tick(*lines):
-    return {"tick__body": [*lines, S + "add param_0 vars 1", S + "add param_1 vars 3",
+    # (Not `add param_0 vars 1`: the constants are tick()'s, and somebody
+    # else may call tick__body.)
+    return {"tick__body": [*lines, S + "operation param_0 vars += $ref_licm_3 vars",
+                           S + "operation param_1 vars += $ref_licm_4 vars",
                            "return run function mcaml:tick__body"]}
 
 
@@ -72,6 +75,8 @@ def main():
                 f.write("\n".join(lines) + "\n")
         r = accept.accept(prog, rw, out)
         ok = r["accepted"] == want and os.path.exists(out) == want
+        if name == "endless, costlier":  # and not for want of a proof
+            ok = ok and "costlier" in r.get("reason", "")
         if ok and want:
             ok = r["final_runs"] > 0
             if "tick__body" in files:
