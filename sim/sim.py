@@ -554,6 +554,15 @@ def _single(world: World, sid: str, path: str):
     return _getter(path)(_storage_root(world, sid))
 
 
+def _select(world: World, sid: str, path: str) -> list:
+    """Every value [path] selects, in order."""
+    nodes = _parse_path(path)
+    cur = [_storage_root(world, sid)] if nodes is not None else []
+    for kind, arg in nodes or ():
+        cur = _nbt_step(cur, kind, arg)
+    return cur
+
+
 def storage_get(world: World, sid: str, path: str):
     """The value at [path] (None when it selects nothing or several)."""
     v = _single(world, sid, path)
@@ -974,12 +983,22 @@ def _compile_plain(cmd: str):
         nodes = _parse_path(path)
 
         def op(world, depth, macros):
-            v = _single(world, ssid, spath)
-            if v is _MISSING or nodes is None:
+            if how == 'append' and '[]' in spath:
+                # every value the source path selects, read before any
+                # is appended (`x append from x[]` doubles x)
+                vs = _select(world, ssid, spath)
+            else:
+                v = _single(world, ssid, spath)
+                vs = [] if v is _MISSING else [v]
+            if not vs or nodes is None:
                 raise _CommandFailed()      # no source value
             root = _storage_root(world, sid)
-            n = (_nbt_set(root, nodes, _nbt_copy(v)) if how == 'set'
-                 else _nbt_append(root, nodes, lambda: _nbt_copy(v)))
+            if how == 'set':
+                n = _nbt_set(root, nodes, _nbt_copy(vs[0]))
+            else:
+                n = 0
+                for v in [_nbt_copy(v) for v in vs]:
+                    n += _nbt_append(root, nodes, lambda: _nbt_copy(v))
             if not n:
                 raise _CommandFailed()
             return n

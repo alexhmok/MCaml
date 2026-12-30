@@ -3,7 +3,7 @@
    ADTs, the full F5 closure apply-dispatch matrix (same-function,
    cross-function, multi-hop, self-tail-forward, ambiguous-merge),
    matmul/strength-reduce, floats, records, deep non-tail recursion,
-   and a cross-tick darr-through-TCO loop. This file targets shapes
+   and a cross-tick int array-through-TCO loop. This file targets shapes
    S1-S8 do NOT reach:
 
      - closures RETURNED from a function (HOF factories) rather than
@@ -11,7 +11,7 @@
        §13.12 calls this out as the smallest scope where escaping
        closures are unavoidable;
      - a closure captured INSIDE another closure's environment
-       (composition: `compose(f, g)` returns `fun (x) -> f(g(x))`,
+       (composition: `compose f g` returns `fun x -> f (g x)`,
        so the returned closure's env holds two closure handles, not
        scalars);
      - a closure reached through a `ref` alias hop (decision 2 also
@@ -34,13 +34,13 @@
 
    IMPORTANT DISCOVERED LIMITATION (found while drafting this file,
    confirmed by direct compilation against the current binary):
-   `let g = <expr> in g(x)` only lowers when `<expr>` is a direct
+   `let g = <expr> in g x` only lowers when `<expr>` is a direct
    lambda literal (`fun (...) -> ...`) or `g` is itself a function
    PARAMETER of TFun type — knormal.ml has no per-variable type
    environment, so it cannot recognize a let-bound alias whose origin
    is an ordinary function CALL that happens to return a TFun value
-   (a HOF-factory return, e.g. `let g = make_adder(5) in g(10)`) or a
-   `ref` deref (`let g = !r in g(10)`), even though typing.ml accepts
+   (a HOF-factory return, e.g. `let g = make_adder 5 in g 10`) or a
+   `ref` deref (`let g = !r in g 10`), even though typing.ml accepts
    both per DYNMEM_PLAN.md's own §13.12 decision 2 ("returned from a
    function (HOF factories) ... stored in a `ref`" are both listed as
    in-scope). knormal.ml:288-292 documents this gap explicitly and
@@ -91,10 +91,10 @@
                                     closure is reassigned mid-call
                                     based on a runtime condition)
      U2 (test_compose_stress)     ->        48  (closure-of-closure:
-                                    compose(f, g) returns a closure
+                                    compose f g returns a closure
                                     whose captured env holds f and g,
                                     themselves closures; nested
-                                    compose(compose(f,g), h))
+                                    compose (compose f g) h)
      U3 (test_mutual_stress)      ->      1207  (mutual non-tail
                                     recursion to depth 1500 between
                                     two distinct functions, plus a
@@ -123,22 +123,22 @@
    harness helpers
    ================================================================== *)
 
-fun st2_pass () : int =
+let st2_pass () : int =
   cmd! "scoreboard players add $pass2 vars 1";
   1
 
-fun st2_fail () : int =
+let st2_fail () : int =
   cmd! "scoreboard players add $fail2 vars 1";
   0
 
-fun sum_list_u (l: list) : int =
+let rec sum_list_u (l : list) : int =
   match l with
   | [] -> 0
-  | h :: t -> h + sum_list_u(t)
+  | h :: t -> h + sum_list_u t
 
-fun build_seq_u (i: int, n: int) : list =
+let rec build_seq_u (i : int) (n : int) : list =
   if i = n then []
-  else ((i * 13 + 3) % 50 - 20) :: build_seq_u(i + 1, n)
+  else ((i * 13 + 3) % 50 - 20) :: build_seq_u (i + 1) n
 
 (* ==================================================================
    U1 — HOF factories: closures returned from a function (escaping
@@ -146,64 +146,64 @@ fun build_seq_u (i: int, n: int) : list =
    through a `ref` alias hop.
    ================================================================== *)
 
-fun make_adder (k: int) : int -> int =
-  fun (x: int) -> x + k
+let make_adder (k : int) : int -> int =
+  fun (x : int) -> x + k
 
-fun make_scaler (k: int) : int -> int =
-  fun (x: int) -> x * k
+let make_scaler (k : int) : int -> int =
+  fun (x : int) -> x * k
 
-(* apply1's own `f` is a genuine TFun PARAMETER, so calling f(x)
+(* apply1's own `f` is a genuine TFun PARAMETER, so calling f x
    inside apply1's body is always safe regardless of how the CALLER
    obtained the closure it passed in as `f` — this is the load-
    bearing indirection every check below routes through instead of
    calling a let-bound closure alias directly. *)
-fun apply1 (f: int -> int, x: int) : int = f(x)
+let apply1 (f : int -> int) (x : int) : int = f x
 
 (* Mutable closure state: `r` starts pointing at `f`, gets reassigned
    to `g` under a runtime condition via RefSet, then the CURRENT
    contents are threaded onward through apply1 (never called by the
    let-bound name `r`/`g` directly — see the file-header limitation
    note). *)
-fun apply_via_ref (f: int -> int, g: int -> int, cond: int, x: int) : int =
+let apply_via_ref (f : int -> int) (g : int -> int) (cond : int) (x : int) : int =
   let r = ref f in
   (if cond = 1 then (r := g) else ());
-  apply1(!r, x)
+  apply1 !r x
 
-fun test_factory_stress () : int =
-  let add5 = make_adder(5) in
-  let mul3 = make_scaler(3) in
-  let a = apply1(add5, 10) in
-  let seven = apply1(add5, 2) in
-  let b = apply1(mul3, seven) in
-  let c = apply_via_ref(add5, mul3, 0, 100) in
-  let d = apply_via_ref(add5, mul3, 1, 100) in
-  if (a + b + c + d) = 441 then st2_pass()
-  else (cmd! "say [FAIL] test_factory_stress"; st2_fail())
+let test_factory_stress () : int =
+  let add5 = make_adder 5 in
+  let mul3 = make_scaler 3 in
+  let a = apply1 add5 10 in
+  let seven = apply1 add5 2 in
+  let b = apply1 mul3 seven in
+  let c = apply_via_ref add5 mul3 0 100 in
+  let d = apply_via_ref add5 mul3 1 100 in
+  if (a + b + c + d) = 441 then st2_pass ()
+  else (cmd! "say [FAIL] test_factory_stress"; st2_fail ())
 
 (* ==================================================================
-   U2 — closure composition: compose(f, g) returns a NEW closure whose
+   U2 — closure composition: compose f g returns a NEW closure whose
    captured environment holds f and g, which are themselves closure
    handles (not scalars) — env_0/env_1 of the returned {tag:-2,...}
    cell are closure handles pointing at other {tag:-2,...} cells.
    ================================================================== *)
 
-fun compose (f: int -> int, g: int -> int) : int -> int =
-  fun (x: int) -> f(g(x))
+let compose (f : int -> int) (g : int -> int) : int -> int =
+  fun (x : int) -> f (g x)
 
-fun twice (f: int -> int) : int -> int =
-  fun (x: int) -> f(f(x))
+let twice (f : int -> int) : int -> int =
+  fun (x : int) -> f (f x)
 
-fun test_compose_stress () : int =
-  let inc = fun (x: int) -> x + 1 in
-  let dbl = fun (x: int) -> x * 2 in
-  let h = compose(dbl, inc) in
-  let a = apply1(h, 3) in
-  let q = twice(h) in
-  let b = apply1(q, 3) in
-  let comp3 = compose(compose(dbl, inc), dbl) in
-  let c = apply1(comp3, 5) in
-  if (a + b + c) = 48 then st2_pass()
-  else (cmd! "say [FAIL] test_compose_stress"; st2_fail())
+let test_compose_stress () : int =
+  let inc = fun (x : int) -> x + 1 in
+  let dbl = fun (x : int) -> x * 2 in
+  let h = compose dbl inc in
+  let a = apply1 h 3 in
+  let q = twice h in
+  let b = apply1 q 3 in
+  let comp3 = compose (compose dbl inc) dbl in
+  let c = apply1 comp3 5 in
+  if (a + b + c) = 48 then st2_pass ()
+  else (cmd! "say [FAIL] test_compose_stress"; st2_fail ())
 
 (* ==================================================================
    U3 — mutual non-tail recursion between two distinct top-level
@@ -213,17 +213,17 @@ fun test_compose_stress () : int =
    a region.
    ================================================================== *)
 
-fun is_even_nt (n: int) : int =
-  if n = 0 then 1 else is_odd_nt(n - 1)
+let is_even_nt (n : int) : int =
+  if n = 0 then 1 else is_odd_nt (n - 1)
 
-fun is_odd_nt (n: int) : int =
-  if n = 0 then 0 else is_even_nt(n - 1)
+let is_odd_nt (n : int) : int =
+  if n = 0 then 0 else is_even_nt (n - 1)
 
-fun zig (n: int) : list =
-  if n = 0 then [] else n :: zag(n - 1)
+let zig (n : int) : list =
+  if n = 0 then [] else n :: zag (n - 1)
 
-fun zag (n: int) : list =
-  if n = 0 then [] else (0 - n) :: zig(n - 1)
+let zag (n : int) : list =
+  if n = 0 then [] else (0 - n) :: zig (n - 1)
 
 (* NOTE: the zig/zag half of this check needs a `region` block, which
    is only legal textually inside a public-entry function (DYNMEM_PLAN
@@ -236,7 +236,7 @@ fun zag (n: int) : list =
    U4 — fold-shaped list reduction: a closure applied once per
    element, folded into a separate accumulator threaded through
    non-tail list recursion. (True n-ary combinator folds like
-   `fold(f, l, acc)` with `f: (int,int) -> int` aren't expressible in
+   `fold f l acc` with `f : int -> int -> int` aren't expressible in
    v1 — TFun param annotations are arity 0/1 only, arity>=2 needs
    inference the App-on-local-var typing path doesn't do for an
    otherwise-unconstrained parameter — so both reductions below use
@@ -245,24 +245,24 @@ fun zag (n: int) : list =
    shape.)
    ================================================================== *)
 
-fun fold_sum (f: int -> int, l: list, acc: int) : int =
+let rec fold_sum (f : int -> int) (l : list) (acc : int) : int =
   match l with
   | [] -> acc
-  | h :: t -> fold_sum(f, t, acc + f(h))
+  | h :: t -> fold_sum f t (acc + f h)
 
-fun fold_max (f: int -> int, l: list, best: int) : int =
+let rec fold_max (f : int -> int) (l : list) (best : int) : int =
   match l with
   | [] -> best
   | h :: t ->
-      let v = f(h) in
-      fold_max(f, t, if v > best then v else best)
+      let v = f h in
+      fold_max f t (if v > best then v else best)
 
-fun test_fold_stress () : int =
-  let l = build_seq_u(0, 60) in
-  let s = fold_sum(fun (x: int) -> x * x, l, 0) in
-  let m = fold_max(fun (x: int) -> x * 2 - 1, l, -1000000) in
-  if (s % 1000000 + m) = 13447 then st2_pass()
-  else (cmd! "say [FAIL] test_fold_stress"; st2_fail())
+let test_fold_stress () : int =
+  let l = build_seq_u 0 60 in
+  let s = fold_sum (fun (x : int) -> x * x) l 0 in
+  let m = fold_max (fun (x : int) -> x * 2 - 1) l (-1000000) in
+  if (s % 1000000 + m) = 13447 then st2_pass ()
+  else (cmd! "say [FAIL] test_fold_stress"; st2_fail ())
 
 (* ==================================================================
    U5 — 3 nested regions. A list is built in the innermost region,
@@ -284,18 +284,18 @@ fun test_fold_stress () : int =
    each stress only one of those axes at a time.
    ================================================================== *)
 
-fun mixer (k: int) : int -> int =
-  fun (x: int) -> x * 2 - k
+let mixer (k : int) : int -> int =
+  fun (x : int) -> x * 2 - k
 
-fun deep_mixed (n: int, f: int -> int) : list =
+let rec deep_mixed (n : int) (f : int -> int) : list =
   if n = 0 then []
-  else f(n) :: deep_mixed(n - 1, f)
+  else f n :: deep_mixed (n - 1) f
 
-fun test_deep_mixed_stress () : int =
-  let bumper = mixer(3) in
-  let l = deep_mixed(2400, bumper) in
-  if sum_list_u(l) = 5755200 then st2_pass()
-  else (cmd! "say [FAIL] test_deep_mixed_stress"; st2_fail())
+let test_deep_mixed_stress () : int =
+  let bumper = mixer 3 in
+  let l = deep_mixed 2400 bumper in
+  if sum_list_u l = 5755200 then st2_pass ()
+  else (cmd! "say [FAIL] test_deep_mixed_stress"; st2_fail ())
 
 (* ==================================================================
    master runner — 6 checks. U3 and U5 are inline region blocks since
@@ -304,32 +304,32 @@ fun test_deep_mixed_stress () : int =
    function, so it's the only legal home for them.
    ================================================================== *)
 
-fun run_stress2 () : int =
+let run_stress2 () : int =
   cmd! "say [MCaml stress2] running 6 checks...";
   cmd! "scoreboard players set $pass2 vars 0";
   cmd! "scoreboard players set $fail2 vars 0";
 
-  test_factory_stress();
-  test_compose_stress();
+  test_factory_stress ();
+  test_compose_stress ();
 
   (* U3: mutual non-tail recursion. *)
-  let d1 = is_even_nt(1500) in
-  let d2 = is_odd_nt(1501) in
-  let zz = region (fun () -> sum_list_u(zig(400))) in
-  (if (d1 * 1000 + d2 * 7 + zz) = 1207 then st2_pass()
-   else (cmd! "say [FAIL] test_mutual_stress"; st2_fail()));
+  let d1 = is_even_nt 1500 in
+  let d2 = is_odd_nt 1501 in
+  let zz = region (fun () -> sum_list_u (zig 400)) in
+  (if (d1 * 1000 + d2 * 7 + zz) = 1207 then st2_pass ()
+   else (cmd! "say [FAIL] test_mutual_stress"; st2_fail ()));
 
-  test_fold_stress();
+  test_fold_stress ();
 
   (* U5: 3 nested regions, list deep-copied across two boundaries. *)
   let lvl1 = region (fun () ->
     let lvl2 = region (fun () ->
-      build_seq_u(0, 8)) in
+      build_seq_u 0 8) in
     99 :: lvl2) in
-  (if sum_list_u(lvl1) = 127 then st2_pass()
-   else (cmd! "say [FAIL] test_nested_regions2"; st2_fail()));
+  (if sum_list_u lvl1 = 127 then st2_pass ()
+   else (cmd! "say [FAIL] test_nested_regions2"; st2_fail ()));
 
-  test_deep_mixed_stress();
+  test_deep_mixed_stress ();
 
   cmd! "tellraw @a [\"[MCaml stress2] pass=\",{\"score\":{\"name\":\"$pass2\",\"objective\":\"vars\"}},\" fail=\",{\"score\":{\"name\":\"$fail2\",\"objective\":\"vars\"}},\" (expected pass=6 fail=0)\"]";
   cmd! "execute if score $fail2 vars matches 0 if score $pass2 vars matches 6 run say [MCaml stress2] ALL 6 CHECKS PASSED";

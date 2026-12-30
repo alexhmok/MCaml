@@ -30,7 +30,7 @@ let rec s_typ (t : typ) : string =
   | TInt -> "TInt" | TFloat -> "TFloat" | TBool -> "TBool" | TUnit -> "TUnit"
   | TSelector -> "TSelector" | TPos -> "TPos"
   | TArrStatic (t, n) -> Printf.sprintf "TArrStatic(%s, %d)" (s_typ t) n
-  | TArrDyn t -> Printf.sprintf "TArrDyn(%s)" (s_typ t)
+  | TArray t -> Printf.sprintf "TArray(%s)" (s_typ t)
   | TMat (t, r, c) -> Printf.sprintf "TMat(%s, %d, %d)" (s_typ t) r c
   | TRef t -> Printf.sprintf "TRef(%s)" (s_typ t)
   | TList t -> Printf.sprintf "TList(%s)" (s_typ t)
@@ -81,11 +81,8 @@ let rec s_expr (ind : int) (e : expr) : string =
   | Seq (a, b) -> Printf.sprintf "Seq(\n%s)" (children [a; b])
   | Array es -> Printf.sprintf "Array [\n%s]" (children es)
   | Index1 (a, i) -> Printf.sprintf "Index1(\n%s)" (children [a; i])
-  | Index2 (a, i, j) -> Printf.sprintf "Index2(\n%s)" (children [a; i; j])
   | IndexSet1 (a, i, v) ->
       Printf.sprintf "IndexSet1(\n%s)" (children [a; i; v])
-  | IndexSet2 (a, i, j, v) ->
-      Printf.sprintf "IndexSet2(\n%s)" (children [a; i; j; v])
   | Ref e -> Printf.sprintf "Ref(\n%s)" (children [e])
   | Deref e -> Printf.sprintf "Deref(\n%s)" (children [e])
   | RefSet (r, v) -> Printf.sprintf "RefSet(\n%s)" (children [r; v])
@@ -110,6 +107,7 @@ let rec s_expr (ind : int) (e : expr) : string =
       Printf.sprintf "LetFun(%s[%s],\n%s)" (if recursive then "rec " else "")
         (String.concat "; " (List.map (fun (n, _, _, _) -> n) fs))
         (children (List.map (fun (_, _, _, b) -> b) fs @ [b]))
+  | Apply _ -> "Apply(...)"
   | Sugar _ -> "Sugar(...)"   (* gone after stage 1b *)
   | Loc (_, e) -> s_expr ind e   (* locations are diagnostics-only; print through *)
 
@@ -285,6 +283,7 @@ let () =
   dump_program "STAGE 2: after Alpha.h (unique binders)" program;
 
   Typing.register_types program;
+  Typing.register_ground_sigs program;
 
   let program = Partial_app.run program in
   dump_program
@@ -322,6 +321,7 @@ let () =
           name params ret body
     | _ -> ()
   ) program;
+  Region_check.check program;
   let program =
     List.map (function
       | Fun (name, params, ret, body) ->

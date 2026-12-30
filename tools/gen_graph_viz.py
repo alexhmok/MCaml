@@ -199,13 +199,13 @@ def mc(cmd):
 
 
 def emit_val(name, ints):
-    return f"val {name} = [| {'; '.join(str(n) for n in ints)} |]"
+    return f"let {name} = [| {'; '.join(str(n) for n in ints)} |]"
 
 
 def emit_dispatch(name, n_elems, n_states, cmds_for):
-    """fun <name>(i, s) dispatching runtime (element, state) onto static
+    """let <name> i s dispatching runtime (element, state) onto static
     commands via nested if chains."""
-    out = [f"fun {name} (i: int, s: int) : unit ="]
+    out = [f"let {name} (i : int) (s : int) : unit ="]
     for i in range(n_elems):
         head = "  if" if i == 0 else "  else if"
         out.append(f"{head} i = {i} then (")
@@ -288,12 +288,12 @@ def generate():
     for i, (x, z) in enumerate(NODES_B):
         spawn.append(label_at(x + 0.5, z - 2 + 0.5, NODE_NAMES_B[i]))
     spawn.append("say [graph] spawned: graph A (weighted) + graph B (flow)")
-    parts.append("fun graph_spawn () : unit =\n  "
+    parts.append("let graph_spawn () : unit =\n  "
                  + ";\n  ".join(mc(c) for c in spawn))
 
     # -- graph_reset: repaint both graphs idle (no platform/entity ops)
     reset = idle_world_cmds(include_platform=False)
-    parts.append("fun graph_reset () : unit =\n  "
+    parts.append("let graph_reset () : unit =\n  "
                  + ";\n  ".join(mc(c) for c in reset))
 
     # -- graph_despawn: labels + everything above/at the platform
@@ -303,7 +303,7 @@ def generate():
         f"{PLAT_X1} {Y_LABEL} {PLAT_Z1} minecraft:air",
         "say [graph] despawned",
     ]
-    parts.append("fun graph_despawn () : unit =\n  "
+    parts.append("let graph_despawn () : unit =\n  "
                  + ";\n  ".join(mc(c) for c in despawn))
 
     return "\n\n".join(parts) + "\n"

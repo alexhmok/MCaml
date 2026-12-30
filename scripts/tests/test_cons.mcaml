@@ -18,33 +18,33 @@
 (* Tail-recursive sum-of-list. l is the list handle; acc accumulates.
    tco.ml rewrites the self-call into a KLoop, so this becomes an in-
    function loop with no save/restore frames. *)
-fun sum_list (l: list, acc: int) : int =
-  if is_nil(l) then acc
-  else sum_list(tail(l), acc + head(l))
+let rec sum_list (l : list) (acc : int) : int =
+  if is_nil l then acc
+  else sum_list (tail l) (acc + head l)
 
 (* Helper that returns a fresh list, exercising the "list-as-int-handle"
    return convention across a function boundary. *)
-fun build3 (a: int, b: int, c: int) : list =
+let build3 (a : int) (b : int) (c : int) : list =
   a :: b :: c :: []
 
-fun test_basic () : int =
+let test_basic () : int =
   let l = 1 :: 2 :: 3 :: [] in
-  head(l)
+  head l
 
-fun test_traverse () : int =
+let test_traverse () : int =
   let l = 10 :: 20 :: 30 :: [] in
-  head(tail(tail(l)))
+  head (tail (tail l))
 
-fun test_is_nil_empty () : int =
-  if is_nil([]) then 99 else 0
+let test_is_nil_empty () : int =
+  if is_nil [] then 99 else 0
 
-fun test_is_nil_nonempty () : int =
-  if is_nil(1 :: []) then 1 else 42
+let test_is_nil_nonempty () : int =
+  if is_nil (1 :: []) then 1 else 42
 
-fun test_sum_helper () : int =
+let test_sum_helper () : int =
   let l = 1 :: 2 :: 3 :: 4 :: 5 :: [] in
-  sum_list(l, 0)
+  sum_list l 0
 
-fun test_helper_returns_list () : int =
-  let l = build3(7, 8, 9) in
-  sum_list(l, 0)
+let test_helper_returns_list () : int =
+  let l = build3 7 8 9 in
+  sum_list l 0

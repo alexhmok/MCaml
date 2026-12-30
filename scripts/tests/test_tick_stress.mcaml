@@ -24,40 +24,40 @@
    Total = 1540 + 380 + 221 + 1024 = 3165.
 *)
 
-fun sum_n(n: int, acc: int): int =
+let rec sum_n (n : int) (acc : int) : int =
   if n <= 0 then
     acc
   else
-    sum_n(n - 1, acc + n)
+    sum_n (n - 1) (acc + n)
 
-fun sum_triangles(k: int, i: int, acc: int): int =
+let rec sum_triangles (k : int) (i : int) (acc : int) : int =
   if i > k then
     acc
   else
-    let t = sum_n(i, 0) in
-    sum_triangles(k, i + 1, acc + t)
+    let t = sum_n i 0 in
+    sum_triangles k (i + 1) (acc + t)
 
-fun sum_evens(i: int, n: int, acc: int): int =
+let rec sum_evens (i : int) (n : int) (acc : int) : int =
   if i >= n then
     acc
   else
-    sum_evens(i + 1, n, acc + 2*i)
+    sum_evens (i + 1) n (acc + 2*i)
 
-fun mul_loop(a: int, b: int, acc: int): int =
+let rec mul_loop (a : int) (b : int) (acc : int) : int =
   if b <= 0 then
     acc
   else
-    mul_loop(a, b - 1, acc + a)
+    mul_loop a (b - 1) (acc + a)
 
-fun pow2(n: int, acc: int): int =
+let rec pow2 (n : int) (acc : int) : int =
   if n <= 0 then
     acc
   else
-    pow2(n - 1, acc + acc)
+    pow2 (n - 1) (acc + acc)
 
-fun main(): int =
-  let t = sum_triangles(20, 0, 0) in
-  let e = sum_evens(0, 20, 0) in
-  let m = mul_loop(13, 17, 0) in
-  let p = pow2(10, 1) in
+let main () : int =
+  let t = sum_triangles 20 0 0 in
+  let e = sum_evens 0 20 0 in
+  let m = mul_loop 13 17 0 in
+  let p = pow2 10 1 in
   t + e + m + p

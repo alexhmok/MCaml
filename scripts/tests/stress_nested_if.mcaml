@@ -19,7 +19,7 @@
 
    Expected values are known-correct Python-equivalents. *)
 
-fun nested_stress(n: int, a: int, b: int): int =
+let nested_stress (n : int) (a : int) (b : int) : int =
   if n > 0 then
     if n > 10 then
       (* Many locals forcing slot reuse under a 2-cond guard chain:
@@ -45,7 +45,7 @@ fun nested_stress(n: int, a: int, b: int): int =
       let w = v + n in
       w + 0 - 10
 
-fun pure_nested(n: int): int =
+let pure_nested (n : int) : int =
   if n > 0 then
     if n > 5 then
       if n > 50 then 4

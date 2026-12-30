@@ -9,7 +9,7 @@
    for loop's accumulator. Expected: sum = 465, sum_sq = 9455,
    diff_loop returns 9455 - 465 = 8990. *)
 
-fun main_for(): int =
+let main_for () : int =
   let s = ref 0 in
   for i = 1 to 31 do
     s := !s + i

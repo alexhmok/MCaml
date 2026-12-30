@@ -14,7 +14,11 @@
      { r with f = e }            match r with { f = _; g = __u_g } ->
                                  { f = e; g = __u_g }
      a @ b                       __append(a, b)
-     r.f(a, ..)                  let f = r.f in f(a, ..)
+     r.f a ..                    let f = r.f in f a ..
+     Node (l, v, r)              the constructor's three fields, when its
+                                 declaration has three; patterns likewise
+     let f (x : unit) = ..       let f () = let x = () in ..
+     x |> f a                    f a x
      a land b, ..                arithmetic for constant shifts and
                                  2^k - 1 masks, else __land(a, b), ..
      lnot a                      -1 - a
@@ -33,27 +37,27 @@ open Ast
 let prelude : (string * string list * string) list = [
   (* name, helpers it needs, source *)
   "__append", [],
-  "fun __append(a, b) = match a with [] -> b | h :: t -> h :: __append(t, b)";
+  "let rec __append a b = match a with [] -> b | h :: t -> h :: __append t b";
   "__land_go", [],
-  "fun __land_go(a: int, b: int, w: int, acc: int): int =
+  "let rec __land_go (a : int) (b : int) (w : int) (acc : int) : int =
      if w = 0 || a = 0 || b = 0 then acc
-     else __land_go(a / 2, b / 2, w * 2, acc + w * ((a % 2) * (b % 2)))";
+     else __land_go (a / 2) (b / 2) (w * 2) (acc + w * ((a % 2) * (b % 2)))";
   "__land", ["__land_go"],
-  "fun __land(a: int, b: int): int = __land_go(a, b, 1, 0)";
+  "let __land (a : int) (b : int) : int = __land_go a b 1 0";
   "__lor", ["__land"],
-  "fun __lor(a: int, b: int): int = a + b - __land(a, b)";
+  "let __lor (a : int) (b : int) : int = a + b - __land a b";
   "__lxor", ["__land"],
-  "fun __lxor(a: int, b: int): int = a + b - 2 * __land(a, b)";
+  "let __lxor (a : int) (b : int) : int = a + b - 2 * __land a b";
   "__lsl", [],
-  "fun __lsl(a: int, n: int): int =
-     if n <= 0 || a = 0 then a else __lsl(a * 2, n - 1)";
+  "let rec __lsl (a : int) (n : int) : int =
+     if n <= 0 || a = 0 then a else __lsl (a * 2) (n - 1)";
   "__asr", [],
-  "fun __asr(a: int, n: int): int =
-     if n <= 0 || a = 0 || a = -1 then a else __asr(a / 2, n - 1)";
+  "let rec __asr (a : int) (n : int) : int =
+     if n <= 0 || a = 0 || a = -1 then a else __asr (a / 2) (n - 1)";
   "__lsr", ["__asr"],
-  "fun __lsr(a: int, n: int): int =
-     if n <= 0 || a >= 0 then __asr(a, n)
-     else __asr(a / 2 + 1073741824 + 1073741824, n - 1)";
+  "let rec __lsr (a : int) (n : int) : int =
+     if n <= 0 || a >= 0 then __asr a n
+     else __asr (a / 2 + 1073741824 + 1073741824) (n - 1)";
 ]
 
 let option_decl =
@@ -78,6 +82,7 @@ type env = {
   aliases : (string, string list * typ) Hashtbl.t;
   records : (string, (string * typ) list) Hashtbl.t;  (* by field name *)
   arity : (string, int) Hashtbl.t;                    (* every type name *)
+  fields : (string, int) Hashtbl.t;                   (* every constructor *)
   mutable used : string list;       (* prelude functions *)
   mutable uses_option : bool;
 }
@@ -88,7 +93,7 @@ let rec subst (m : (string * typ) list) (t : typ) : typ =
   match t with
   | TParam p -> (match List.assoc_opt p m with Some t -> t | None -> t)
   | TList t -> TList (subst m t)
-  | TArrDyn t -> TArrDyn (subst m t)
+  | TArray t -> TArray (subst m t)
   | TRef t -> TRef (subst m t)
   | TArrStatic (t, n) -> TArrStatic (subst m t, n)
   | TMat (t, a, b) -> TMat (subst m t, a, b)
@@ -116,7 +121,7 @@ let rec expand env ?(seen = []) (t : typ) : typ =
                (List.length ps) (List.length args);
            subst (List.combine ps args) (expand env ~seen:(n :: seen) body))
   | TList t -> TList (go t)
-  | TArrDyn t -> TArrDyn (go t)
+  | TArray t -> TArray (go t)
   | TRef t -> TRef (go t)
   | TArrStatic (t, n) -> TArrStatic (go t, n)
   | TMat (t, a, b) -> TMat (go t, a, b)
@@ -176,14 +181,30 @@ let bit env op a b =
 
 let note_ctor env c = if c = "None" || c = "Some" then env.uses_option <- true
 
-let rec note_pattern env (p : pattern) : unit =
+let rec pattern env (p : pattern) : pattern =
+  let r = pattern env in
   match p with
-  | PWild | PVar _ | PInt _ | PNil -> ()
-  | PCtor (c, ps) -> note_ctor env c; List.iter (note_pattern env) ps
-  | PTuple ps | POr ps -> List.iter (note_pattern env) ps
-  | PRecord fs -> List.iter (fun (_, p) -> note_pattern env p) fs
-  | PCons (a, b) -> note_pattern env a; note_pattern env b
-  | PAs (p, _) -> note_pattern env p
+  | PWild | PVar _ | PInt _ | PNil -> p
+  | PCtor (c, ps) ->
+      note_ctor env c;
+      let ps =
+        match ps, Hashtbl.find_opt env.fields c with
+        | [ PTuple ps ], Some n when n > 1 -> ps
+        | [ PWild ], Some n when n > 1 -> List.init n (fun _ -> PWild)
+        | _ -> ps in
+      PCtor (c, List.map r ps)
+  | PTuple ps -> PTuple (List.map r ps)
+  | POr ps -> POr (List.map r ps)
+  | PRecord fs -> PRecord (List.map (fun (f, p) -> (f, r p)) fs)
+  | PCons (a, b) -> let a = r a in PCons (a, r b)
+  | PAs (p, x) -> PAs (r p, x)
+
+(* A lone parameter of type unit is no parameter: `f ()` passes nothing. *)
+let no_unit_param ps body =
+  match ps with
+  | [ (x, TUnit) ] ->
+      ([], if x = "_" || x = "__unit" then body else Let (x, Unit, body))
+  | _ -> (ps, body)
 
 (* The first name of [fs] that appears twice. *)
 let rec dup = function
@@ -221,10 +242,10 @@ let downto_ i hi lo body =
             (BinOp (Add, BinOp (Sub, Var "__hi", Var "__lo"), Int 1))))
 
 (* Does [e] plainly end in a unit form? A type variable cannot stand for
-   unit, so a local function whose return type is left out gets it here. *)
+   unit, so a function whose return type is left out gets it here. *)
 let rec ends_in_unit (e : expr) : bool =
   match e with
-  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _ | IndexSet2 _
+  | Unit | Command _ | RefSet _ | For _ | IndexSet1 _
   | Sugar (IfThen _ | While _ | Downto _) -> true
   | Loc (_, e) | Let (_, _, e) | Seq (_, e) | LetFun (_, _, e) | When (_, e) ->
       ends_in_unit e
@@ -232,26 +253,46 @@ let rec ends_in_unit (e : expr) : bool =
   | Match (_, arms) -> List.exists (fun (_, b) -> ends_in_unit b) arms
   | _ -> false
 
+let return_type env t body =
+  match t with
+  | TVar { contents = None } when ends_in_unit body -> TUnit
+  | t -> expand env t
+
 let rec ex env (e : expr) : expr =
   let r = ex env in
   let params = List.map (fun (p, t) -> (p, expand env t)) in
-  let arm (p, b) = note_pattern env p; (p, r b) in
+  let arm (p, b) = let p = pattern env p in (p, r b) in
   match e with
   | Loc (l, e) -> Srcloc.with_loc l (fun () -> Loc (l, r e))
   | Var x -> note_ctor env x; e
   | Int _ | Float _ | Bool _ | Str _ | Selector _ | Coord _
   | Command _ | Unit | Nil -> e
   | App (f, es) -> note_ctor env f; App (f, List.map r es)
+  | Apply (f, es) ->
+      let es' = List.map r es in
+      (match strip_loc f with
+       | Var c when c <> "" && c.[0] >= 'A' && c.[0] <= 'Z'
+                 && not (String.contains c '.') ->   (* Array.make is a function *)
+           note_ctor env c;
+           (match es' with
+            | [ e ] ->
+                (match strip_loc e, Hashtbl.find_opt env.fields c with
+                 | Tuple es, Some n when n > 1 -> App (c, es)
+                 | _ -> App (c, es'))
+            | _ ->
+                error "constructor %s takes one argument in parentheses: \
+                       write `%s (a, b)`, not `%s a b`" c c c)
+       | Field (a, fld) ->
+           let e = call_field (r a) fld (match es with [Unit] -> [] | _ -> es') in
+           (match f with Loc (l, _) -> Loc (l, e) | _ -> e)
+       | _ -> Apply (r f, es'))
   | BinOp (op, a, b) -> let a = r a in BinOp (op, a, r b)
   | Let (x, a, b) -> let a = r a in Let (x, a, r b)
   | If (c, a, b) -> let c = r c in let a = r a in If (c, a, r b)
   | Seq (a, b) -> let a = r a in Seq (a, r b)
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> let a = r a in Index1 (a, r i)
-  | Index2 (a, i, j) -> let a = r a in let i = r i in Index2 (a, i, r j)
   | IndexSet1 (a, i, v) -> let a = r a in let i = r i in IndexSet1 (a, i, r v)
-  | IndexSet2 (a, i, j, v) ->
-      let a = r a in let i = r i in let j = r j in IndexSet2 (a, i, j, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> let a = r a in RefSet (a, r b)
@@ -262,16 +303,15 @@ let rec ex env (e : expr) : expr =
   | Tuple es -> Tuple (List.map r es)
   | Record fs -> Record (List.map (fun (f, v) -> (f, r v)) fs)
   | Field (a, f) -> Field (r a, f)
-  | Lambda (ps, b) -> Lambda (params ps, r b)
+  | Lambda (ps, b) ->
+      let ps, b = no_unit_param (params ps) b in Lambda (ps, r b)
   | Closure (f, es) -> Closure (f, List.map r es)
   | When (g, b) -> let g = r g in When (g, r b)
   | LetFun (rc, fs, b) ->
       let fs = List.map (fun (n, ps, t, b) ->
-        let t =
-          match t with
-          | TVar { contents = None } when ends_in_unit b -> TUnit
-          | t -> expand env t in
-        (n, params ps, t, r b)) fs in
+        let t = return_type env t b in
+        let ps, b = no_unit_param (params ps) b in
+        (n, ps, t, r b)) fs in
       LetFun (rc, fs, r b)
   | Sugar s ->
       (match s with
@@ -294,18 +334,21 @@ let rec ex env (e : expr) : expr =
            let a = r a in App ("__append", [a; r b])
        | Bit (op, a, b) -> let a = r a in bit env op a (r b)
        | Lnot a -> BinOp (Sub, Int (-1), r a)
-       | CallField (a, f, es) ->
-           let a = r a in
-           let es = List.map r es in
-           (* Named after the field for messages, unless an argument
-              means some other [f]. *)
-           let rec mentions e =
-             match strip_loc e with
-             | Var x -> x = f
-             | App (g, es) -> g = f || List.exists mentions es
-             | e -> List.exists mentions (sub_exprs e) in
-           let g = if List.exists mentions es then "__" ^ f else f in
-           Let (g, Field (a, f), App (g, es)))
+       | Pipe (x, f) ->
+           (match strip_loc f with
+            | Apply (g, es) -> r (Apply (g, es @ [x]))
+            | g -> r (Apply (g, [x]))))
+
+and call_field a f es =
+  (* Named after the field for messages, unless an argument
+     means some other [f]. *)
+  let rec mentions e =
+    match strip_loc e with
+    | Var x -> x = f
+    | App (g, es) -> g = f || List.exists mentions es
+    | e -> List.exists mentions (sub_exprs e) in
+  let g = if List.exists mentions es then "__" ^ f else f in
+  Let (g, Field (a, f), App (g, es))
 
 (* ---- definitions -------------------------------------------------------- *)
 
@@ -315,7 +358,8 @@ let rec def env (d : def) : def =
   | Val (n, e) -> Val (n, ex env e)
   | Fun (n, ps, t, b) ->
       Srcloc.at_name n @@ fun () ->
-      Fun (n, List.map (fun (p, t) -> (p, ty t)) ps, ty t, ex env b)
+      let ps, b = no_unit_param (List.map (fun (p, t) -> (p, ty t)) ps) b in
+      Fun (n, ps, return_type env t b, ex env b)
   | TypeDecl (n, ps, cs) ->
       Srcloc.at_name n @@ fun () ->
       TypeDecl (n, ps, List.map (fun (c, ts) -> (c, List.map ty ts)) cs)
@@ -341,7 +385,7 @@ let rec def env (d : def) : def =
              | Some _ -> List.iter check ts)
         | TParam p ->
             if not (List.mem p ps) then error "unbound type variable '%s" p
-        | TList t | TArrDyn t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
+        | TList t | TArray t | TRef t | TArrStatic (t, _) | TMat (t, _, _) ->
             check t
         | TTuple ts -> List.iter check ts
         | TFun (ts, r) -> List.iter check (r :: ts)
@@ -367,11 +411,13 @@ let rec without_aliases (ds : def list) : def list =
    that collects the first error of every definition. *)
 let run ?(each = fun f ds -> List.map f ds) (program : program) : program =
   let env = { aliases = Hashtbl.create 8; records = Hashtbl.create 8;
-              arity = Hashtbl.create 8; used = []; uses_option = false } in
+              arity = Hashtbl.create 8; fields = Hashtbl.create 16; used = []; uses_option = false } in
   let own_option = ref false in
   let rec declare = function
     | TypeDecl (n, ps, cs) ->
         Hashtbl.replace env.arity n (List.length ps);
+        List.iter (fun (c, ts) ->
+          Hashtbl.replace env.fields c (List.length ts)) cs;
         if n = "option"
            || List.exists (fun (c, _) -> c = "None" || c = "Some") cs then
           own_option := true

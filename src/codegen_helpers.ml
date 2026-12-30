@@ -232,68 +232,6 @@ let macro_setter_body (id : string) : string =
 
 (* ---- dynamic heap ops (Phase A) ---- *)
 
-(* String tag for a [Ast.heap_pool]. Used to assemble pool-specific storage
-   paths, bump-counter slot names, and macro-helper filenames. *)
-let pool_name (p : Ast.heap_pool) : string =
-  match p with
-  | Ast.PoolScratch  -> "scratch"
-  | Ast.PoolPermheap -> "permheap"
-
-let pool_next_slot (p : Ast.heap_pool) : string =
-  Printf.sprintf "$%s_next" (pool_name p)
-
-let pool_storage_path (p : Ast.heap_pool) : string =
-  Printf.sprintf "mcaml:%s cells" (pool_name p)
-
-(* Body of the pool's shared dynamic-index getter file. Single macro line.
-   Mirrors [macro_helper_body] but over [mcaml:<pool> cells] instead of
-   per-aid [mcaml:heap <id>]. Emitted once per program (not per function)
-   through a filename-level dedupe in main.ml. *)
-let pool_get_body (p : Ast.heap_pool) : string =
-  macro_getter_of_path
-    (Printf.sprintf "mcaml:%s cells[$(idx)]" (pool_name p))
-
-let pool_set_body (p : Ast.heap_pool) : string =
-  macro_setter_of_path
-    (Printf.sprintf "mcaml:%s cells[$(idx)]" (pool_name p))
-
-(* Compile-time known-size allocation. Matches DYNMEM_PLAN.md §5.5:
-     <base> := $pool_next
-     data modify storage mcaml:<pool> cells append value 0   × n
-     scoreboard players add $pool_next n
-   Total: 2 + n commands. *)
-let cmd_heap_alloc_const
-    (base : string) (p : Ast.heap_pool) (n : int) : string list =
-  let next = pool_next_slot p in
-  let path = pool_storage_path p in
-  let init = cmd_score_copy base next in
-  let append =
-    Printf.sprintf "data modify storage %s append value 0" path
-  in
-  let appends = List.init n (fun _ -> append) in
-  let bump = cmd_score_add next n in
-  init :: appends @ [bump]
-
-(* Dynamic heap read. §5.3, 5 commands. Uses [$arr_idx] as the composed
-   base+idx carrier and the per-pool shared macro helper. *)
-let cmd_heap_get
-    (d : string) (p : Ast.heap_pool) (base : string) (idx : string)
-    : string list =
-  [ cmd_score_copy "$arr_idx" base;
-    cmd_score_op "$arr_idx" "+=" idx ]
-  @ macro_get d "$arr_idx" (pool_name p ^ "_get")
-
-(* Dynamic heap write. §5.4, 5 commands. Re-uses [$arr_set_val] as the
-   value-staging slot (same convention as IArrSet). *)
-let cmd_heap_set
-    (p : Ast.heap_pool) (base : string) (idx : string) (v : string)
-    : string list =
-  [ cmd_score_copy "$arr_idx" base;
-    cmd_score_op "$arr_idx" "+=" idx;
-    cmd_score_copy "$arr_set_val" v;
-    stage_idx_arg "$arr_idx";
-    call_macro_helper (pool_name p ^ "_set") ]
-
 (* ---- Phase B cons ops ---- *)
 
 (* Final two commands of every objpool allocation: hand the fresh
@@ -301,6 +239,81 @@ let cmd_heap_set
 let objpool_alloc_finish (d : string) : string list =
   [ cmd_score_copy d "$objpool_next";
     cmd_score_add "$objpool_next" 1 ]
+
+(* ---- arrays ----
+
+   An array is an objpool cell {a: [x0, x1, ...]}. Reading or writing an
+   element takes one macro line over two run-time indices, the cell's and
+   the element's. An index out of range reads 0 and writes nothing;
+   negative ones count from the end (vanilla's NBT path rules). *)
+
+let stage_arr_arg (a : string) : string =
+  store_score_to_storage "mcaml:tmp args.arr" a
+
+let array_path = "mcaml:objpool cells[$(arr)].a"
+
+let cmd_array_get (d : string) (a : string) (i : string) : string list =
+  stage_arr_arg a :: macro_get d i "array_cell_get"
+
+let cmd_array_set (a : string) (i : string) (v : string) : string list =
+  [ cmd_score_copy "$arr_set_val" v;
+    stage_arr_arg a;
+    stage_idx_arg i;
+    call_macro_helper "array_cell_set" ]
+
+let cmd_array_len (d : string) (a : string) : string list =
+  [ stage_arr_arg a;
+    call_macro_helper "array_cell_len";
+    cmd_score_copy d "$arr_result" ]
+
+let cmd_array_const (d : string) (n : int) (k : int) : string list =
+  Printf.sprintf "data modify storage mcaml:objpool cells append value {a:[%s]}"
+    (String.concat "," (List.init n (fun _ -> string_of_int k)))
+  :: objpool_alloc_finish d
+
+let cmd_array_make (d : string) (n : string) (x : string) : string list =
+  [ cmd_score_copy "$arr_len" n;
+    cmd_score_copy "$arr_set_val" x;
+    "function mcaml:array_cell_make";
+    cmd_score_copy d "$arr_result" ]
+
+let array_get_body = macro_getter_of_path (array_path ^ "[$(idx)]")
+let array_set_body = macro_setter_of_path (array_path ^ "[$(idx)]")
+
+(* `data get` of a list gives its length; a scale would be an error. *)
+let array_len_body =
+  Printf.sprintf
+    "$execute store result score $arr_result %s run data get storage %s"
+    obj_name array_path
+
+(* Builds the elements in log2 n rounds: [arr_pow] doubles, and is added to
+   the result for every 1 digit of n. n <= 0 gives an empty array. *)
+let array_make_files : (string * string list) list =
+  let vars = obj_name in
+  [ ("array_cell_make",
+     [ "data modify storage mcaml:tmp arr_new set value {a:[]}";
+       "data modify storage mcaml:tmp arr_pow set value [0]";
+       store_score_to_storage "mcaml:tmp arr_pow[0]" "$arr_set_val";
+       Printf.sprintf "scoreboard players set $arr_two %s 2" vars;
+       Printf.sprintf
+         "execute if score $arr_len %s matches 1.. run \
+          function mcaml:array_cell_fill" vars;
+       "data modify storage mcaml:objpool cells append from storage \
+        mcaml:tmp arr_new" ]
+     @ objpool_alloc_finish "$arr_result");
+    ("array_cell_fill",
+     [ cmd_score_copy "$arr_bit" "$arr_len";
+       cmd_score_op "$arr_bit" "%=" "$arr_two";
+       Printf.sprintf
+         "execute if score $arr_bit %s matches 1 run data modify storage \
+          mcaml:tmp arr_new.a append from storage mcaml:tmp arr_pow[]" vars;
+       cmd_score_op "$arr_len" "/=" "$arr_two";
+       Printf.sprintf
+         "execute if score $arr_len %s matches 1.. run data modify storage \
+          mcaml:tmp arr_pow append from storage mcaml:tmp arr_pow[]" vars;
+       Printf.sprintf
+         "execute if score $arr_len %s matches 1.. run \
+          function mcaml:array_cell_fill" vars ]) ]
 
 (* Shared objpool cell allocator: append [lit], store each value into
    cells[-1].<field i>, then hand the handle to [d] and bump the pool
@@ -349,7 +362,7 @@ let cmd_cons_tail (d : string) (c : string) : string list =
 (* Body of [cons_head.mcfunction] / [cons_tail.mcfunction]. Each is a
    single macro-expanded line reading the field out of objpool[idx]
    into [$arr_result]. Emitted once per program via main.ml's filename
-   dedupe (same mechanism as [scratch_get.mcfunction]). Cons cells keep
+   dedupe (same mechanism as [array_cell_get.mcfunction]). Cons cells keep
    their h/t field names inside the tagged objpool cell precisely so
    these stay field-addressed at 3 cmds post-D4. *)
 let cons_head_body : string =
@@ -577,28 +590,21 @@ let cmd_call_helper_body
 
 (* ---- Phase C region enter / exit + truncation helpers ---- *)
 
-(* §5.6 enter: two score ops, one per snapshotted pool. Permheap is
-   intentionally NOT snapshotted per §4.4 (permheap persists across
-   invocations). *)
+(* §5.6 enter: remember the heap's bump counter. *)
 let cmd_region_enter (k : int) : string list =
-  List.map (fun pool ->
-    cmd_score_copy (Printf.sprintf "$region_save_%d_%s" k pool)
-      (Printf.sprintf "$%s_next" pool))
-    ["scratch"; "objpool"]
+  [ cmd_score_copy (Printf.sprintf "$region_save_%d_objpool" k) "$objpool_next" ]
 
-(* §5.6 exit, primitive-return path. Two helper dispatches; counter
-   restore happens inline with each truncation helper loop. *)
+(* §5.6 exit, primitive-return path. *)
 let cmd_region_exit_primitive (k : int) : string list =
   [
-    Printf.sprintf "function mcaml:region_truncate_%d_scratch" k;
     Printf.sprintf "function mcaml:region_truncate_%d_objpool" k;
   ]
 
 (* §5.6 exit, TList TInt-return path (Strategy B). Given the child-
    region root handle in [ret], dispatches the stash walker (reads
    every reachable cell from mcaml:objpool into mcaml:region_tmp
-   objpool, preserving forward order), runs both truncation helpers
-   (zeros scratch, pops objpool back to saved), initializes
+   objpool, preserving forward order), runs the truncation helper
+   (pops objpool back to saved), initializes
    [$wr_prev] to -1, then dispatches the rebuild walker (drains
    region_tmp by popping from the tail, re-appending each cell to
    objpool with [t := $wr_prev], so the iteration order reverses
@@ -678,7 +684,7 @@ let region_walker_list_rebuild_body : string list =
   @ cmd_cons "$wr_prev" "$wr_tmp_h" "$wr_prev"
   @ [ "function mcaml:region_walker_list_rebuild" ]
 
-(* Body of region_truncate_<k>_scratch.mcfunction. Three guarded
+(* Body of region_truncate_<k>_objpool.mcfunction. Three guarded
    commands per iteration: pop the tail cell, decrement the bump
    counter, self-recurse while counter > saved. v1 limitation: no
    checkpoints because the helper is called synchronously
@@ -699,9 +705,6 @@ let region_truncate_body (pool : string) (k : int) : string list =
       guard pool obj_name;
     Printf.sprintf "%s function mcaml:region_truncate_%d_%s" guard k pool;
   ]
-
-let region_truncate_scratch_body (k : int) : string list =
-  region_truncate_body "scratch" k
 
 let region_truncate_objpool_body (k : int) : string list =
   region_truncate_body "objpool" k

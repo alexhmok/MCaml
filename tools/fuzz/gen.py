@@ -10,6 +10,8 @@ inside the language's documented limits:
     function only calls functions defined before it). The other recursive
     shapes (fuel recursion, mutual recursion, structural walkers) use
     neither.
+  * `Array.make` arrays are heap values, new at every evaluation, so they
+    appear in every shape.
   * refs are never passed to functions; arrays are passed only as
     variables; closures are not returned, and only lambdas (which call no
     named function) go into data, so calling one never re-enters anything.
@@ -475,6 +477,8 @@ class Ctx:
             m = self.match(t, d)
             if m is not None:
                 return m
+        if r >= 0.97 and not self.in_lambda:
+            return self.letheap(t, d)
         if r < 0.31 and self.state and not self.in_lambda:
             return self.letstate(t, d)
         if r < 0.33 and not self.in_lambda:
@@ -592,7 +596,8 @@ class Ctx:
                                        for ft in fts])
 
     def arrays(self):
-        return [(n, t) for n, t, k in self.env if k == "arr" and t[0] == "arr"] + \
+        return [(n, t) for n, t, k in self.env
+                if k == "heap" or k == "arr" and t[0] == "arr"] + \
                [(n, ("arr", len(v))) for n, v in self.g.p.globals]
 
     def mats(self):
@@ -612,6 +617,8 @@ class Ctx:
 
     def aread(self, arr, d):
         n, t = arr
+        if self.g.chance(0.1):
+            return Node("alen", "int", (n,))
         return Node("aget", "int", (n,), [self.index(t[1], d - 1)])
 
     def int_expr(self, d):
@@ -709,6 +716,22 @@ class Ctx:
             sub2.env.append((fv, ft, "fn"))
             return Node("letfn", t, (fv,), [lam, sub2.expr(t, d - 1)])
         return Node("let", t, (v,), [e1, sub.expr(t, d - 1)])
+
+    def letheap(self, t, d):
+        """`let a = Array.make n x`: a fresh array per evaluation, so also
+        in re-entered functions. Kind "heap": not for arr[..] parameters."""
+        g = self.g
+        v = g.fresh()
+        n = g.pick([1, 2, 3, 5, 8, 17])
+        size = Node("int", "int", (n,))
+        if g.chance(0.4):               # a length only known at run time
+            size = Node("bin", "int", ("+",), [
+                size, Node("bin", "int", ("%",), [self.expr("int", d - 1),
+                                                   Node("int", "int", (1,))])])
+        init = self.expr("int", d - 1)
+        sub = self.child()
+        sub.env.append((v, ("arr", n), "heap"))
+        return Node("letheap", t, (v,), [size, init, sub.body(t, d - 1)])
 
     def letstate(self, t, d):
         g = self.g

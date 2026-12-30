@@ -36,9 +36,9 @@ let id = ['a'-'z' 'A'-'Z' '_'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
 let selector = '@' ['a' 'e' 'p' 'r' 's'] ('[' [^ ']']* ']')?
 let tyvar = '\'' ['a'-'z' 'A'-'Z' '0'-'9' '_']*  (* G4: decl-side type variable, e.g. 'a — §13.11 decision 3 *)
 
-rule read = parse
-  | white    { read lexbuf }
-  | newline  { next_line lexbuf; read lexbuf }
+rule token = parse
+  | white    { token lexbuf }
+  | newline  { next_line lexbuf; token lexbuf }
   
   (* FIX: Ignore comments *)
   | "(*"     { let start = Lexing.lexeme_start lexbuf in
@@ -73,7 +73,7 @@ rule read = parse
   | "arr"    { T_ARR }
   | "mat"    { T_MAT }
   | "list"   { T_LIST }
-  | "darr"   { T_DARR }
+  | "array"  { T_ARRAY }
   | "region" { REGION }
   | "type"   { TYPE }
   | "match"  { MATCH }
@@ -96,6 +96,7 @@ rule read = parse
   | "asr"    { SHIFTOP Ast.Asr }
   | "lnot"   { LNOT }
   | "->"     { ARROW }
+  | "<-"     { LARROW }
   | selector { SELECTOR (Lexing.lexeme lexbuf) }
   (* `xs @append_me`: a selector never runs on into a word, so this is
      list append; give back everything after the `@`. *)
@@ -149,6 +150,9 @@ rule read = parse
   | ":="     { COLEQ }
   | "!"      { BANG }
   | id       { ID (Lexing.lexeme lexbuf) }
+  (* `Array.make` and the other array functions: one name each. *)
+  | "Array." ['a'-'z'] ['a'-'z' 'A'-'Z' '0'-'9' '_']*
+             { ID (Lexing.lexeme lexbuf) }
   | tyvar    { TYVAR (Lexing.lexeme lexbuf) }
   | '"'      { let start = lexbuf.lex_start_p in
                let tok = read_string (Buffer.create 17) lexbuf in
@@ -180,9 +184,13 @@ and read_comment start buf = parse
                  comments := (start, Lexing.lexeme_end lexbuf,
                               Buffer.contents buf) :: !comments
                end;
-               read lexbuf }
+               token lexbuf }
   | newline  { Buffer.add_string buf (Lexing.lexeme lexbuf);
                next_line lexbuf; read_comment start buf lexbuf }
   | _        { Buffer.add_string buf (Lexing.lexeme lexbuf);
                read_comment start buf lexbuf }
   | eof      { raise (SyntaxError ("Comment not terminated")) }
+
+{
+  let read = token
+}

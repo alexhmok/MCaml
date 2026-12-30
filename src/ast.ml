@@ -1,7 +1,7 @@
 type coord_part = Abs of float | Rel of float option | Local of float option
 type typ = TInt | TFloat | TBool | TUnit | TSelector | TPos
          | TArrStatic of typ * int    (* static array: element type, compile-time length *)
-         | TArrDyn of typ             (* dynamic array: element type; length is runtime *)
+         | TArray of typ             (* `t array`: a heap value, one int handle *)
          | TMat of typ * int * int    (* element type, rows, cols *)
          | TRef of typ                (* ref cell holding T *)
          | TList of typ               (* cons list: element type; handle at runtime *)
@@ -48,7 +48,6 @@ type binop = Add | Sub | Mult | Div | Mod
 
 (* Phase A: dynamic-heap pool tag. Lives in ast.ml (not cfg.ml) so that
    codegen_helpers — which is built before cfg.ml — can reference it. *)
-type heap_pool = PoolScratch | PoolPermheap
 
 (* Bitwise operators (surface only; desugar.ml lowers them). *)
 type bitop = Land | Lor | Lxor | Lsl | Lsr | Asr
@@ -68,10 +67,8 @@ type expr =
   | App of string * expr list
   | Seq of expr * expr
   | Array of expr list                     (* [| e1; e2; ...; eN |] — flat; nested becomes matrix in typing *)
-  | Index1 of expr * expr                  (* a[i] *)
-  | Index2 of expr * expr * expr           (* m[i, j] *)
-  | IndexSet1 of expr * expr * expr        (* a[i] := v — unit-typed *)
-  | IndexSet2 of expr * expr * expr * expr (* m[i, j] := v — unit-typed *)
+  | Index1 of expr * expr                  (* a.(i); a matrix element is a.(i).(j) *)
+  | IndexSet1 of expr * expr * expr        (* a.(i) <- v — unit-typed *)
   | Unit                                   (* unit literal () *)
   | Ref of expr                            (* ref e — allocate cell *)
   | Deref of expr                          (* !r — read cell *)
@@ -107,6 +104,10 @@ type expr =
      (`p when g -> b` is the arm [(p, When (g, b))]); a failed guard falls
      through to the arms below. *)
   | When of expr * expr
+  (* Juxtaposed application `f x y` with at least one argument, one that
+     is not a plain `f(..)` call. partial_app.ml, which knows how many
+     parameters each function has, turns it into App. *)
+  | Apply of expr * expr list
   (* Local functions: `let g (x) = b in e` (false, one function) and
      `let rec f (..) = .. and g (..) = .. in e` (true). for_lift.ml turns
      each into a top-level helper taking its captures as leading
@@ -137,7 +138,7 @@ and sugar =
   | Function of (pattern * expr) list           (* function p -> e | ... *)
   | Append of expr * expr                       (* a @ b *)
   | Bit of bitop * expr * expr
-  | CallField of expr * string * expr list   (* e.f(args) *)
+  | Pipe of expr * expr   (* x |> f a, i.e. f a x *)
   | Lnot of expr
 
 type def =
@@ -150,10 +151,15 @@ type def =
 
 type program = def list
 
-(* 4a: names of `pub fun` definitions, in reverse parse order. Filled
+(* 4a: names of `pub let` definitions, in reverse parse order. Filled
    by the parser's actions, with the `pub` token's location; main.ml
    keeps those from the top-level file to form the entry set. *)
 let pub_funs : (string * Srcloc.t) list ref = ref []
+
+(* Names of top-level `let f x = ..` functions written without `rec`, as
+   the parser's own strings (compare with ==). alpha.ml rejects a use of
+   such a name in its own body. *)
+let nonrec_funs : string list ref = ref []
 
 (* Peel location wrappers off an expression (shallow: only the head). *)
 let rec strip_loc (e : expr) : expr =
@@ -185,24 +191,24 @@ let sub_exprs (e : expr) : expr list =
   | Command _ | Unit | Nil -> []
   | BinOp (_, a, b) | Seq (a, b) | Index1 (a, b) | Cons (a, b) | RefSet (a, b)
   | Let (_, a, b) -> [a; b]
-  | If (a, b, c) | Index2 (a, b, c) | IndexSet1 (a, b, c)
+  | If (a, b, c) | IndexSet1 (a, b, c)
   | For (_, a, b, c) -> [a; b; c]
-  | IndexSet2 (a, b, c, d) -> [a; b; c; d]
   | App (_, es) | Array es | Tuple es | Closure (_, es) -> es
   | Ref a | Deref a | Region (_, a) | Field (a, _) | Loc (_, a)
   | Lambda (_, a) -> [a]
   | Record fs -> List.map snd fs
   | Match (a, arms) -> a :: List.map snd arms
   | When (g, b) -> [g; b]
+  | Apply (f, es) -> f :: es
   | LetFun (_, fs, b) -> List.map (fun (_, _, _, b) -> b) fs @ [b]
   | Sugar s ->
       (match s with
-       | IfThen (a, b) | While (a, b) | Append (a, b) | Bit (_, a, b) -> [a; b]
+       | IfThen (a, b) | While (a, b) | Append (a, b) | Bit (_, a, b)
+       | Pipe (a, b) -> [a; b]
        | Downto (_, a, b, c) -> [a; b; c]
        | Update (a, fs) -> a :: List.map snd fs
        | Function arms -> List.map snd arms
-       | Lnot a -> [a]
-       | CallField (a, _, es) -> a :: es)
+       | Lnot a -> [a])
 
 (* Every subexpression satisfying [p] with its location, preorder. *)
 let find_locs (p : expr -> bool) (e : expr) : (expr * Srcloc.t option) list =
@@ -263,9 +269,7 @@ let rec strip_locs (e : expr) : expr =
   | Seq (a, b) -> Seq (r a, r b)
   | Array es -> Array (List.map r es)
   | Index1 (a, i) -> Index1 (r a, r i)
-  | Index2 (a, i, j) -> Index2 (r a, r i, r j)
   | IndexSet1 (a, i, v) -> IndexSet1 (r a, r i, r v)
-  | IndexSet2 (a, i, j, v) -> IndexSet2 (r a, r i, r j, r v)
   | Ref a -> Ref (r a)
   | Deref a -> Deref (r a)
   | RefSet (a, b) -> RefSet (r a, r b)
@@ -279,6 +283,7 @@ let rec strip_locs (e : expr) : expr =
   | Lambda (ps, b) -> Lambda (ps, r b)
   | Closure (f, es) -> Closure (f, List.map r es)
   | When (g, b) -> When (r g, r b)
+  | Apply (f, es) -> Apply (r f, List.map r es)
   | LetFun (rc, fs, b) ->
       LetFun (rc, List.map (fun (n, ps, t, b) -> (n, ps, t, r b)) fs, r b)
   | Sugar s ->
@@ -287,12 +292,12 @@ let rec strip_locs (e : expr) : expr =
          | IfThen (a, b) -> IfThen (r a, r b)
          | While (a, b) -> While (r a, r b)
          | Append (a, b) -> Append (r a, r b)
+         | Pipe (a, b) -> Pipe (r a, r b)
          | Bit (op, a, b) -> Bit (op, r a, r b)
          | Downto (i, a, b, c) -> Downto (i, r a, r b, r c)
          | Update (a, fs) -> Update (r a, List.map (fun (f, v) -> (f, r v)) fs)
          | Function arms -> Function (List.map (fun (p, b) -> (p, r b)) arms)
-         | Lnot a -> Lnot (r a)
-         | CallField (a, f, es) -> CallField (r a, f, List.map r es))
+         | Lnot a -> Lnot (r a))
 
 let strip_locs_def (d : def) : def =
   match d with

@@ -2,7 +2,7 @@
 
    Without an entry set every emitted function is invocable from chat,
    so nothing can be dropped. With one (`MCAML_ENTRIES=f,g`, `-e f`,
-   or `pub fun` in the source) only the entries and what they reach
+   or `pub let` in the source) only the entries and what they reach
    are kept. Two reachability walks, both rooted at the entries:
 
    1. [reachable_functions], over the post-Phase-2 function table
@@ -32,7 +32,7 @@
    that no kept file references a missing file.
 
    Entries come from [Cli] (`-e`/`--entry`, MCAML_ENTRIES) and from
-   `pub fun` in the top-level file only (main.ml's [resolve_entries]).
+   `pub let` in the top-level file only (main.ml's [resolve_entries]).
 
    Phase 3 still compiles every function (dead ones included) and the
    driver's entry/reset analyses still see the whole table, so every

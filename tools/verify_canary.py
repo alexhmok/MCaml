@@ -44,7 +44,9 @@ SUITES = [
     (["scripts/tests/test_call_windows.mcaml"], "build_call_windows", "tools/sim_check_call_windows.py"),
     (["scripts/tests/test_hof_inference.mcaml"], "build_hof", "tools/sim_check_hof_inference.py"),
     (["scripts/tests/test_syntax.mcaml"], "build_syntax", "tools/sim_check_syntax.py"),
+    (["scripts/tests/test_ocaml_functions.mcaml"], "build_ocaml_fns", "tools/sim_check_ocaml_functions.py"),
     (["scripts/tests/test_closures_in_data.mcaml"], "build_clodata", "tools/sim_check_closures_in_data.py"),
+    (["scripts/tests/test_arrays.mcaml"], "build_arrays", "tools/sim_check_arrays.py"),
 ]
 
 
@@ -85,271 +87,328 @@ def canary_hash(outdir: str) -> str:
 # substrings, one per expected stderr line, in order.
 BROKEN = [
     # Functions in data.
-    ("field is not a function", b"type b = { n : int }\nfun f (b: b) : int =\n  b.n(2)\n",
+    ("field is not a function", b"type b = { n : int }\nlet f (b : b) : int =\n  b.n 2\n",
      "<stdin>:3:5: Type Error: 'n' is not a function"),
-    ("field call arity", b"type b = { act : int -> int }\nfun f (b: b) : int =\n  b.act(3, 4)\n",
+    ("field call arity", b"type b = { act : int -> int }\nlet f (b : b) : int =\n  b.act 3 4\n",
      "<stdin>:3:5: Type Error: App act: expected 1 argument(s), got 2"),
     ("field function type", b"type b = { act : int -> int }\n"
-     b"fun f () : int =\n  { act = fun (x: bool) -> 2 }.act(3)\n",
+     b"let f () : int =\n  { act = fun (x : bool) -> 2 }.act 3\n",
      "<stdin>:3:11: Type Error: record type b: field act type mismatch"),
-    ("comparing functions", b"fun f (g: int -> int, h: int -> int) : bool =\n  g = h\n",
+    ("comparing functions", b"let f (g : int -> int) (h : int -> int) : bool =\n  g = h\n",
      "<stdin>:2:5: Type Error: Type mismatch in binary operation"),
     ("function in data leaves a region", b"type b = { act : int -> int }\n"
-     b"fun f () : int =\n  let b = region (fun () -> { act = fun (x: int) -> x }) in\n  b.act(3)\n",
+     b"let f () : int =\n  let b = region (fun () -> { act = fun (x : int) -> x }) in\n  b.act 3\n",
      "cannot return a value of type b"),
-    ("aliased darr", b"fun f () : int =\n  let a = array_make(2, 0) in\n  let n = a in\n  array_get(n, 1)\n",
-     "<stdin>:4:3: array_get: the array must be named directly"),
+    # OCaml-style functions, and hints for the syntax MCaml had before.
+    ("let without rec", b"let f x = f (x - 1)\n",
+     "<stdin>:1:11: 'f' is used in its own definition: write `let rec f`"),
+    ("too many arguments", b"let f x = x + 1\nlet g () = f 1 2\n",
+     "<stdin>:2:12: Type Error: too many arguments: (f ...) has type int, which is not a function"),
+    ("curried argument type", b"let f x y = x + y\nlet g () = f 1 true\n",
+     "<stdin>:2:12: Type Error: App f: arg type mismatch"),
+    ("function type shape", b"let ap (f : int -> int -> int) = f 1 2\n"
+     b"let add (x : int) = fun (y : int) -> x + y\nlet g () = ap add\n",
+     "<stdin>:3:12: Type Error: App ap: arg type mismatch (cannot unify"),
+    ("pattern argument", b"let f x = match x with y z -> 1\n",
+     "only constructors (Capitalized) can take"),
+    ("tuple for two arguments", b"let f (x : int) y = x + y\nlet g () = f (1, 2)\n",
+     "<stdin>:2:12: Type Error: f takes 2 arguments, written `f a b`; `(a, b)` is one tuple"),
+    ("tuple, unannotated", b"let f x y = x + y\nlet g () = f(1, 2)\n",
+     "f takes 2 arguments, written `f a b`; `(a, b)` is one tuple"),
+    ("tuple expected", b"let f (x, y) = x + y\nlet g () = f 1 2\n",
+     "<stdin>:2:12: Type Error: App f: arg type mismatch (cannot unify int with (int * int))"),
+    ("curried constructor", b"type t = N of int * int\nlet f () = N 1 2\n",
+     "<stdin>:2:12: Type Error: constructor N takes one argument in parentheses"),
+    ("ref takes one operand", b"let f g = ref g 1\n", "<stdin>:1:17: Parser Error"),
+    ("old fun definition", b"fun g(x) = x\n",
+     "<stdin>:1:5: definitions start with `let`: write `let g x y = ..`"),
+    ("old val", b"val g = [| 1 |]\n", "<stdin>:1:5: write `let g = ..`"),
+    ("old parameters", b"let g(x: int, y: int) = x\n",
+     "<stdin>:1:6: write one parameter per pair of parentheses"),
+    ("old function type", b"type t = { f : (int, int) -> int }\n",
+     "<stdin>:1:16: write `a -> b -> t`"),
+    ("old unit function type", b"type t = { f : () -> int }\n",
+     "<stdin>:1:16: write `unit -> t`"),
+    ("old ref type", b"let g (r : ref int) = 1\n", "<stdin>:1:12: write `int ref`"),
     # OCaml surface syntax (desugar.ml) and local functions.
-    ("guard not counted", b"fun f (x: int) : int =\n  match x with n when n > 0 -> 1\n",
+    ("guard not counted", b"let f (x : int) : int =\n  match x with n when n > 0 -> 1\n",
      "<stdin>:2:3: Type Error: match is not exhaustive"),
-    ("guard type", b"fun f (x: int) : int =\n  match x with n when n -> 1 | _ -> 2\n",
+    ("guard type", b"let f (x : int) : int =\n  match x with n when n -> 1 | _ -> 2\n",
      "<stdin>:2:23: Type Error: a `when` guard must be bool"),
-    ("or-pattern binders", b"fun f (p: int * int) : int =\n  match p with (0, y) | (1, _) -> y | _ -> 0\n",
+    ("or-pattern binders", b"let f (p : int * int) : int =\n  match p with (0, y) | (1, _) -> y | _ -> 0\n",
      "<stdin>:2:20: variable 'y' is bound on only one side"),
     ("or-pattern types", b"type t = A of int | B of bool\n"
-     b"fun f (x: t) : int =\n  match x with A(n) | B(n) -> 1\n",
-     "<stdin>:3:25: Type Error: variable 'n' has different types"),
-    ("useless alternative", b"fun f (x: int) : int =\n  match x with 1 | 1 -> 1 | _ -> 2\n",
+     b"let f (x : t) : int =\n  match x with A n | B n -> 1\n",
+     "<stdin>:3:24: Type Error: variable 'n' has different types"),
+    ("useless alternative", b"let f (x : int) : int =\n  match x with 1 | 1 -> 1 | _ -> 2\n",
      "<stdin>:2:3: Type Error: in match arm 1, the alternative 1 is unreachable"),
-    ("value from an else-less if", b"fun f (x: int) : int =\n  if x > 0 then 3; 1\n",
+    ("value from an else-less if", b"let f (x : int) : int =\n  if x > 0 then 3; 1\n",
      "<stdin>:2:3: Type Error: If branches must have same type"),
-    ("unknown field in update", b"type r = { a : int }\nfun f (x: r) : r =\n  { x with b = 1 }\n",
+    ("unknown field in update", b"type r = { a : int }\nlet f (x : r) : r =\n  { x with b = 1 }\n",
      "<stdin>:3:3: Type Error: unknown record field b"),
     ("cyclic alias", b"type a = b\ntype b = a\n",
      "<stdin>:1:6: Type Error: type a is an alias of itself"),
     ("alias of nothing", b"type a = nope\n",
      "<stdin>:1:6: Type Error: type a: unknown type 'nope'"),
-    ("append operand", b"fun f (x: int) : list =\n  x @ [1]\n",
+    ("append operand", b"let f (x : int) : list =\n  x @ [1]\n",
      "<stdin>:2:3: Type Error: App @: arg type mismatch"),
-    ("local function arity", b"fun f (x: int) : int =\n  let g(a) = a in\n  g(x, 1)\n",
-     "<stdin>:3:3: Type Error: App g: expected 1 argument(s), got 2"),
-    ("local function argument", b"fun f (x: int) : int =\n  let g(a: bool) = 1 in\n  g(x)\n",
+    ("local function arity", b"let f (x : int) : int =\n  let g a = a in\n  g x 1\n",
+     "<stdin>:3:3: Type Error: too many arguments: (g ...) has type int"),
+    ("local function argument", b"let f (x : int) : int =\n  let g (a : bool) = 1 in\n  g x\n",
      "<stdin>:3:5: Type Error: App g: arg type mismatch"),
-    ("local function result", b"fun f (x: int) : int =\n"
-     b"  let rec g(a: int): bool = a + x in\n  if g(x) then 1 else 2\n",
-     "<stdin>:2:31: Type Error: fun g: declared return type bool"),
-    ("local function defined twice", b"fun f (x: int) : int =\n  let rec a() = 1 and a() = 2 in a()\n",
-     "<stdin>:2:23: 'a' is defined twice"),
-    ("local function not recursive", b"fun f (x: int) : int =\n  let g(a) = g(a) in g(x)\n",
-     "<stdin>:2:14: Type Error: unbound function 'g'"),
-    ("local function and a static array", b"fun ap (g: int -> int) : int = g(1)\n"
-     b"fun f (x: int) : int =\n  let a = [| 1; 2 |] in\n  let g(i) = a[i] in ap(g)\n",
+    ("local function result", b"let f (x : int) : int =\n"
+     b"  let rec g (a : int) : bool = a + x in\n  if g x then 1 else 2\n",
+     "<stdin>:2:34: Type Error: fun g: declared return type bool"),
+    ("local function defined twice", b"let f (x : int) : int =\n  let rec a () = 1 and a () = 2 in a ()\n",
+     "<stdin>:2:24: 'a' is defined twice"),
+    ("local function not recursive", b"let f (x : int) : int =\n  let g a = g a in g x\n",
+     "<stdin>:2:13: Type Error: unbound function 'g'"),
+    ("local function and a static array", b"let ap (g : int -> int) : int = g 1\n"
+     b"let f (x : int) : int =\n  let a = [| 1; 2 |] in\n  let g i = a.(i) in ap g\n",
      "lambdas cannot capture static arrays"),
     # 1a: a variable is reported where it is written, an argument or
     # condition of the wrong type at itself, not at the enclosing call.
-    ("undefined variable", b"fun f (x: int) : int =\n  x + 2 * (3 + bb)\n",
+    ("undefined variable", b"let f (x : int) : int =\n  x + 2 * (3 + bb)\n",
      "<stdin>:2:16: Type Error: Undefined variable: bb"),
-    ("argument type", b"fun g (a: int, b: bool) : int = a\n"
-     b"fun f (x: int) : int =\n  g(x, x)\n",
-     "<stdin>:3:8: Type Error: App g: arg type mismatch"),
-    ("returned value", b"fun f (x: int) : bool =\n  let y = x in\n  y\n",
+    ("argument type", b"let g (a : int) (b : bool) : int = a\n"
+     b"let f (x : int) : int =\n  g x x\n",
+     "<stdin>:3:7: Type Error: App g: arg type mismatch"),
+    ("returned value", b"let f (x : int) : bool =\n  let y = x in\n  y\n",
      "<stdin>:3:3: Type Error: fun f: declared return type"),
     ("duplicate type", b"type t = A\ntype t = B\n",
      "<stdin>:2:6: Type Error: duplicate type declaration: t"),
-    ("returned literal", b"fun g (n: int) : int =\n  cmd! \"say hi\"; true\n",
+    ("returned literal", b"let g (n : int) : int =\n  cmd! \"say hi\"; true\n",
      "<stdin>:1:5: Type Error: fun g: declared return type"),
     ("second region is the bad one",
-     b"type box = Box of int\nfun f (n: int) : int =\n"
+     b"type box = Box of int\nlet f (n : int) : int =\n"
      b"  let a = region (fun () -> n + 1) in\n"
-     b"  let b = region (fun () -> Box(n)) in\n"
-     b"  match b with Box(k) -> a + k\n",
+     b"  let b = region (fun () -> Box n) in\n"
+     b"  match b with Box k -> a + k\n",
      "<stdin>:4:11: in function 'f': a region (fun () -> ...) cannot return"),
-    ("one of two array_makes",
-     b"fun f (k: int) : int =\n  let n = 4 in\n"
-     b"  let a = array_make(n, 0) in\n  let b = array_make(k, 0) in\n"
-     b"  array_get(a, 0) + array_get(b, 0)\n",
-     "<stdin>:1:5: in function 'f': array_make(n, 0) needs"),
-    ("capitalized function", b"fun Foo () : int = 1\n",
+    ("capitalized function", b"let Foo () : int = 1\n",
      "<stdin>:1:5: top-level fun 'Foo'"),
-    ("type error", b"fun f (x: int) : int = x + true\n", "<stdin>:1:26: Type Error"),
-    ("parse error", b"fun f (x: int : int = x\n", "<stdin>:1:15: Parser Error"),
-    ("reserved name", b"fun init () : int = 1\n",
+    ("type error", b"let f (x : int) : int = x + true\n", "<stdin>:1:27: Type Error"),
+    ("parse error", b"let f (x : int : int = x\n", "<stdin>:1:16: Parser Error"),
+    ("reserved name", b"let init () : int = 1\n",
      "<stdin>:1:5: mcaml: function name 'init' is reserved"),
-    ("bad val RHS", b"val g = 3\n",
+    ("bad val RHS", b"let g = 3\n",
      "global val 'g': a top-level val must be an array literal"),
-    ("unbound function", b"fun f (x: int) : int =\n  1 + g(x)\n",
+    ("unbound function", b"let f (x : int) : int =\n  1 + g x\n",
      "<stdin>:2:7: Type Error: unbound function 'g'"),
-    ("string literal", b"fun f (x: int) : int =\n  let s = \"hi\" in x\n",
+    ("string literal", b"let f (x : int) : int =\n  let s = \"hi\" in x\n",
      "<stdin>:2:3: Type Error: string literals are not supported"),
     # PRODUCTION_PLAN 1c: every user-reachable pipeline error (knormal,
     # cfg_build, codegen, driver) reads as a plain-language message about
     # the program, not a compiler-internal one, and keeps its location.
-    ("val float range", b"val g = [| 100000.0 |]\nfun f () : int = 1\n",
+    ("val float range", b"let g = [| 100000.0 |]\nlet f () : int = 1\n",
      "global val 'g': float literal 100000 is out of range"),
-    ("val computed elem", b"val g = [| 1 + 2 |]\nfun f () : int = 1\n",
+    ("val computed elem", b"let g = [| 1 + 2 |]\nlet f () : int = 1\n",
      "global val 'g': every element must be an int or float literal"),
-    ("float literal range", b"fun f () : float =\n  1.0 +. 100000.0\n",
+    ("float literal range", b"let f () : float =\n  1.0 +. 100000.0\n",
      "<stdin>:2:7: float literal 100000 is out of range"),
-    ("array_make init", b"fun f () : int =\n  let a = array_make(3, 1) in "
-     b"array_get(a, 0)\n",
-     "<stdin>:2:11: array_make(n, v): only the initial value 0"),
-    ("array_make unbound",
-     b"fun g (a: darr) : int = 0\nfun f () : int = g(array_make(3, 0))\n",
-     "<stdin>:2:20: array_make(...) must be bound directly with let"),
-    ("array_make runtime len",
-     b"fun f (n: int) : int = let a = array_make(n, 0) in array_get(a, 0)\n",
-     "in function 'f': array_make(n, 0) needs an integer literal length"),
-    ("array alias", b"fun f () : int =\n  let a = [| 1; 2 |] in let b = a in "
-     b"b[0]\n",
-     "<stdin>:2:38: a[i]: 'b' does not name an array literal or array "
-     "parameter"),
+    # Arrays: OCaml's syntax, and what may not go into one.
+    ("bracket index", b"let f (a : int array) : int =\n  a[0]\n",
+     "<stdin>:2:3: Type Error: 'a' is an array: an element is written a.(i)"),
+    ("element assigned with :=", b"let f (a : int array) : unit =\n  a.(0) := 1\n",
+     "<stdin>:2:9: an array element is written with a.(i) <- v"),
+    ("ref assigned with <-", b"let f () : int =\n  let r = ref 1 in r <- 2; !r\n",
+     "<stdin>:2:22: only an array element can stand left of `<-`"),
+    ("array element type", b"let f (a : int array) : unit =\n  a.(0) <- true\n",
+     "<stdin>:2:9: Type Error: a.(i) <- v: value type does not match"),
+    ("array of units", b"let f () : int =\n  let a = Array.make 2 () in 0\n",
+     "Type Error: Array.make: an array cannot hold a unit"),
+    ("array index type", b"let f (a : int array) : int =\n  a.(true)\n",
+     "<stdin>:2:4: Type Error: array index must be int"),
+    ("index of an int", b"let f (a : int) : int =\n  a.(0)\n",
+     "<stdin>:2:3: Type Error: a.(i) requires an array"),
+    ("array arity", b"let f () : int =\n  Array.length (Array.make 3)\n",
+     "<stdin>:2:17: Type Error: builtin Array.make expects 2 argument(s), got 1"),
+    ("unknown array function", b"let f (a : int array) : int =\n  Array.nope a\n",
+     "<stdin>:2:3: Type Error: unbound function 'Array.nope'"),
+    ("matrix row", b"let f () : int =\n  let m = [| [| 1 |]; [| 2 |] |] in\n"
+     b"  let r = m.(0) in 0\n",
+     "<stdin>:3:11: Type Error: a matrix element is m.(i).(j)"),
+    ("list kept past its region by a ref",
+     b"let f () : int =\n  let r = ref [1] in\n"
+     b"  let x = region (fun () -> (r := [2]; 1)) in head !r + x\n",
+     "<stdin>:3:32: this region stores a heap value"),
+    ("list kept past its region by a callee",
+     b"let put a x : unit =\n  a.(0) <- x\n"
+     b"let f () : int =\n  let a = Array.make 1 [] in\n"
+     b"  region (fun () -> (put a [2]; 1))\n",
+     "<stdin>:2:9: 'put', called from a region, stores a heap value"),
+    ("list kept past its region by a loop",
+     b"let f (n : int) : int =\n  let a = Array.make 9 [] in\n"
+     b"  region (fun () -> (for i = 0 to n do a.(i) <- [i] done; 1))\n",
+     "<stdin>:3:46: code run in a region stores a heap value"),
+    ("list kept past its region by an earlier closure",
+     b"type c = { put : int list -> unit }\n"
+     b"let mk () : c =\n  let a = Array.make 1 [] in\n"
+     b"  { put = fun (x : int list) -> a.(0) <- x }\n"
+     b"let f () : int =\n  let g = mk () in\n"
+     b"  region (fun () -> (let h = mk () in g.put [4]; 1))\n",
+     "<stdin>:4:39: code run in a region stores a heap value"),
+    ("array alias", b"let f () : int =\n  let a = [| 1; 2 |] in let b = a in "
+     b"b.(0)\n",
+     "<stdin>:2:33: the array literal 'a' is compile-time storage, not a "
+     "value"),
     ("unnamed array index",
-     b"fun f () : int = let a = [| 1 |] in (if true then a else a)[0]\n",
-     "<stdin>:1:38: a[i]: only a named array can be indexed"),
+     b"let f () : int = let a = [| 1 |] in (if true then a else a).(0)\n",
+     "<stdin>:1:51: the array literal 'a' is compile-time storage"),
     ("array literal returned",
-     b"fun g () : arr[int, 2] = [| 1; 2 |]\nfun f () : int = 0\n",
+     b"let g () : arr[int, 2] = [| 1; 2 |]\nlet f () : int = 0\n",
      "<stdin>:1:26: an array literal must be bound with let"),
     ("lambda captures array",
-     b"fun f () : int =\n  let a = [| 1; 2 |] in\n"
-     b"  let g = fun (i: int) -> a[i] in g(0)\n",
-     "<stdin>:3:27: a lambda in 'f' uses the array 'a' from its "
+     b"let f () : int =\n  let a = [| 1; 2 |] in\n"
+     b"  let g = fun (i : int) -> a.(i) in g 0\n",
+     "<stdin>:3:28: a lambda in 'f' uses the array 'a' from its "
      "surroundings"),
     ("deref non-name",
-     b"fun f () : int = let r = ref 1 in !(if true then r else r)\n",
+     b"let f () : int = let r = ref 1 in !(if true then r else r)\n",
      "<stdin>:1:37: `!` can only be applied to a name bound by"),
     ("assign non-name",
-     b"fun f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
+     b"let f () : int = let r = ref 1 in (if true then r else r) := 2; 0\n",
      "the left side of `:=` must be a name bound by"),
-    ("unbound ref literal", b"fun f () : int = (ref 1; 0)\n",
+    ("unbound ref literal", b"let f () : int = (ref 1; 0)\n",
      "a ref cell must be bound to a name before it is used"),
     ("region returns ADT",
-     b"type t = A of int\nfun f () : int =\n"
-     b"  let x = region (fun () -> A(1)) in 0\n",
+     b"type t = A of int\nlet f () : int =\n"
+     b"  let x = region (fun () -> A 1) in 0\n",
      "in function 'f': a region (fun () -> ...) cannot return a value of "
      "type t"),
-    ("region returns darr",
-     b"fun f () : int =\n  let x = region (fun () -> "
-     b"let a = array_make(3, 0) in a) in 0\n",
-     "cannot return a value of type darr"),
+    ("region returns an array",
+     b"let f () : int =\n  let x = region (fun () -> "
+     b"let a = Array.make 3 0 in a) in 0\n",
+     "cannot return a value of type int array"),
     ("region returns nested list",
-     b"fun f () : int = let x = region (fun () -> [[1]]) in 0\n",
+     b"let f () : int = let x = region (fun () -> [[1]]) in 0\n",
      "cannot return a value of type int list list"),
     ("region in callee",
-     b"fun g () : int = region (fun () -> 1)\nfun f () : int = g()\n",
+     b"let g () : int = region (fun () -> 1)\nlet f () : int = g ()\n",
      "function 'g' uses region (fun () -> ...) but is called by another "
      "function"),
     ("region nesting",
-     b"fun f () : int = region (fun () -> region (fun () -> region (fun () "
+     b"let f () : int = region (fun () -> region (fun () -> region (fun () "
      b"-> region (fun () -> region (fun () -> 1)))))\n",
      "region (fun () -> ...) blocks can be nested at most 4 deep"),
     ("region in for body",
-     b"fun f () : int = for i = 0 to 2 do (let x = region (fun () -> 1) "
+     b"let f () : int = for i = 0 to 2 do (let x = region (fun () -> 1) "
      b"in ()) done; 0\n",
      "in function 'f': region (fun () -> ...) cannot appear inside a "
      "loop body, a lambda or a local function"),
     ("region in lambda",
-     b"fun f () : int = let g = fun (u: unit) -> region (fun () -> 1) in "
-     b"g(())\n",
+     b"let f () : int = let g = fun (u : unit) -> region (fun () -> 1) in "
+     b"g ()\n",
      "in function 'f': region (fun () -> ...) cannot appear inside a "
      "loop body, a lambda or a local function"),
     ("named array as matrix row",
-     b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n",
+     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n",
      "<stdin>:1:48: array literal element 's' is itself an array"),
     ("named array as second matrix row",
-     b"fun f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
+     b"let f () : int = let r = [| 1 |] in let m = [| [| 1 |]; r |] in 0\n",
      "<stdin>:1:57: array literal element 'r' is itself an array"),
     ("user name containing __",
-     b"fun foo__bar (x: int) : int =\n  let a = [| 1 |] in "
-     b"let g = fun (i: int) -> a[i] in g(0)\n",
-     "<stdin>:2:46: a lambda in 'foo__bar' uses the array 'a'"),
+     b"let foo__bar (x : int) : int =\n  let a = [| 1 |] in "
+     b"let g = fun (i : int) -> a.(i) in g 0\n",
+     "<stdin>:2:47: a lambda in 'foo__bar' uses the array 'a'"),
     # PRODUCTION_PLAN 2a: a call through an unannotated function-valued
     # parameter is typed by HM, not as `int`. These compiled before: the
     # call's result (really bool) was used as an int.
     ("HOF result mistyped as int",
-     b"fun test_bool (f: int -> bool, x: int) : bool = f(x)\n"
-     b"fun h (f, x: int) : int =\n  let a = f(x) in\n"
-     b"  if test_bool(f, x) then a * 100 else 7\n"
-     b"fun main () : int = h(fun (y: int) -> y > 0, 5)\n",
-     "<stdin>:4:29: Type Error: Type mismatch in binary operation "
+     b"let test_bool (f : int -> bool) (x : int) : bool = f x\n"
+     b"let h f (x : int) : int =\n  let a = f x in\n"
+     b"  if test_bool f x then a * 100 else 7\n"
+     b"let main () : int = h (fun (y : int) -> y > 0) 5\n",
+     "<stdin>:4:27: Type Error: Type mismatch in binary operation "
      "(left operand: bool, right operand: int)"),
     ("HOF result returned as int",
-     b"fun test_bool (f: int -> bool, x: int) : bool = f(x)\n"
-     b"fun h (f, x: int) : int =\n  let a = f(x) in\n"
-     b"  if test_bool(f, x) then a else 0\n",
+     b"let test_bool (f : int -> bool) (x : int) : bool = f x\n"
+     b"let h f (x : int) : int =\n  let a = f x in\n"
+     b"  if test_bool f x then a else 0\n",
      "<stdin>:4:3: Type Error: If branches must have same type "
      "(then branch: bool, else branch: int)"),
     ("HOF param called at two arities",
-     b"fun h (f, x: int) : int = f(x) + f(x, x)\n",
-     "<stdin>:1:34: Type Error: App f: expected 1 argument(s), got 2"),
+     b"let h f (x : int) : int = f x + f x x\n",
+     "<stdin>:1:33: Type Error: App f: expected 1 argument(s), got 2"),
     ("lambda result type clash",
-     b"fun ap (f, x: int) : int = let t = f(x) in if t then 1 else 0\n"
-     b"fun main () : int = ap(fun (y: int) -> y + 1, 3)\n",
-     "<stdin>:2:42: Type Error: this lambda (in 'main') returns int, but "
+     b"let ap f (x : int) : int = let t = f x in if t then 1 else 0\n"
+     b"let main () : int = ap (fun (y : int) -> y + 1) 3\n",
+     "<stdin>:2:44: Type Error: this lambda (in 'main') returns int, but "
      "where it is used a function returning bool is expected"),
     # Known limit (CLAUDE.md, typing): a HOF param captured by a FOR
     # loop keeps its parent monomorphic in it (for bodies are not typed
     # on their own; the param is constrained only through call sites).
     # Pinned so a fix shows up here. Lambdas do not have this limit.
     ("HOF param captured by a for loop is monomorphic",
-     b"fun cntp (f, x, n: int) : int =\n  let r = ref 0 in\n"
-     b"  for i = 0 to n do if f(x) then r := !r + 1 else () done; !r\n"
-     b"fun main () : int =\n  cntp(fun (y: int) -> y > 1, 5, 3)\n"
-     b"  + 10 * cntp(fun (b: bool) -> b, true, 2)\n",
-     "<stdin>:6:15: Type Error: App cntp: arg type mismatch"),
+     b"let cntp f x (n : int) : int =\n  let r = ref 0 in\n"
+     b"  for i = 0 to n do if f x then r := !r + 1 else () done; !r\n"
+     b"let main () : int =\n  cntp (fun (y : int) -> y > 1) 5 3\n"
+     b"  + 10 * cntp (fun (b : bool) -> b) true 2\n",
+     "<stdin>:6:16: Type Error: App cntp: arg type mismatch"),
     ("calling a non-function local",
-     b"fun f () : int = let x = 1 in x(2)\n",
+     b"let f () : int = let x = 1 in x 2\n",
      "<stdin>:1:31: Type Error: 'x' is not a function, it has type int"),
     # PRODUCTION_PLAN 1d: every def's first error, in source order, and no
     # follow-on errors from calls into a def that failed to type.
     ("type errors in several defs",
-     b"fun a (x: int) : int = x + true\n"
-     b"fun b (x: int) : int =\n  let y = 1 in\n  if y then 2 else 3 + true\n"
-     b"fun ok (x: int) : int = x + 1\n"
-     b"fun c () : int = undefined_fn(3)\n"
-     b"fun d (x) = x + true\n"
-     b"fun e () : int = d(1) + d(true) + a(1)\n"
-     b"fun g () : int = a(true)\n",
-     ["<stdin>:1:26: Type Error: Type mismatch",
+     b"let a (x : int) : int = x + true\n"
+     b"let b (x : int) : int =\n  let y = 1 in\n  if y then 2 else 3 + true\n"
+     b"let ok (x : int) : int = x + 1\n"
+     b"let c () : int = undefined_fn 3\n"
+     b"let d x = x + true\n"
+     b"let e () : int = d 1 + d true + a 1\n"
+     b"let g () : int = a true\n",
+     ["<stdin>:1:27: Type Error: Type mismatch",
       "<stdin>:4:6: Type Error: If condition must be Bool",
       "<stdin>:6:18: Type Error: unbound function 'undefined_fn'",
-      "<stdin>:7:15: Type Error: Type mismatch",
+      "<stdin>:7:13: Type Error: Type mismatch",
       "<stdin>:9:18: Type Error: App a: arg type mismatch"]),
     ("errors in several defs after typing",
-     b"fun f () : int = let a = [| 1; 2 |] in let b = a in b[0]\n"
-     b"fun g () : int = let r = ref 1 in !(if true then r else r)\n"
-     b"fun h () : int = 1\n"
-     b"fun k (n: int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
-     ["<stdin>:1:53: a[i]: 'b' does not name an array",
+     b"let f () : int = let a = [| 1; 2 |] in let b = a in b.(0)\n"
+     b"let g () : int = let r = ref 1 in !(if true then r else r)\n"
+     b"let h () : int = 1\n"
+     b"let k (n : int) : int =\n  let x = 1.0 +. 100000.0 in n\n",
+     ["<stdin>:1:48: the array literal 'a' is compile-time storage",
       "<stdin>:2:37: `!` can only be applied to a name",
       "<stdin>:5:15: float literal 100000 is out of range"]),
     ("no follow-on through a forward call",
-     b"fun a (x) = b(x)\n"
-     b"fun b (y) = let z = y + 1 in if y then 1 else 2\n"
-     b"fun c () : int = a(true)\n",
-     ["<stdin>:2:33: Type Error: If condition must be Bool"]),
+     b"let a x = b x\n"
+     b"let b y = let z = y + 1 in if y then 1 else 2\n"
+     b"let c () : int = a true\n",
+     ["<stdin>:2:31: Type Error: If condition must be Bool"]),
     ("no follow-on through mutual recursion",
-     b"fun ev (n) = if n = 0 then true else od(n - 1)\n"
-     b"fun od (n) = if n = 0 then false else ev(n - 1) + true\n"
-     b"fun m () : bool = ev(4)\n"
-     b"fun k () : int = 1 + true\n",
-     ["<stdin>:2:49: Type Error: Type mismatch",
+     b"let ev n = if n = 0 then true else od (n - 1)\n"
+     b"let od n = if n = 0 then false else ev (n - 1) + true\n"
+     b"let m () : bool = ev 4\n"
+     b"let k () : int = 1 + true\n",
+     ["<stdin>:2:48: Type Error: Type mismatch",
       "<stdin>:4:20: Type Error: Type mismatch"]),
     ("no follow-on from a wrong annotation",
-     b"fun fib (n: bool) : int =\n"
-     b"  if n < 2 then 1 else fib(n - 1) + fib(n - 2)\n"
-     b"fun m () : int = fib(10) + fib(3)\n",
+     b"let rec fib (n : bool) : int =\n"
+     b"  if n < 2 then 1 else fib (n - 1) + fib (n - 2)\n"
+     b"let m () : int = fib 10 + fib 3\n",
      ["<stdin>:2:8: Type Error: Type mismatch"]),
     ("lifted helper error before parent error",
-     b"fun f (n: int) : int =\n  for i = 0 to n do\n"
-     b"    let a = [| 1 |] in let b = a in b[0]; ()\n"
+     b"let f (n : int) : int =\n  for i = 0 to n do\n"
+     b"    let a = [| 1 |] in let b = a in b.(0); ()\n"
      b"  done; let r = ref 1 in !(if true then r else r)\n",
      ["<stdin>:3:"]),
     ("user names containing __ are separate functions",
-     b"fun foo (x: int) : int = x + true\n"
-     b"fun foo__bar (x: int) : int = x + true\n",
-     ["<stdin>:1:28: Type Error", "<stdin>:2:33: Type Error"]),
+     b"let foo (x : int) : int = x + true\n"
+     b"let foo__bar (x : int) : int = x + true\n",
+     ["<stdin>:1:29: Type Error", "<stdin>:2:34: Type Error"]),
     ("errors across an include",
-     b"fun c () : int = 2 + true\n"
+     b"let c () : int = 2 + true\n"
      b"include \"scripts/tests/errors/include_part.mcaml\"\n"
-     b"fun a () : int = 1 + true\n",
+     b"let a () : int = 1 + true\n",
      ["<stdin>:1:20: Type Error",
       "scripts/tests/errors/include_part.mcaml:3:20: Type Error",
       "<stdin>:3:20: Type Error"]),
     ("alpha errors in several defs",
-     b"fun f (p: int * int) : int = let (a, a) = p in a\n"
-     b"fun g (p: int * int) : int = let (b, b) = p in b\n",
-     ["<stdin>:1:38: pattern binds variable 'a' more than once",
-      "<stdin>:2:38: pattern binds variable 'b' more than once"]),
+     b"let f (p : int * int) : int = let (a, a) = p in a\n"
+     b"let g (p : int * int) : int = let (b, b) = p in b\n",
+     ["<stdin>:1:39: pattern binds variable 'a' more than once",
+      "<stdin>:2:39: pattern binds variable 'b' more than once"]),
 ]
 
 # Programs that once reached an `internal error:` (or a crash) although
@@ -357,94 +416,94 @@ BROKEN = [
 # outcome, the diagnostic must not claim a compiler bug.
 NO_INTERNAL = [
     ("discarded list region",
-     b"fun f () : int = (region (fun () -> [1]); 0)\n"),
+     b"let f () : int = (region (fun () -> [1]); 0)\n"),
     ("discarded ADT region",
-     b"type t = A of int\nfun f () : int = (region (fun () -> A(1)); 0)\n"),
+     b"type t = A of int\nlet f () : int = (region (fun () -> A 1); 0)\n"),
     ("matrix row via alias",
-     b"fun f () : int = let s = [| 1 |] in let m = [| s |] in m[0,0]\n"),
+     b"let f () : int = let s = [| 1 |] in let m = [| s |] in m.(0).(0)\n"),
 ]
 
 
 # PRODUCTION_PLAN 1e: (label, source, extra arguments, one substring per
 # expected warning line, in order). Exit 0 unless `error` is asked for.
-WARN_LOOP = (b"fun loop (i: int, n: int, a: int) : int =\n"
-             b"  if i > n then a else loop(i + 1, n, a + i)\n")
+WARN_LOOP = (b"let rec loop (i : int) (n : int) (a : int) : int =\n"
+             b"  if i > n then a else loop (i + 1) n (a + i)\n")
 WARNINGS = [
     ("local functions and new patterns",
-     b"fun f (x: int) : int =\n  let rec g(a) = g(a) in\n  let h(b, c) = b in\n"
-     b"  match (x, h(1, 2)) with\n  | (1, y) | (y, 1) -> y\n  | (d, _) as e -> 1\n",
+     b"let f (x : int) : int =\n  let rec g a = g a in\n  let h b c = b in\n"
+     b"  match (x, h 1 2) with\n  | (1, y) | (y, 1) -> y\n  | (d, _) as e -> 1\n",
      ["-w", "all"],
      ["<stdin>:2:11: warning: 'g' is never used",
-      "<stdin>:3:12: warning: parameter 'c' is never used",
+      "<stdin>:3:11: warning: parameter 'c' is never used",
       "<stdin>:6:6: warning: 'd' is never used",
       "<stdin>:6:15: warning: 'e' is never used"]),
     ("sugar uses its names",
-     b"fun f (x: int) : int =\n  let r = ref 0 in let n = 3 in let l = [1] in\n"
+     b"let f (x : int) : int =\n  let r = ref 0 in let n = 3 in let l = [1] in\n"
      b"  while !r < x do r := !r + 1 done;\n  for i = n downto 0 do r := i done;\n"
-     b"  if x > 1 then r := len(l @ l);\n  !r lor x\n"
-     b"fun len (l: list) : int = match l with [] -> 0 | _ :: t -> 1 + len(t)\n",
+     b"  if x > 1 then r := len (l @ l);\n  !r lor x\n"
+     b"let rec len (l : list) : int = match l with [] -> 0 | _ :: t -> 1 + len t\n",
      ["-w", "all"], []),
     ("unused let and pattern names",
-     b"fun f (x: int) : int =\n  let a = 1 in\n  let (b, _c) = (x, 2) in 3\n",
+     b"let f (x : int) : int =\n  let a = 1 in\n  let (b, _c) = (x, 2) in 3\n",
      [], ["<stdin>:2:7: warning: 'a' is never used",
           "<stdin>:3:8: warning: 'b' is never used"]),
     ("uses count wherever they are",
-     b"fun f (x: int) : int =\n  let r = ref 0 in\n  let g = fun (y: int) -> y "
-     b"+ x in\n  for i = 0 to 3 do r := 1 done;\n  g(1)\n", [], []),
-    ("off by default", b"fun f (x: int, y: int) : int = let x = 1 in x\n", [], []),
-    ("all", b"fun f (x: int, y: int) : int = let x = 1 in x\n", ["-w", "all"],
+     b"let f (x : int) : int =\n  let r = ref 0 in\n  let g = fun (y : int) -> y "
+     b"+ x in\n  for i = 0 to 3 do r := 1 done;\n  g 1\n", [], []),
+    ("off by default", b"let f (x : int) (y : int) : int = let x = 1 in x\n", [], []),
+    ("all", b"let f (x : int) (y : int) : int = let x = 1 in x\n", ["-w", "all"],
      ["<stdin>:1:8: warning: parameter 'x' is never used",
-      "<stdin>:1:16: warning: parameter 'y' is never used",
-      "<stdin>:1:36: warning: 'x' hides an earlier 'x'"]),
-    ("none", b"fun f () : int = let a = 1 in 2\n", ["-w", "none"], []),
-    ("one off", b"fun f () : int = let a = 1 in 2\n",
+      "<stdin>:1:18: warning: parameter 'y' is never used",
+      "<stdin>:1:39: warning: 'x' hides an earlier 'x'"]),
+    ("none", b"let f () : int = let a = 1 in 2\n", ["-w", "none"], []),
+    ("one off", b"let f () : int = let a = 1 in 2\n",
      ["-w", "no-unused-variable"], []),
     ("unused definitions",
-     b"pub fun f () : int = g()\nfun g () : int = 1\nfun h () : int = 2\n"
-     b"val t = [| 1 |]\n", [],
+     b"pub let f () : int = g ()\nlet g () : int = 1\nlet h () : int = 2\n"
+     b"let t = [| 1 |]\n", [],
      ["<stdin>:3:5: warning: function 'h' is not used by any entry",
       "<stdin>:4:5: warning: val 't' is not used by any entry"]),
     ("no entry set, no unused definitions",
-     b"fun g () : int = 1\nfun h () : int = 2\n", [], []),
+     b"let g () : int = 1\nlet h () : int = 2\n", [], []),
     # Only what can run after the pause: not the lines before the loop,
     # not an `execute` that sets its own executor and position.
     ("lost executor", WARN_LOOP +
-     b"fun bye () : unit = cmd! \"tellraw @s 1\"\n"
-     b"fun f (n: int) : int =\n"
+     b"let bye () : unit = cmd! \"tellraw @s 1\"\n"
+     b"let f (n : int) : int =\n"
      b"  cmd! \"say start @s\"; cmd! \"setblock ~ ~ ~ stone\";\n"
-     b"  let r = loop(1, n, 0) in\n"
+     b"  let r = loop 1 n 0 in\n"
      b"  cmd! \"execute as @a at @s run playsound a master @s ~ ~ ~\";\n"
      b"  cmd! \"say ~ done\";\n"
-     b"  cmd! \"setblock ~ ~ ~ stone\"; bye(); r\n", [],
+     b"  cmd! \"setblock ~ ~ ~ stone\"; bye (); r\n", [],
      ["<stdin>:3:26: warning: this command uses @s",
       "<stdin>:9:8: warning: this command uses ~"]),
     ("a longer command ending the same way", WARN_LOOP +
-     b"fun f (n: int) : int =\n  cmd! \"tp @s 0 100 0\";\n"
-     b"  let r = loop(1, n, 0) in\n"
+     b"let f (n : int) : int =\n  cmd! \"tp @s 0 100 0\";\n"
+     b"  let r = loop 1 n 0 in\n"
      b"  cmd! \"execute as @a[tag=me] run tp @s 0 100 0\"; r\n", [], []),
     ("called under execute as/at", WARN_LOOP +
-     b"fun lift () : unit = cmd! \"tp @s ~ ~1 ~\"\n"
-     b"fun f (n: int) : int =\n  let r = loop(1, n, 0) in\n"
+     b"let lift () : unit = cmd! \"tp @s ~ ~1 ~\"\n"
+     b"let f (n : int) : int =\n  let r = loop 1 n 0 in\n"
      b"  cmd! \"execute as @a[tag=me] at @s run function mcaml:lift\"; r\n",
      [], []),
     ("same text in another function", WARN_LOOP +
-     b"fun f (n: int) : int =\n  cmd! \"say @s\";\n"
-     b"  let r = loop(1, n, 0) in r\n"
-     b"fun hello () : unit = cmd! \"say @s\"\n"
-     b"fun g (n: int) : int =\n  let r = loop(1, n, 0) in hello(); r\n",
+     b"let f (n : int) : int =\n  cmd! \"say @s\";\n"
+     b"  let r = loop 1 n 0 in r\n"
+     b"let hello () : unit = cmd! \"say @s\"\n"
+     b"let g (n : int) : int =\n  let r = loop 1 n 0 in hello (); r\n",
      [], ["<stdin>:6:28: warning: this command uses @s"]),
     ("same text in both branches", WARN_LOOP +
-     b"fun f (n: int) : int =\n"
-     b"  if n > 3 then (let r = loop(1, n, 0) in cmd! \"say @s\"; r)\n"
+     b"let f (n : int) : int =\n"
+     b"  if n > 3 then (let r = loop 1 n 0 in cmd! \"say @s\"; r)\n"
      b"  else (cmd! \"say @s\"; n)\n",
-     [], ["<stdin>:4:48: warning: this command uses @s"]),
+     [], ["<stdin>:4:45: warning: this command uses @s"]),
     ("same text after each of two pauses", WARN_LOOP +
-     b"fun f (n: int) : int =\n"
-     b"  let r = loop(1, n, 0) in cmd! \"say @s\";\n"
-     b"  let q = loop(1, n, 1) in cmd! \"say @s\"; r + q\n",
-     [], ["<stdin>:4:33: warning: this", "<stdin>:5:33: warning: this"]),
+     b"let f (n : int) : int =\n"
+     b"  let r = loop 1 n 0 in cmd! \"say @s\";\n"
+     b"  let q = loop 1 n 1 in cmd! \"say @s\"; r + q\n",
+     [], ["<stdin>:4:30: warning: this", "<stdin>:5:30: warning: this"]),
     ("no pause, no lost executor",
-     b"fun f (n: int) : int = cmd! \"say @s\"; n + 1\n", [], []),
+     b"let f (n : int) : int = cmd! \"say @s\"; n + 1\n", [], []),
 ]
 
 

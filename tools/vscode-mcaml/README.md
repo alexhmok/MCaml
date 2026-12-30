@@ -9,9 +9,9 @@ Highlights:
 - **Keywords** — `let`/`in`, `fun`, `if`/`then`/`else`, `match`/`with`/`of`,
   `type`, `for`/`to`/`do`/`done`, `ref`, `val`, `region`, `cmd!`
 - **Built-in types** — `int`, `float`, `bool`, `unit`, `sel`, `pos`, `arr`,
-  `mat`, `list`, `darr`; type variables (`'a`); function-type arrows
+  `mat`, `list`, `array`; type variables (`'a`); function-type arrows
   (`int -> int`)
-- **Definitions** — top-level `fun name(...)` and `type name = ...` names
+- **Definitions** — top-level `let name x y = ...` and `type name = ...` names
 - **ADTs & patterns** — capitalized constructors (`Circle`, `Node`), match-arm
   `|`, wildcard `_`, cons `::`
 - **Records** — `{ x = 1; y = 2 }` braces and `.field` access

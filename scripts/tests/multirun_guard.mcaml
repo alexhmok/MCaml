@@ -8,6 +8,6 @@
    two runs together cross it: with a stale budget carried over from
    run 1, run 2 pauses mid-loop and leaves $ret holding run 1's value. *)
 
-fun msum (i: int, n: int, acc: int) : int =
+let rec msum (i : int) (n : int) (acc : int) : int =
   if i > n then acc
-  else msum(i + 1, n, acc + i)
+  else msum (i + 1) n (acc + i)
